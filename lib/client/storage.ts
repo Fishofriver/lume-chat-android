@@ -1,3 +1,5 @@
+import { Capacitor, registerPlugin, SystemBars, SystemBarsStyle } from "@capacitor/core";
+
 import type {
   ApiChatMessage,
   ChatMessage,
@@ -291,6 +293,12 @@ export function isTheme(value: string | null): value is Theme {
   return Boolean(value && THEMES.includes(value as Theme));
 }
 
+interface LumeShellPlugin {
+  setBackground(options: { dark: boolean }): Promise<void>;
+}
+
+const LumeShell = registerPlugin<LumeShellPlugin>("LumeShell");
+
 export function applyTheme(theme: Theme): void {
   const prefersDark =
     typeof window !== "undefined" &&
@@ -298,12 +306,28 @@ export function applyTheme(theme: Theme): void {
   const dark = theme === "dark" || (theme === "system" && prefersDark);
   document.documentElement.classList.toggle("dark", dark);
   document.documentElement.style.colorScheme = dark ? "dark" : "light";
+  if (Capacitor.isNativePlatform()) {
+    void (async () => {
+      try {
+        await SystemBars.setStyle({
+          style: dark ? SystemBarsStyle.Dark : SystemBarsStyle.Light,
+        });
+      } catch {
+        // Shell is unavailable (e.g. running in a browser); ignore.
+      }
+      try {
+        await LumeShell.setBackground({ dark });
+      } catch {
+        // Older shells without LumeShell fall back to the native theme color.
+      }
+    })();
+  }
 }
 
 /**
- * A PWA has no browser toolbar, so the app offers its own "desktop site"
+ * The app has no browser toolbar, so it offers its own "desktop site"
  * switch. Changing the viewport width makes responsive CSS render the wide
- * layout and lets the browser fit (and pinch-zoom) the whole desktop view.
+ * layout and lets the user fit (and pinch-zoom) the whole desktop view.
  */
 export function applyViewportMode(desktopMode: boolean): void {
   const viewport = document.querySelector('meta[name="viewport"]');

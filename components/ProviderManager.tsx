@@ -11,12 +11,13 @@ import {
   X,
 } from "lucide-react";
 
-import type {
-  ApiError,
-  ProviderApiStyle,
-  ProviderModelsResponse,
-  ProviderRecord,
-} from "@/lib/types";
+import {
+  deleteProvider,
+  fetchProviderModels,
+  listPublicProviders,
+  saveProvider,
+} from "@/lib/client/providers";
+import type { ProviderApiStyle, ProviderRecord } from "@/lib/types";
 
 interface ProviderManagerProps {
   onProvidersChanged: () => void | Promise<void>;
@@ -77,16 +78,6 @@ function parseModelsText(value: string): string[] {
   return out;
 }
 
-async function readJsonError(response: Response, fallback: string): Promise<string> {
-  try {
-    const data = (await response.json()) as ApiError;
-    if (data?.error?.message) return data.error.message;
-  } catch {
-    /* Use the fallback. */
-  }
-  return fallback;
-}
-
 export function ProviderManager({ onProvidersChanged }: ProviderManagerProps) {
   const [providers, setProviders] = useState<ProviderRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -105,12 +96,7 @@ export function ProviderManager({ onProvidersChanged }: ProviderManagerProps) {
     setLoading(true);
     setError("");
     try {
-      const response = await fetch("/api/providers", { cache: "no-store" });
-      if (!response.ok) {
-        throw new Error(await readJsonError(response, "读取服务商失败。"));
-      }
-      const data = (await response.json()) as { providers?: ProviderRecord[] };
-      setProviders(Array.isArray(data.providers) ? data.providers : []);
+      setProviders(await listPublicProviders());
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "读取服务商失败。");
     } finally {
@@ -173,20 +159,15 @@ export function ProviderManager({ onProvidersChanged }: ProviderManagerProps) {
     setError("");
     setNotice("");
     try {
-      const response = await fetch("/api/providers/models", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const data = await fetchProviderModels({
           id: form.id,
           baseUrl: form.baseUrl.trim(),
           apiStyle: form.apiStyle,
           ...(form.apiKey.trim() ? { apiKey: form.apiKey.trim() } : {}),
-        }),
       });
-      if (!response.ok) {
-        throw new Error(await readJsonError(response, "读取模型列表失败。"));
+      if (!data.ok) {
+        throw new Error(data.message || "读取模型列表失败。");
       }
-      const data = (await response.json()) as ProviderModelsResponse;
       const incoming = Array.isArray(data.models) ? data.models : [];
       setFetchedModels(Array.from(new Set(incoming)));
       setSelectedFetched([]);
@@ -222,24 +203,15 @@ export function ProviderManager({ onProvidersChanged }: ProviderManagerProps) {
     setError("");
     setNotice("");
     try {
-      const response = await fetch("/api/providers", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "save",
+      await saveProvider({
           ...(form.id ? { id: form.id } : {}),
           name: form.name.trim(),
           baseUrl: form.baseUrl.trim(),
           apiStyle: form.apiStyle,
           ...(form.apiKey.trim() ? { apiKey: form.apiKey.trim() } : {}),
           models,
-        }),
       });
-      if (!response.ok) {
-        throw new Error(await readJsonError(response, "保存服务商失败。"));
-      }
-      const data = (await response.json()) as { providers?: ProviderRecord[] };
-      setProviders(Array.isArray(data.providers) ? data.providers : []);
+      setProviders(await listPublicProviders());
       setForm(null);
       setNotice("服务商已保存。");
       await onProvidersChanged();
@@ -255,16 +227,8 @@ export function ProviderManager({ onProvidersChanged }: ProviderManagerProps) {
     setError("");
     setNotice("");
     try {
-      const response = await fetch("/api/providers", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "delete", id }),
-      });
-      if (!response.ok) {
-        throw new Error(await readJsonError(response, "删除服务商失败。"));
-      }
-      const data = (await response.json()) as { providers?: ProviderRecord[] };
-      setProviders(Array.isArray(data.providers) ? data.providers : []);
+      await deleteProvider(id);
+      setProviders(await listPublicProviders());
       setDeletingId(null);
       setNotice("服务商已删除。");
       if (form?.id === id) setForm(null);
@@ -325,7 +289,7 @@ export function ProviderManager({ onProvidersChanged }: ProviderManagerProps) {
               {form.id ? "编辑服务商" : "添加服务商"}
             </h3>
             <p className="mt-1 text-[11px] leading-5 text-muted">
-              API Key 会提交到本机服务端保存，不会写入浏览器存储，也不会再返回给页面。
+              API Key 会加密保存在本机安全存储中（Android Keystore），不会写入页面存储，也不会再返回给页面。
             </p>
           </div>
           <button
@@ -445,8 +409,8 @@ export function ProviderManager({ onProvidersChanged }: ProviderManagerProps) {
             </div>
             <p className="mt-1 text-[11px] leading-5 text-faint">
               {form.hasKey
-                ? "已有一个密钥保存在服务端；留空保存不会覆盖它。"
-                : "密钥只会在服务端使用；页面不会回显已保存的密钥。"}
+                ? "已有一个密钥保存在本机安全存储中；留空保存不会覆盖它。"
+                : "密钥只保存在本机，用于直接请求服务商；页面不会回显已保存的密钥。"}
             </p>
           </div>
 
@@ -741,8 +705,8 @@ export function ProviderManager({ onProvidersChanged }: ProviderManagerProps) {
       )}
 
       <p className="rounded-xl bg-canvas px-3 py-2.5 text-[11px] leading-5 text-muted">
-        API Key 只在服务端使用并保存在项目的 <code className="font-mono">data/providers.json</code>{" "}
-        （权限 600），不会写入浏览器 localStorage，也不会返回给页面。
+        API Key 加密保存在本机安全存储中（Android Keystore），不会写入
+        localStorage 或对话记录，也不会返回给页面。
       </p>
     </div>
   );

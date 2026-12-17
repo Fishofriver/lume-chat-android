@@ -5,6 +5,7 @@ import { Check, Pencil, Plus, Trash2, X } from "lucide-react";
 import { clsx } from "clsx";
 
 import { LogoMark } from "@/components/Logo";
+import { useBackHandler } from "@/lib/client/back";
 import type { Conversation } from "@/lib/types";
 
 interface SidebarProps {
@@ -37,6 +38,8 @@ export function Sidebar({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState("");
   const interactive = isDesktop || open;
+
+  useBackHandler(onClose, !isDesktop && open);
 
   useEffect(() => {
     setRenamingId(null);

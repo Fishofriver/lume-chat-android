@@ -19,11 +19,15 @@ import {
   Pencil,
   Presentation,
   RotateCcw,
+  X,
 } from "lucide-react";
 import { clsx } from "clsx";
+import { Capacitor } from "@capacitor/core";
 
 import { LogoMark } from "@/components/Logo";
 import { Markdown } from "@/components/Markdown";
+import { useBackHandler } from "@/lib/client/back";
+import { LumeFiles } from "@/lib/client/files";
 import { copyText } from "@/lib/client/storage";
 import type { ChatFile, ChatMessage } from "@/lib/types";
 
@@ -44,6 +48,8 @@ const EXPORT_FORMATS = [
   { format: "xlsx", label: "Excel", ext: ".xlsx" },
   { format: "pptx", label: "PowerPoint", ext: ".pptx" },
 ] as const;
+
+type ExportFormat = (typeof EXPORT_FORMATS)[number]["format"];
 
 function formatBytes(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return "";
@@ -83,10 +89,48 @@ function UserAttachment({ file }: { file: ChatFile }) {
   const isImage = file.mime.startsWith("image/");
   const isAudio = file.mime.startsWith("audio/");
   const isVideo = file.mime.startsWith("video/");
+  const [preview, setPreview] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState("");
+
+  useBackHandler(() => {
+    if (!preview) return false;
+    setPreview(false);
+    return true;
+  }, preview);
+
+  async function handleDownload() {
+    setDownloadError("");
+    if (!Capacitor.isNativePlatform()) {
+      const anchor = document.createElement("a");
+      anchor.href = file.url;
+      anchor.download = file.name;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      return;
+    }
+    setDownloading(true);
+    try {
+      await LumeFiles.saveToDownloads({ id: file.id, displayName: file.name });
+    } catch (error) {
+      setDownloadError(
+        error instanceof Error ? error.message : "保存附件失败，请稍后重试。",
+      );
+    } finally {
+      setDownloading(false);
+    }
+  }
+
   return (
     <div className="overflow-hidden rounded-2xl border border-line bg-surface text-ink shadow-sm">
       {isImage ? (
-        <a href={file.url} target="_blank" rel="noreferrer" className="block bg-canvas">
+        <button
+          type="button"
+          onClick={() => setPreview(true)}
+          aria-label={`查看图片 ${file.name}`}
+          className="block w-full bg-canvas"
+        >
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src={file.url}
@@ -94,7 +138,7 @@ function UserAttachment({ file }: { file: ChatFile }) {
             className="h-auto max-h-64 w-full object-contain"
             loading="lazy"
           />
-        </a>
+        </button>
       ) : null}
       {isAudio ? (
         <div className="bg-canvas p-2">
@@ -120,15 +164,53 @@ function UserAttachment({ file }: { file: ChatFile }) {
           {file.name}
         </span>
         <span className="shrink-0 text-faint">{formatBytes(file.bytes)}</span>
-        <a
-          href={`${file.url}?download=1&name=${encodeURIComponent(file.name)}`}
-          download={file.name}
+        <button
+          type="button"
+          onClick={() => void handleDownload()}
+          disabled={downloading}
           aria-label={`下载附件 ${file.name}`}
-          className="grid h-6 w-6 shrink-0 place-items-center rounded-lg text-muted transition hover:bg-accent-soft hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          className="grid h-6 w-6 shrink-0 place-items-center rounded-lg text-muted transition hover:bg-accent-soft hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
         >
-          <Download className="h-3.5 w-3.5" aria-hidden="true" />
-        </a>
+          {downloading ? (
+            <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
+        </button>
       </div>
+      {downloadError ? (
+        <p className="px-3 pb-2 text-[11px] leading-5 text-danger" role="alert">
+          {downloadError}
+        </p>
+      ) : null}
+      {preview ? (
+        <div
+          className="fixed inset-0 z-[100] flex flex-col bg-black/95"
+          role="dialog"
+          aria-modal="true"
+          aria-label={file.name}
+        >
+          <div className="flex items-center justify-between gap-3 px-4 pb-2 pt-[max(0.75rem,env(safe-area-inset-top))] text-white">
+            <span className="min-w-0 truncate text-sm">{file.name}</span>
+            <button
+              type="button"
+              onClick={() => setPreview(false)}
+              aria-label="关闭图片预览"
+              className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-white/10 text-white transition hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-auto p-4">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={file.url}
+              alt={file.name}
+              className="mx-auto h-auto max-h-full max-w-full object-contain"
+            />
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -145,8 +227,9 @@ export const MessageItem = memo(function MessageItem({
   const [copied, setCopied] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(message.content);
-  const [exporting, setExporting] = useState<string | null>(null);
+  const [exporting, setExporting] = useState<ExportFormat | null>(null);
   const [exportError, setExportError] = useState("");
+  const [exportNotice, setExportNotice] = useState("");
   const copyTimer = useRef<number | null>(null);
   const editRef = useRef<HTMLTextAreaElement>(null);
   const exportDetailsRef = useRef<HTMLDetailsElement>(null);
@@ -210,36 +293,23 @@ export const MessageItem = memo(function MessageItem({
     }
   }
 
-  async function handleExport(format: string) {
+  async function handleExport(format: ExportFormat) {
     setExportError("");
+    setExportNotice("");
     setExporting(format);
     try {
-      const response = await fetch("/api/files/export", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          format,
-          title: conversationTitle || "Lume 导出",
-          content: message.content,
-        }),
+      const { renderExport, saveExportFile } = await import("@/lib/client/export");
+      const file = await renderExport({
+        format,
+        title: conversationTitle || "Lume 导出",
+        content: message.content,
       });
-      let data: { error?: { message?: string }; file?: { url: string; name: string } } = {};
-      try {
-        data = (await response.json()) as typeof data;
-      } catch {
-        /* Use the generic message below. */
-      }
-      if (!response.ok) {
-        throw new Error(data?.error?.message || `导出失败（${response.status}）`);
-      }
-      if (!data.file) throw new Error("导出服务没有返回文件。");
-      const link = document.createElement("a");
-      link.href = `${data.file.url}?download=1&name=${encodeURIComponent(data.file.name)}`;
-      link.download = data.file.name;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      setExportError("");
+      const saved = await saveExportFile(file);
+      setExportNotice(
+        saved.native
+          ? `已保存到 ${saved.location}`
+          : `已开始下载 ${saved.location}`,
+      );
     } catch (error) {
       setExportError(error instanceof Error ? error.message : "导出失败。");
     } finally {
@@ -406,6 +476,11 @@ export const MessageItem = memo(function MessageItem({
         {exportError ? (
           <p role="alert" className="mt-2 text-[11px] text-danger">
             导出失败：{exportError}
+          </p>
+        ) : null}
+        {exportNotice ? (
+          <p role="status" className="mt-2 text-[11px] text-emerald-600 dark:text-emerald-400">
+            {exportNotice}
           </p>
         ) : null}
 

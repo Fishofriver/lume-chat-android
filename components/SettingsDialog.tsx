@@ -206,7 +206,7 @@ export function SettingsDialog({
             </div>
             {maxTokens ? (
               <p className="mt-3 text-[11px] leading-5 text-muted">
-                单次回复上限：{maxTokens.toLocaleString()} tokens（服务端配置）
+                单次回复上限：{maxTokens.toLocaleString()} tokens（内置默认）
               </p>
             ) : null}
           </section>
@@ -234,7 +234,7 @@ export function SettingsDialog({
               onChange={(event) => onChange({ systemPrompt: event.target.value })}
               rows={4}
               maxLength={maxPromptChars > 0 ? maxPromptChars : undefined}
-              placeholder="留空则使用服务端默认提示词"
+              placeholder="留空则使用内置默认提示词"
               className="w-full resize-y rounded-xl border border-line bg-canvas px-3 py-2.5 text-sm leading-6 text-ink outline-none transition placeholder:text-faint focus:border-accent focus-visible:ring-2 focus-visible:ring-accent"
             />
             <p className="mt-2 text-[11px] leading-5 text-faint">
@@ -320,8 +320,8 @@ export function SettingsDialog({
           <div className="rounded-2xl bg-canvas px-3.5 py-3 text-[11px] leading-5 text-muted">
             <p>
               <span className="font-medium text-ink">隐私说明：</span>{" "}
-              API Key 只保存在本机服务端，浏览器不会收到已保存的 Key。匿名会话标识只用于限流；
-              会话内容保存在当前浏览器的本地存储中。
+              API Key 加密保存在本机安全存储（Android Keystore）中，页面不会收到已保存的
+              Key。会话内容保存在本机应用的本地存储中，不会上传到额外的云端服务。
             </p>
           </div>
         </div>

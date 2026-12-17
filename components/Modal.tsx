@@ -2,6 +2,8 @@
 
 import { useEffect, useId, useRef, type ReactNode } from "react";
 
+import { useBackHandler } from "@/lib/client/back";
+
 interface ModalProps {
   open: boolean;
   title: string;
@@ -17,6 +19,8 @@ interface ModalProps {
 export function Modal({ open, title, onClose, children, className }: ModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
+
+  useBackHandler(onClose, open);
 
   useEffect(() => {
     const dialog = dialogRef.current;

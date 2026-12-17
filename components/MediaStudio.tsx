@@ -29,7 +29,18 @@ import { clsx } from "clsx";
 
 import { Modal } from "@/components/Modal";
 import { ModelSelect } from "@/components/ModelSelect";
-import { readChatStream } from "@/lib/client/stream";
+import { useBackHandler } from "@/lib/client/back";
+import { streamChat } from "@/lib/client/chat";
+import { LumeFiles, readMediaDataUrl, toMediaFile } from "@/lib/client/files";
+import {
+  generateImages,
+  getVideoStatus,
+  saveMediaToDownloads,
+  submitVideo,
+  submitVideoEdit,
+  type ImageGenerationInput,
+  type VideoSubmitInput,
+} from "@/lib/client/media-service";
 import { newId } from "@/lib/client/storage";
 import type { SelectedModel } from "@/lib/model-selection";
 import type {
@@ -455,19 +466,8 @@ async function createImageThumbnail(dataUrl: string, maxEdge = 64): Promise<stri
 
 async function uploadReferenceOriginal(image: UploadedImage): Promise<string | undefined> {
   try {
-    const response = await fetch(image.dataUrl);
-    const blob = await response.blob();
-    const form = new FormData();
-    form.append(
-      "file",
-      new File([blob], image.name || "reference", {
-        type: blob.type || "image/png",
-      }),
-    );
-    const upload = await fetch("/api/files/upload", { method: "POST", body: form });
-    if (!upload.ok) return undefined;
-    const data = (await upload.json()) as { file?: { url?: unknown } };
-    return typeof data.file?.url === "string" ? data.file.url : undefined;
+    const saved = await LumeFiles.saveImageBase64({ data: image.dataUrl });
+    return toMediaFile(saved).url;
   } catch {
     return undefined;
   }
@@ -483,14 +483,13 @@ async function urlToDataUrl(url: string, signal?: AbortSignal): Promise<string> 
   return blobToDataUrl(await response.blob());
 }
 
-async function readRequestError(response: Response, fallback: string): Promise<string> {
+async function generatedImageDataUrl(file: MediaFile, signal?: AbortSignal): Promise<string> {
   try {
-    const data = (await response.json()) as { error?: { message?: string } };
-    if (data?.error?.message) return data.error.message;
+    return await readMediaDataUrl(file.id);
   } catch {
-    /* Use the fallback. */
+    /* Fall back to fetching the display URL (useful for non-native fallbacks). */
   }
-  return fallback;
+  return urlToDataUrl(file.url, signal);
 }
 
 function cleanAssistPrompt(value: string): string {
@@ -544,7 +543,9 @@ export function MediaStudio({
   const [paramsCollapsed, setParamsCollapsed] = useState(true);
   const [draft, setDraft] = useState("");
   const [actionError, setActionError] = useState("");
+  const [downloadNote, setDownloadNote] = useState("");
   const [referencePreview, setReferencePreview] = useState<{ url: string; name?: string } | null>(null);
+  useBackHandler(() => setReferencePreview(null), Boolean(referencePreview));
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [livePrompt, setLivePrompt] = useState("");
@@ -1084,27 +1085,23 @@ export function MediaStudio({
             ? VIDEO_REFERENCE_PROMPT_ENGINEER
             : VIDEO_PROMPT_ENGINEER;
     try {
-      const response = await fetch("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal,
-        body: JSON.stringify({
-          sessionId: makeTurnId(),
+      let streamed = "";
+      const result = await streamChat(
+        {
           providerId: chatModel.providerId,
           model: chatModel.model,
           ...(chatTemperature !== undefined ? { temperature: chatTemperature } : {}),
           systemPrompt,
           messages: [{ role: "user", content }],
-        }),
-      });
-      if (!response.ok) {
-        throw new Error(await readRequestError(response, "对话模型优化提示词失败。"));
-      }
-      let streamed = "";
-      const result = await readChatStream(response, (text) => {
-        streamed += text;
-        setLivePrompt(streamed);
-      });
+        },
+        {
+          signal,
+          onDelta: (text) => {
+            streamed += text;
+            setLivePrompt(streamed);
+          },
+        },
+      );
       if (!result.ok) throw new Error(result.error);
       const cleaned = cleanAssistPrompt(streamed);
       if (!cleaned) throw new Error("对话模型没有返回可用提示词。");
@@ -1127,21 +1124,7 @@ export function MediaStudio({
     const deadline = Date.now() + 30 * 60 * 1000;
     while (true) {
       if (signal.aborted) throw new DOMException("Aborted", "AbortError");
-      const response = await fetch("/api/media/video/status", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal,
-        body: JSON.stringify({ providerId, model, requestId }),
-      });
-      if (!response.ok) {
-        throw new Error(await readRequestError(response, "查询视频任务失败。"));
-      }
-      const data = (await response.json()) as {
-        status?: "pending" | "running" | "done" | "failed";
-        progress?: number;
-        file?: MediaFile;
-        error?: string;
-      };
+      const data = await getVideoStatus({ providerId, model, requestId, signal });
       if (data.status === "done" && data.file) {
         setStatus("下载视频文件…");
         return data.file;
@@ -1351,7 +1334,7 @@ export function MediaStudio({
             .map((image) => image.dataUrl);
         } else if (willUsePreviousImage && previousImage) {
           setStatus("读取上一张生成图作为参考…");
-          mediaRefs = [await urlToDataUrl(previousImage.url, controller.signal)];
+          mediaRefs = [await generatedImageDataUrl(previousImage, controller.signal)];
         }
       }
       let referenceHint = "";
@@ -1395,20 +1378,10 @@ export function MediaStudio({
 
       if (mode === "image") {
         setStatus(`正在用 ${selectedSpec.label} 生成图片…`);
-        const response = await fetch("/api/media/image", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
+        const data = await generateImages({
+          ...(payload as unknown as Omit<ImageGenerationInput, "signal">),
           signal: controller.signal,
-          body: JSON.stringify(payload),
         });
-        if (!response.ok) {
-          throw new Error(await readRequestError(response, "生图失败。"));
-        }
-        const data = (await response.json()) as {
-          files?: MediaFile[];
-          providerName?: string;
-          model?: string;
-        };
         if (!data.files || data.files.length === 0) throw new Error("服务商没有返回图片。");
         appendTurn({
           prompt: mediaPrompt,
@@ -1420,29 +1393,18 @@ export function MediaStudio({
         setImageRefs([]);
       } else {
         setStatus(editingVideo ? "正在提交视频编辑任务…" : "正在提交视频任务…");
-        const submitted = await fetch(
-          editingVideo ? "/api/media/video/edit" : "/api/media/video/submit",
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            signal: controller.signal,
-            body: JSON.stringify(payload),
-          },
-        );
-        if (!submitted.ok) {
-          throw new Error(
-            await readRequestError(
-              submitted,
-              editingVideo ? "视频编辑提交失败。" : "视频任务提交失败。",
-            ),
-          );
-        }
-        const data = (await submitted.json()) as {
-          requestId?: string;
-          providerName?: string;
-          model?: string;
-        };
-        if (!data.requestId) throw new Error("服务商没有返回视频任务 ID。");
+        const data = editingVideo
+          ? await submitVideoEdit({
+              providerId: effectiveSelection.providerId,
+              model: effectiveSelection.model,
+              prompt: mediaPrompt,
+              sourceFileId: previousVideo?.id ?? "",
+              signal: controller.signal,
+            })
+          : await submitVideo({
+              ...(payload as unknown as Omit<VideoSubmitInput, "signal">),
+              signal: controller.signal,
+            });
         submittedVideo = true;
         setStatus("视频任务已提交，排队中…");
         const file = await pollVideo(
@@ -1491,6 +1453,17 @@ export function MediaStudio({
   function handleStop(): void {
     abortRef.current?.abort();
     setStatus("正在停止…");
+  }
+
+  async function handleDownload(file: MediaFile): Promise<void> {
+    setDownloadNote("");
+    setActionError("");
+    try {
+      const location = await saveMediaToDownloads(file);
+      setDownloadNote(`已保存到${location}`);
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "保存失败，请稍后重试。");
+    }
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): void {
@@ -1938,11 +1911,12 @@ export function MediaStudio({
                             className="overflow-hidden rounded-2xl border border-line bg-surface shadow-sm"
                           >
                             {file.mime.startsWith("image/") ? (
-                              <a
-                                href={file.url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="block bg-canvas"
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setReferencePreview({ url: file.url, name: "生成的图片" })
+                                }
+                                className="block w-full cursor-zoom-in bg-canvas"
                               >
                                 {/* eslint-disable-next-line @next/next/no-img-element */}
                                 <img
@@ -1950,7 +1924,7 @@ export function MediaStudio({
                                   alt="生成的图片"
                                   className="h-auto max-h-[32rem] w-full object-contain"
                                 />
-                              </a>
+                              </button>
                             ) : (
                               <video
                                 src={file.url}
@@ -1964,13 +1938,14 @@ export function MediaStudio({
                             )}
                             <div className="flex items-center justify-between gap-2 px-3 py-2 text-[11px] text-muted">
                               <span>{file.mime}</span>
-                              <a
-                                href={`${file.url}?download=1`}
+                              <button
+                                type="button"
+                                onClick={() => void handleDownload(file)}
                                 className="inline-flex items-center gap-1 rounded-lg px-2 py-1 font-medium text-accent transition hover:bg-accent-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                               >
                                 <Download className="h-3.5 w-3.5" aria-hidden="true" />
                                 下载
-                              </a>
+                              </button>
                             </div>
                           </div>
                         ))}
@@ -2013,6 +1988,14 @@ export function MediaStudio({
 
       <div className="shrink-0 border-t border-line/70 bg-canvas/85 px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 backdrop-blur supports-[backdrop-filter]:bg-canvas/70 sm:px-6 sm:pb-5">
         <div className="mx-auto w-full max-w-4xl">
+          {downloadNote ? (
+            <div
+              role="status"
+              className="mb-2 rounded-xl border border-emerald-500/25 bg-emerald-500/[0.06] px-3 py-2 text-xs leading-5 text-emerald-700 dark:text-emerald-300"
+            >
+              {downloadNote}
+            </div>
+          ) : null}
           {actionError ? (
             <div
               role="alert"

@@ -9,6 +9,7 @@ import {
   type UIEvent,
 } from "react";
 import { AlertTriangle, ArrowDown, RefreshCw } from "lucide-react";
+import { Capacitor } from "@capacitor/core";
 
 import { Composer } from "@/components/Composer";
 import { EmptyState } from "@/components/EmptyState";
@@ -20,7 +21,11 @@ import { Modal } from "@/components/Modal";
 import { SettingsDialog } from "@/components/SettingsDialog";
 import { Sidebar } from "@/components/Sidebar";
 import { TopBar } from "@/components/TopBar";
-import { readChatStream } from "@/lib/client/stream";
+import { streamChat } from "@/lib/client/chat";
+import { registerEphemeralAttachment, unregisterEphemeralAttachment } from "@/lib/client/attachments";
+import { LumeFiles, toChatAttachment } from "@/lib/client/files";
+import { getMediaModelsResponse } from "@/lib/client/media-models";
+import { getModelsResponse } from "@/lib/client/providers";
 import { useMediaQuery } from "@/lib/client/use-media-query";
 import { findSelectedModel, firstSelection } from "@/lib/model-selection";
 import {
@@ -51,18 +56,6 @@ import type {
 interface GenerationState {
   conversationId: string;
   messageId: string;
-}
-
-async function readErrorResponse(response: Response): Promise<string> {
-  let fallback = `请求失败（${response.status}）`;
-  if (response.status === 429) fallback = "请求过于频繁，请稍后重试。";
-  try {
-    const data = (await response.json()) as ApiError;
-    if (data?.error?.message) return data.error.message;
-  } catch {
-    /* Fall through to the safe generic message. */
-  }
-  return fallback;
 }
 
 export default function ChatApp() {
@@ -223,19 +216,7 @@ export default function ChatApp() {
     setModelsLoading(true);
     setModelsError("");
     try {
-      const response = await fetch("/api/models", { cache: "no-store" });
-      if (!response.ok) {
-        let message = "无法读取模型列表。";
-        try {
-          const data = (await response.json()) as ApiError;
-          if (data?.error?.message) message = data.error.message;
-        } catch {
-          /* Use the generic message. */
-        }
-        throw new Error(message);
-      }
-      const data = (await response.json()) as ModelsResponse;
-      setModelsInfo(data);
+      setModelsInfo(getModelsResponse());
     } catch (error) {
       setModelsError(error instanceof Error ? error.message : "无法读取模型列表。");
     } finally {
@@ -247,18 +228,7 @@ export default function ChatApp() {
     setMediaLoading(true);
     setMediaError("");
     try {
-      const response = await fetch("/api/media/models", { cache: "no-store" });
-      if (!response.ok) {
-        let message = "无法读取媒体模型列表。";
-        try {
-          const data = (await response.json()) as ApiError;
-          if (data?.error?.message) message = data.error.message;
-        } catch {
-          /* Use the generic message. */
-        }
-        throw new Error(message);
-      }
-      setMediaInfo((await response.json()) as MediaModelsResponse);
+      setMediaInfo(getMediaModelsResponse());
     } catch (error) {
       setMediaError(error instanceof Error ? error.message : "无法读取媒体模型列表。");
     } finally {
@@ -363,49 +333,28 @@ export default function ChatApp() {
     let receivedFiles = 0;
 
     try {
-      const response = await fetch("/api/chat", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "text/event-stream",
-        },
-        body: JSON.stringify({
-          sessionId,
+      const result = await streamChat(
+        {
           messages: apiMessages,
           providerId,
           model,
           temperature:
             settings.temperature ?? modelsInfo.defaults.temperature,
           systemPrompt: settings.systemPrompt,
-          fileArtifacts: true,
-        }),
-        signal: controller.signal,
-        cache: "no-store",
-      });
-
-      if (!response.ok) {
-        throw new Error(await readErrorResponse(response));
-      }
-
-      const result = await readChatStream(
-        response,
-        (text) => {
+        },
+        {
+          signal: controller.signal,
+          onDelta: (text) => {
           received += text;
           patchMessage(conversationId, assistantId, (message) => ({
             ...message,
             content: message.content + text,
           }));
-        },
-        (file) => {
-          receivedFiles += 1;
-          patchMessage(conversationId, assistantId, (message) => ({
-            ...message,
-            files: [...(message.files ?? []), file],
-          }));
+          },
         },
       );
 
-      if (controller.signal.aborted) {
+      if (controller.signal.aborted || (!result.ok && result.cancelled)) {
         patchMessage(conversationId, assistantId, (message) => ({
           ...message,
           status: "stopped",
@@ -461,7 +410,31 @@ export default function ChatApp() {
     }
   }
 
-  async function uploadAttachmentFiles(conversationId: string, files: File[]): Promise<void> {
+  function appendPendingAttachments(conversationId: string, files: ChatFile[]): void {
+    if (files.length === 0) return;
+    setPendingAttachments((previous) => {
+      const current = previous[conversationId] ?? [];
+      const known = new Set(current.map((item) => item.id));
+      const added = files.filter((item) => !known.has(item.id));
+      if (added.length === 0) return previous;
+      return { ...previous, [conversationId]: [...current, ...added] };
+    });
+  }
+
+  async function readFileAsBase64(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = typeof reader.result === "string" ? reader.result : "";
+        const comma = result.indexOf(",");
+        resolve(comma >= 0 ? result.slice(comma + 1) : result);
+      };
+      reader.onerror = () => reject(new Error("读取附件失败。"));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function registerWebFiles(conversationId: string, files: File[]): Promise<void> {
     setUploadingAttachments((previous) => ({
       ...previous,
       [conversationId]: (previous[conversationId] ?? 0) + files.length,
@@ -469,31 +442,22 @@ export default function ChatApp() {
     await Promise.all(
       files.map(async (file) => {
         try {
-          const form = new FormData();
-          form.append("file", file, file.name);
-          const response = await fetch("/api/files/upload", {
-            method: "POST",
-            body: form,
-          });
-          let data: { error?: { message?: string }; file?: ChatFile } = {};
-          try {
-            data = (await response.json()) as typeof data;
-          } catch {
-            /* Use the generic message below. */
-          }
-          if (!response.ok || !data.file) {
-            throw new Error(data?.error?.message || `上传失败（${response.status}）`);
-          }
-          setPendingAttachments((previous) => {
-            const current = previous[conversationId] ?? [];
-            if (current.some((item) => item.id === data.file!.id)) return previous;
-            return {
-              ...previous,
-              [conversationId]: [...current, data.file!],
-            };
-          });
+          const extension = file.name.split(".").pop()?.toLowerCase() || "bin";
+          const id = `up-${newId()}.${extension}`;
+          const base64 = await readFileAsBase64(file);
+          const mime = file.type || "application/octet-stream";
+          registerEphemeralAttachment(id, base64, mime, file.size);
+          appendPendingAttachments(conversationId, [
+            {
+              id,
+              url: URL.createObjectURL(file),
+              name: file.name,
+              mime,
+              bytes: file.size,
+            },
+          ]);
         } catch (error) {
-          const message = error instanceof Error ? error.message : "上传附件失败。";
+          const message = error instanceof Error ? error.message : "读取附件失败。";
           setAttachmentErrors((previous) => {
             const current = previous[conversationId];
             return {
@@ -534,11 +498,60 @@ export default function ChatApp() {
           ? `一条消息最多添加 8 个附件，已保留前 ${slots} 个。`
           : "",
     }));
-    void uploadAttachmentFiles(conversationId, accepted);
+    void registerWebFiles(conversationId, accepted);
+  }
+
+  async function handlePickAttachments(): Promise<void> {
+    if (!activeConversation || activeGenerating || busy) return;
+    const conversationId = activeConversation.id;
+    const current = pendingAttachments[conversationId]?.length ?? 0;
+    const inFlight = uploadingAttachments[conversationId] ?? 0;
+    const slots = Math.max(0, 8 - current - inFlight);
+    if (slots === 0) {
+      setAttachmentErrors((previous) => ({
+        ...previous,
+        [conversationId]: "一条消息最多添加 8 个附件。",
+      }));
+      return;
+    }
+    setAttachmentErrors((previous) => ({ ...previous, [conversationId]: "" }));
+    setUploadingAttachments((previous) => ({
+      ...previous,
+      [conversationId]: (previous[conversationId] ?? 0) + 1,
+    }));
+    try {
+      const result = await LumeFiles.pickFiles({ maxCount: slots });
+      const picked = result.files.map(toChatAttachment);
+      if (picked.length > slots) {
+        setAttachmentErrors((previous) => ({
+          ...previous,
+          [conversationId]: `一条消息最多添加 8 个附件，已保留前 ${slots} 个。`,
+        }));
+      } else if (result.errors?.length) {
+        setAttachmentErrors((previous) => ({
+          ...previous,
+          [conversationId]: result.errors!.join("；"),
+        }));
+      }
+      appendPendingAttachments(conversationId, picked.slice(0, slots));
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "选择附件失败，请稍后重试。";
+      setAttachmentErrors((previous) => ({
+        ...previous,
+        [conversationId]: message,
+      }));
+    } finally {
+      setUploadingAttachments((previous) => ({
+        ...previous,
+        [conversationId]: Math.max(0, (previous[conversationId] ?? 0) - 1),
+      }));
+    }
   }
 
   function handleRemoveAttachment(fileId: string): void {
     if (!activeId) return;
+    unregisterEphemeralAttachment(fileId);
     setPendingAttachments((previous) => ({
       ...previous,
       [activeId]: (previous[activeId] ?? []).filter((file) => file.id !== fileId),
@@ -960,9 +973,12 @@ export default function ChatApp() {
           onViewGenerating={handleViewGenerating}
           attachments={activeAttachments}
           uploadingAttachments={activeAttachmentUploads}
-          attachmentError={activeAttachmentError}
-          onAddAttachments={handleAddAttachments}
-          onRemoveAttachment={handleRemoveAttachment}
+            attachmentError={activeAttachmentError}
+            onAddAttachments={handleAddAttachments}
+            onPickAttachments={
+              Capacitor.isNativePlatform() ? handlePickAttachments : undefined
+            }
+            onRemoveAttachment={handleRemoveAttachment}
         />
           </>
         ) : (

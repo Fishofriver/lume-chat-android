@@ -22,7 +22,7 @@ export default function Error({
         <LogoMark size="lg" />
         <h1 className="mt-5 text-xl font-semibold tracking-tight text-ink">页面出了点问题</h1>
         <p className="mt-2 text-sm leading-6 text-muted">
-          会话数据还在本机。刷新页面通常可以继续使用；如果反复出现，请查看服务端日志。
+          会话数据还在本机，没有丢失。点“重试”或重新打开应用通常可以继续使用。
         </p>
         <button
           type="button"

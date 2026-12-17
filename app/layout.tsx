@@ -2,18 +2,11 @@ import type { Metadata, Viewport } from "next";
 import "highlight.js/styles/github-dark.css";
 import "katex/dist/katex.min.css";
 import "./globals.css";
-import { PwaRegister } from "@/components/PwaRegister";
 
 export const metadata: Metadata = {
   title: "Lume",
   description: "一个安静、专注的 AI 聊天空间。",
   applicationName: "Lume",
-  manifest: "/manifest.webmanifest",
-  appleWebApp: {
-    capable: true,
-    title: "Lume",
-    statusBarStyle: "black-translucent",
-  },
   icons: {
     icon: [
       { url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
@@ -64,7 +57,6 @@ export default function RootLayout({
       </head>
       <body className="bg-canvas text-ink">
         {children}
-        <PwaRegister />
       </body>
     </html>
   );

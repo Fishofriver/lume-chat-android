@@ -38,7 +38,7 @@ export type ProviderApiStyle = "chat" | "responses" | "messages";
 export interface Settings {
   providerId: string;
   model: string;
-  /** Undefined means "use the server-side default". */
+  /** Undefined means "use the built-in default". */
   temperature?: number;
   systemPrompt: string;
   theme: Theme;

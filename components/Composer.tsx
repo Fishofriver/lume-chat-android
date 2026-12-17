@@ -32,6 +32,7 @@ interface ComposerProps {
   uploadingAttachments: number;
   attachmentError: string;
   onAddAttachments: (files: FileList | null) => void;
+  onPickAttachments?: () => void;
   onRemoveAttachment: (fileId: string) => void;
 }
 
@@ -67,6 +68,7 @@ export function Composer({
   uploadingAttachments,
   attachmentError,
   onAddAttachments,
+  onPickAttachments,
   onRemoveAttachment,
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -205,7 +207,11 @@ export function Composer({
             <div className="flex min-w-0 items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => attachmentInputRef.current?.click()}
+                onClick={() =>
+                  onPickAttachments
+                    ? onPickAttachments()
+                    : attachmentInputRef.current?.click()
+                }
                 disabled={!canAttach}
                 aria-label="添加附件"
                 title="添加图片、文档、表格、音频或视频"
