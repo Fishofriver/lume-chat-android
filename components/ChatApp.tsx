@@ -1,0 +1,1037 @@
+"use client";
+
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type UIEvent,
+} from "react";
+import { AlertTriangle, ArrowDown, RefreshCw } from "lucide-react";
+
+import { Composer } from "@/components/Composer";
+import { EmptyState } from "@/components/EmptyState";
+import { LogoMark } from "@/components/Logo";
+import { MediaStudio } from "@/components/MediaStudio";
+import { MessageList } from "@/components/MessageList";
+import { ModeTabs } from "@/components/ModeTabs";
+import { Modal } from "@/components/Modal";
+import { SettingsDialog } from "@/components/SettingsDialog";
+import { Sidebar } from "@/components/Sidebar";
+import { TopBar } from "@/components/TopBar";
+import { readChatStream } from "@/lib/client/stream";
+import { useMediaQuery } from "@/lib/client/use-media-query";
+import { findSelectedModel, firstSelection } from "@/lib/model-selection";
+import {
+  applyTheme,
+  applyViewportMode,
+  createConversation,
+  getOrCreateSessionId,
+  loadChatState,
+  loadSettings,
+  newId,
+  saveChatState,
+  saveSettings,
+  titleFromText,
+  toApiMessages,
+} from "@/lib/client/storage";
+import type {
+  AppMode,
+  ApiChatMessage,
+  ApiError,
+  ChatFile,
+  ChatMessage,
+  Conversation,
+  MediaModelsResponse,
+  ModelsResponse,
+  Settings,
+} from "@/lib/types";
+
+interface GenerationState {
+  conversationId: string;
+  messageId: string;
+}
+
+async function readErrorResponse(response: Response): Promise<string> {
+  let fallback = `请求失败（${response.status}）`;
+  if (response.status === 429) fallback = "请求过于频繁，请稍后重试。";
+  try {
+    const data = (await response.json()) as ApiError;
+    if (data?.error?.message) return data.error.message;
+  } catch {
+    /* Fall through to the safe generic message. */
+  }
+  return fallback;
+}
+
+export default function ChatApp() {
+  const [hydrated, setHydrated] = useState(false);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [activeId, setActiveId] = useState("");
+  const [settings, setSettings] = useState<Settings>({
+    providerId: "",
+    model: "",
+    systemPrompt: "",
+    theme: "system",
+    desktopMode: false,
+  });
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [modelsInfo, setModelsInfo] = useState<ModelsResponse | null>(null);
+  const [modelsLoading, setModelsLoading] = useState(true);
+  const [modelsError, setModelsError] = useState("");
+  const [mediaInfo, setMediaInfo] = useState<MediaModelsResponse | null>(null);
+  const [mediaLoading, setMediaLoading] = useState(true);
+  const [mediaError, setMediaError] = useState("");
+  const [mediaBusy, setMediaBusy] = useState(false);
+  const [mode, setMode] = useState<AppMode>("chat");
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [pendingAttachments, setPendingAttachments] = useState<Record<string, ChatFile[]>>({});
+  const [uploadingAttachments, setUploadingAttachments] = useState<Record<string, number>>({});
+  const [attachmentErrors, setAttachmentErrors] = useState<Record<string, string>>({});
+  const [generating, setGenerating] = useState<GenerationState | null>(null);
+  const [nearBottom, setNearBottom] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<"models" | "providers">("models");
+  const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [liveStatus, setLiveStatus] = useState("");
+
+  const isDesktop = useMediaQuery("(min-width: 1024px)");
+  const abortRef = useRef<AbortController | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const chatSnapshotRef = useRef<{ conversations: Conversation[]; activeId: string }>({
+    conversations: [],
+    activeId: "",
+  });
+
+  const sortedConversations = useMemo(
+    () => [...conversations].sort((a, b) => b.updatedAt - a.updatedAt),
+    [conversations],
+  );
+  const activeConversation = useMemo(
+    () => conversations.find((conversation) => conversation.id === activeId) ?? null,
+    [conversations, activeId],
+  );
+  const activeMessages = activeConversation?.messages ?? [];
+  const activeDraft = drafts[activeId] ?? "";
+  const activeAttachments = pendingAttachments[activeId] ?? [];
+  const activeAttachmentUploads = uploadingAttachments[activeId] ?? 0;
+  const activeAttachmentError = attachmentErrors[activeId] ?? "";
+  const busy = generating !== null;
+  const activeGenerating = generating?.conversationId === activeId;
+  const selectedModel = modelsInfo
+    ? findSelectedModel(modelsInfo.providers, settings.providerId, settings.model)
+    : null;
+  const canChat = Boolean(
+    sessionId && modelsInfo?.configured && selectedModel && !modelsLoading,
+  );
+
+  // --- local persistence ---------------------------------------------------
+  useEffect(() => {
+    const chat = loadChatState();
+    const stored = loadSettings();
+    setConversations(chat.conversations);
+    setActiveId(chat.activeId);
+    setSettings(stored);
+    setSessionId(getOrCreateSessionId());
+    applyTheme(stored.theme);
+    applyViewportMode(stored.desktopMode);
+    try {
+      const storedMode = window.localStorage.getItem("lume.mode.v1");
+      if (storedMode === "chat" || storedMode === "image" || storedMode === "video") {
+        setMode(storedMode);
+      }
+    } catch {
+      /* Keep the default chat mode. */
+    }
+    setHydrated(true);
+  }, []);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    try {
+      window.localStorage.setItem("lume.mode.v1", mode);
+    } catch {
+      /* Navigation mode persistence is optional. */
+    }
+  }, [hydrated, mode]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    if (conversations.length === 0) {
+      const conversation = createConversation();
+      setConversations([conversation]);
+      setActiveId(conversation.id);
+      return;
+    }
+    if (!conversations.some((conversation) => conversation.id === activeId)) {
+      const next = [...conversations].sort((a, b) => b.updatedAt - a.updatedAt)[0];
+      setActiveId(next.id);
+    }
+  }, [hydrated, conversations, activeId]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    applyTheme(settings.theme);
+    if (settings.theme !== "system") return;
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const handleChange = () => applyTheme("system");
+    media.addEventListener("change", handleChange);
+    return () => media.removeEventListener("change", handleChange);
+  }, [settings.theme, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    applyViewportMode(settings.desktopMode);
+  }, [settings.desktopMode, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    saveSettings(settings);
+  }, [settings, hydrated]);
+
+  useEffect(() => {
+    chatSnapshotRef.current = { conversations, activeId };
+  }, [conversations, activeId]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    const timer = window.setTimeout(() => {
+      saveChatState(
+        chatSnapshotRef.current.conversations,
+        chatSnapshotRef.current.activeId,
+      );
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [conversations, activeId, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    const flush = () => {
+      saveChatState(
+        chatSnapshotRef.current.conversations,
+        chatSnapshotRef.current.activeId,
+      );
+    };
+    window.addEventListener("pagehide", flush);
+    return () => window.removeEventListener("pagehide", flush);
+  }, [hydrated]);
+
+  // --- models / server config --------------------------------------------
+  const refreshModels = useCallback(async () => {
+    setModelsLoading(true);
+    setModelsError("");
+    try {
+      const response = await fetch("/api/models", { cache: "no-store" });
+      if (!response.ok) {
+        let message = "无法读取模型列表。";
+        try {
+          const data = (await response.json()) as ApiError;
+          if (data?.error?.message) message = data.error.message;
+        } catch {
+          /* Use the generic message. */
+        }
+        throw new Error(message);
+      }
+      const data = (await response.json()) as ModelsResponse;
+      setModelsInfo(data);
+    } catch (error) {
+      setModelsError(error instanceof Error ? error.message : "无法读取模型列表。");
+    } finally {
+      setModelsLoading(false);
+    }
+  }, []);
+
+  const refreshMediaModels = useCallback(async () => {
+    setMediaLoading(true);
+    setMediaError("");
+    try {
+      const response = await fetch("/api/media/models", { cache: "no-store" });
+      if (!response.ok) {
+        let message = "无法读取媒体模型列表。";
+        try {
+          const data = (await response.json()) as ApiError;
+          if (data?.error?.message) message = data.error.message;
+        } catch {
+          /* Use the generic message. */
+        }
+        throw new Error(message);
+      }
+      setMediaInfo((await response.json()) as MediaModelsResponse);
+    } catch (error) {
+      setMediaError(error instanceof Error ? error.message : "无法读取媒体模型列表。");
+    } finally {
+      setMediaLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (hydrated) void refreshModels();
+  }, [hydrated, refreshModels]);
+
+  useEffect(() => {
+    if (hydrated) void refreshMediaModels();
+  }, [hydrated, refreshMediaModels]);
+
+  useEffect(() => {
+    if (!modelsInfo) return;
+    setSettings((previous) => {
+      if (
+        findSelectedModel(
+          modelsInfo.providers,
+          previous.providerId,
+          previous.model,
+        )
+      ) {
+        return previous;
+      }
+      const fallback = modelsInfo.defaultSelection ?? firstSelection(modelsInfo.providers);
+      if (!fallback) {
+        return previous.providerId || previous.model
+          ? { ...previous, providerId: "", model: "" }
+          : previous;
+      }
+      return {
+        ...previous,
+        providerId: fallback.providerId,
+        model: fallback.model,
+      };
+    });
+  }, [modelsInfo]);
+
+  // --- scrolling -----------------------------------------------------------
+  useEffect(() => {
+    if (!nearBottom) return;
+    const element = scrollRef.current;
+    if (element) element.scrollTop = element.scrollHeight;
+  }, [activeMessages, activeId, nearBottom]);
+
+  function handleScroll(event: UIEvent<HTMLDivElement>) {
+    const element = event.currentTarget;
+    setNearBottom(element.scrollHeight - element.scrollTop - element.clientHeight < 96);
+  }
+
+  function scrollToBottom() {
+    const element = scrollRef.current;
+    if (element) element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
+    setNearBottom(true);
+  }
+
+  // --- message updates -----------------------------------------------------
+  const patchMessage = useCallback(
+    (
+      conversationId: string,
+      messageId: string,
+      update: (message: ChatMessage) => ChatMessage,
+    ) => {
+      setConversations((previous) =>
+        previous.map((conversation) => {
+          if (conversation.id !== conversationId) return conversation;
+          const messages = conversation.messages.map((message) =>
+            message.id === messageId ? update(message) : message,
+          );
+          return { ...conversation, messages, updatedAt: Date.now() };
+        }),
+      );
+    },
+    [],
+  );
+
+  async function runGeneration(
+    conversationId: string,
+    assistantId: string,
+    apiMessages: ApiChatMessage[],
+  ) {
+    const providerId = selectedModel?.providerId ?? "";
+    const model = selectedModel?.model ?? "";
+    if (!sessionId || !modelsInfo?.configured || !providerId || !model) {
+      patchMessage(conversationId, assistantId, (message) => ({
+        ...message,
+        status: "error",
+        error: "还没有可用的服务商和模型，请先在设置里添加。",
+      }));
+      setLiveStatus("生成失败。");
+      return;
+    }
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setGenerating({ conversationId, messageId: assistantId });
+    setLiveStatus("正在生成回复。");
+    let received = "";
+    let receivedFiles = 0;
+
+    try {
+      const response = await fetch("/api/chat", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+        },
+        body: JSON.stringify({
+          sessionId,
+          messages: apiMessages,
+          providerId,
+          model,
+          temperature:
+            settings.temperature ?? modelsInfo.defaults.temperature,
+          systemPrompt: settings.systemPrompt,
+          fileArtifacts: true,
+        }),
+        signal: controller.signal,
+        cache: "no-store",
+      });
+
+      if (!response.ok) {
+        throw new Error(await readErrorResponse(response));
+      }
+
+      const result = await readChatStream(
+        response,
+        (text) => {
+          received += text;
+          patchMessage(conversationId, assistantId, (message) => ({
+            ...message,
+            content: message.content + text,
+          }));
+        },
+        (file) => {
+          receivedFiles += 1;
+          patchMessage(conversationId, assistantId, (message) => ({
+            ...message,
+            files: [...(message.files ?? []), file],
+          }));
+        },
+      );
+
+      if (controller.signal.aborted) {
+        patchMessage(conversationId, assistantId, (message) => ({
+          ...message,
+          status: "stopped",
+        }));
+        setLiveStatus("生成已停止。");
+      } else if (!result.ok) {
+        patchMessage(conversationId, assistantId, (message) => ({
+          ...message,
+          status: "error",
+          error: result.error,
+        }));
+        setLiveStatus("生成失败。");
+      } else if (!received.trim() && receivedFiles === 0) {
+        patchMessage(conversationId, assistantId, (message) => ({
+          ...message,
+          status: "error",
+          error: "模型没有返回内容，请重试。",
+        }));
+        setLiveStatus("生成失败。");
+      } else {
+        patchMessage(conversationId, assistantId, (message) => ({
+          ...message,
+          status: "done",
+          error: undefined,
+        }));
+        setLiveStatus("回复已生成。");
+      }
+    } catch (error) {
+      if (controller.signal.aborted) {
+        patchMessage(conversationId, assistantId, (message) => ({
+          ...message,
+          status: "stopped",
+        }));
+        setLiveStatus("生成已停止。");
+      } else {
+        const raw = error instanceof Error ? error.message : "";
+        const message =
+          !raw || /failed to fetch|networkerror|load failed/i.test(raw)
+            ? "网络连接失败，请检查网络后重试。"
+            : raw;
+        patchMessage(conversationId, assistantId, (messageItem) => ({
+          ...messageItem,
+          status: "error",
+          error: message,
+        }));
+        setLiveStatus("生成失败。");
+      }
+    } finally {
+      if (abortRef.current === controller) abortRef.current = null;
+      setGenerating((previous) =>
+        previous && previous.messageId === assistantId ? null : previous,
+      );
+    }
+  }
+
+  async function uploadAttachmentFiles(conversationId: string, files: File[]): Promise<void> {
+    setUploadingAttachments((previous) => ({
+      ...previous,
+      [conversationId]: (previous[conversationId] ?? 0) + files.length,
+    }));
+    await Promise.all(
+      files.map(async (file) => {
+        try {
+          const form = new FormData();
+          form.append("file", file, file.name);
+          const response = await fetch("/api/files/upload", {
+            method: "POST",
+            body: form,
+          });
+          let data: { error?: { message?: string }; file?: ChatFile } = {};
+          try {
+            data = (await response.json()) as typeof data;
+          } catch {
+            /* Use the generic message below. */
+          }
+          if (!response.ok || !data.file) {
+            throw new Error(data?.error?.message || `上传失败（${response.status}）`);
+          }
+          setPendingAttachments((previous) => {
+            const current = previous[conversationId] ?? [];
+            if (current.some((item) => item.id === data.file!.id)) return previous;
+            return {
+              ...previous,
+              [conversationId]: [...current, data.file!],
+            };
+          });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "上传附件失败。";
+          setAttachmentErrors((previous) => {
+            const current = previous[conversationId];
+            return {
+              ...previous,
+              [conversationId]: current ? `${current}；${message}` : message,
+            };
+          });
+        } finally {
+          setUploadingAttachments((previous) => ({
+            ...previous,
+            [conversationId]: Math.max(0, (previous[conversationId] ?? 0) - 1),
+          }));
+        }
+      }),
+    );
+  }
+
+  function handleAddAttachments(files: FileList | null): void {
+    if (!activeConversation || activeGenerating) return;
+    const list = Array.from(files ?? []);
+    if (list.length === 0) return;
+    const conversationId = activeConversation.id;
+    const current = pendingAttachments[conversationId]?.length ?? 0;
+    const inFlight = uploadingAttachments[conversationId] ?? 0;
+    const slots = Math.max(0, 8 - current - inFlight);
+    if (slots === 0) {
+      setAttachmentErrors((previous) => ({
+        ...previous,
+        [conversationId]: "一条消息最多添加 8 个附件。",
+      }));
+      return;
+    }
+    const accepted = list.slice(0, slots);
+    setAttachmentErrors((previous) => ({
+      ...previous,
+      [conversationId]:
+        accepted.length < list.length
+          ? `一条消息最多添加 8 个附件，已保留前 ${slots} 个。`
+          : "",
+    }));
+    void uploadAttachmentFiles(conversationId, accepted);
+  }
+
+  function handleRemoveAttachment(fileId: string): void {
+    if (!activeId) return;
+    setPendingAttachments((previous) => ({
+      ...previous,
+      [activeId]: (previous[activeId] ?? []).filter((file) => file.id !== fileId),
+    }));
+  }
+
+  function handleSend() {
+    if (!activeConversation || busy || !canChat) return;
+    if (activeAttachmentUploads > 0) return;
+    const text = activeDraft.trim();
+    const attachments = activeAttachments;
+    if (!text && attachments.length === 0) return;
+
+    const now = Date.now();
+    const userMessage: ChatMessage = {
+      id: newId(),
+      role: "user",
+      content: text,
+      createdAt: now,
+      status: "done",
+      ...(attachments.length > 0 ? { attachments } : {}),
+    };
+    const assistantMessage: ChatMessage = {
+      id: newId(),
+      role: "assistant",
+      content: "",
+      createdAt: now + 1,
+      status: "streaming",
+    };
+    const updatedMessages = [
+      ...activeConversation.messages,
+      userMessage,
+      assistantMessage,
+    ];
+    const shouldTitle =
+      activeConversation.messages.length === 0 &&
+      (!activeConversation.title || activeConversation.title === "新对话");
+
+    setConversations((previous) =>
+      previous.map((conversation) =>
+        conversation.id === activeConversation.id
+          ? {
+              ...conversation,
+              title: shouldTitle
+                ? titleFromText(text || attachments[0]?.name || "附件对话")
+                : conversation.title,
+              messages: updatedMessages,
+              updatedAt: now,
+            }
+          : conversation,
+      ),
+    );
+    setDrafts((previous) => ({ ...previous, [activeConversation.id]: "" }));
+    setPendingAttachments((previous) => ({
+      ...previous,
+      [activeConversation.id]: [],
+    }));
+    setAttachmentErrors((previous) => ({
+      ...previous,
+      [activeConversation.id]: "",
+    }));
+    setNearBottom(true);
+    const apiMessages = toApiMessages(updatedMessages);
+    void runGeneration(activeConversation.id, assistantMessage.id, apiMessages);
+  }
+
+  function handleStop() {
+    if (!generating) return;
+    setLiveStatus("正在停止生成。");
+    patchMessage(generating.conversationId, generating.messageId, (message) => ({
+      ...message,
+      status: "stopped",
+    }));
+    abortRef.current?.abort();
+  }
+
+  function handleRegenerate(messageId: string) {
+    if (!activeConversation || busy) return;
+    const messages = activeConversation.messages;
+    const last = messages[messages.length - 1];
+    if (!last || last.id !== messageId || last.role !== "assistant") return;
+    const prior = messages.slice(0, -1);
+    const lastUser = prior[prior.length - 1];
+    if (!lastUser || lastUser.role !== "user") return;
+
+    const assistantMessage: ChatMessage = {
+      id: newId(),
+      role: "assistant",
+      content: "",
+      createdAt: Date.now(),
+      status: "streaming",
+    };
+    const updatedMessages = [...prior, assistantMessage];
+    setConversations((previous) =>
+      previous.map((conversation) =>
+        conversation.id === activeConversation.id
+          ? { ...conversation, messages: updatedMessages, updatedAt: Date.now() }
+          : conversation,
+      ),
+    );
+    setNearBottom(true);
+    const apiMessages = toApiMessages(prior);
+    void runGeneration(activeConversation.id, assistantMessage.id, apiMessages);
+  }
+
+  function handleEditSubmit(messageId: string, content: string) {
+    if (!activeConversation || busy) return;
+    const index = activeConversation.messages.findIndex(
+      (message) => message.id === messageId,
+    );
+    if (index === -1) return;
+    const target = activeConversation.messages[index];
+    if (target.role !== "user") return;
+
+    const before = activeConversation.messages.slice(0, index);
+    const editedUser: ChatMessage = {
+      ...target,
+      content,
+      createdAt: Date.now(),
+      status: "done",
+      error: undefined,
+    };
+    const assistantMessage: ChatMessage = {
+      id: newId(),
+      role: "assistant",
+      content: "",
+      createdAt: Date.now() + 1,
+      status: "streaming",
+    };
+    const updatedMessages = [...before, editedUser, assistantMessage];
+
+    const shouldRetitle =
+      index === 0 &&
+      (activeConversation.title === "新对话" ||
+        activeConversation.title === titleFromText(target.content));
+
+    setConversations((previous) =>
+      previous.map((conversation) =>
+        conversation.id === activeConversation.id
+          ? {
+              ...conversation,
+              title: shouldRetitle ? titleFromText(content) : conversation.title,
+              messages: updatedMessages,
+              updatedAt: Date.now(),
+            }
+          : conversation,
+      ),
+    );
+    setDrafts((previous) => ({ ...previous, [activeConversation.id]: "" }));
+    setNearBottom(true);
+    const apiMessages = toApiMessages(updatedMessages);
+    void runGeneration(activeConversation.id, assistantMessage.id, apiMessages);
+  }
+
+  // --- conversations -------------------------------------------------------
+  function focusComposer() {
+    window.setTimeout(() => document.getElementById("lume-composer")?.focus(), 0);
+  }
+
+  function handleNewChat() {
+    if (busy) return;
+    if (activeConversation && activeConversation.messages.length === 0) {
+      setSidebarOpen(false);
+      focusComposer();
+      return;
+    }
+    const conversation = createConversation();
+    setConversations((previous) => [conversation, ...previous]);
+    setActiveId(conversation.id);
+    setNearBottom(true);
+    setSidebarOpen(false);
+    focusComposer();
+  }
+
+  function handleSelectConversation(id: string) {
+    setActiveId(id);
+    setSidebarOpen(false);
+    setNearBottom(true);
+  }
+
+  function handleRename(id: string, title: string) {
+    const cleaned = title.trim().slice(0, 80);
+    if (!cleaned) return;
+    setConversations((previous) =>
+      previous.map((conversation) =>
+        conversation.id === id ? { ...conversation, title: cleaned } : conversation,
+      ),
+    );
+  }
+
+  function handleDeleteConfirm() {
+    if (!deleteId) return;
+    const targetId = deleteId;
+    if (generating?.conversationId === targetId) abortRef.current?.abort();
+    const remaining = conversations.filter(
+      (conversation) => conversation.id !== targetId,
+    );
+
+    if (remaining.length === 0) {
+      const conversation = createConversation();
+      setConversations([conversation]);
+      setActiveId(conversation.id);
+      setNearBottom(true);
+    } else {
+      setConversations(remaining);
+      if (activeId === targetId) {
+        const next = [...remaining].sort((a, b) => b.updatedAt - a.updatedAt)[0];
+        setActiveId(next.id);
+        setNearBottom(true);
+      }
+    }
+    setDeleteId(null);
+  }
+
+  function handlePickSuggestion(prompt: string) {
+    if (!activeId) return;
+    setDrafts((previous) => ({ ...previous, [activeId]: prompt }));
+    focusComposer();
+  }
+
+  function handleModelChange(providerId: string, model: string) {
+    setSettings((previous) => ({ ...previous, providerId, model }));
+  }
+
+  function openSettings(tab: "models" | "providers" = "models") {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  }
+
+  function handleModeChange(nextMode: AppMode) {
+    if (nextMode === mode || mediaBusy) return;
+    setSidebarOpen(false);
+    setMode(nextMode);
+  }
+
+  function handleToggleTheme() {
+    setSettings((previous) => {
+      const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+      const dark =
+        previous.theme === "dark" ||
+        (previous.theme === "system" && prefersDark);
+      return { ...previous, theme: dark ? "light" : "dark" };
+    });
+  }
+
+  function handleToggleDesktopMode() {
+    setSidebarOpen(false);
+    setSettings((previous) => ({
+      ...previous,
+      desktopMode: !previous.desktopMode,
+    }));
+  }
+
+  function handleSettingsChange(patch: Partial<Settings>) {
+    setSettings((previous) => ({ ...previous, ...patch }));
+  }
+
+  function handleViewGenerating() {
+    if (!generating) return;
+    setActiveId(generating.conversationId);
+    setNearBottom(true);
+  }
+
+  // --- render --------------------------------------------------------------
+  if (!hydrated) {
+    return (
+      <div className="flex h-dvh items-center justify-center bg-canvas">
+        <div className="flex flex-col items-center gap-3">
+          <LogoMark size="lg" />
+          <p className="text-sm text-muted">正在载入 Lume…</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!activeConversation) {
+    return (
+      <div className="flex h-dvh items-center justify-center bg-canvas">
+        <p className="text-sm text-muted">正在准备会话…</p>
+      </div>
+    );
+  }
+
+  const deleteTarget = deleteId
+    ? conversations.find((conversation) => conversation.id === deleteId)
+    : null;
+  const otherGenerating = generating
+    ? conversations.find((conversation) => conversation.id === generating.conversationId)
+    : null;
+
+  return (
+    <div className="flex h-dvh w-full overflow-hidden bg-canvas text-ink antialiased">
+      {mode === "chat" ? (
+        <Sidebar
+          conversations={sortedConversations}
+          activeId={activeId}
+          open={sidebarOpen}
+          isDesktop={isDesktop}
+          busy={busy}
+          generatingConversationId={generating?.conversationId ?? null}
+          onClose={() => setSidebarOpen(false)}
+          onSelect={handleSelectConversation}
+          onNewChat={handleNewChat}
+          onRename={handleRename}
+          onRequestDelete={setDeleteId}
+        />
+      ) : null}
+
+      <main
+        className="relative flex min-w-0 flex-1 flex-col"
+        aria-busy={busy || mediaBusy}
+      >
+        <TopBar
+          title={
+            mode === "chat"
+              ? activeConversation.title || "新对话"
+              : mode === "image"
+                ? "生图"
+                : "生视频"
+          }
+          showMenu={mode === "chat"}
+          providers={modelsInfo?.providers ?? []}
+          providerId={selectedModel?.providerId ?? ""}
+          model={selectedModel?.model ?? ""}
+          onModelChange={handleModelChange}
+          modelsDisabled={modelsLoading || busy || mediaBusy}
+          onOpenSidebar={() => setSidebarOpen(true)}
+          onOpenSettings={() => openSettings("models")}
+          theme={settings.theme}
+          onToggleTheme={handleToggleTheme}
+          isDesktop={isDesktop}
+          desktopMode={settings.desktopMode}
+          onToggleDesktopMode={handleToggleDesktopMode}
+        />
+
+        <ModeTabs
+          mode={mode}
+          onChange={handleModeChange}
+          disabled={mediaBusy}
+        />
+
+        {mode === "chat" ? (
+          <>
+        {modelsError ? (
+          <div
+            role="alert"
+            className="flex items-start gap-3 border-b border-danger/20 bg-danger/[0.05] px-4 py-2.5 text-xs leading-5 text-danger sm:px-6"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <p className="min-w-0 flex-1">无法读取模型配置：{modelsError}</p>
+            <button
+              type="button"
+              onClick={() => void refreshModels()}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1 font-medium transition hover:bg-danger/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger"
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              重试
+            </button>
+          </div>
+        ) : !modelsLoading && modelsInfo && !modelsInfo.configured ? (
+          <div
+            role="status"
+            className="flex flex-wrap items-center gap-2 border-b border-amber-500/20 bg-amber-500/[0.06] px-4 py-2.5 text-xs leading-5 text-amber-700 dark:text-amber-300 sm:px-6"
+          >
+            <span className="min-w-0 flex-1">
+              还没有添加服务商。可以在设置里填写 GPT、Grok 等接口的地址、API Key 和模型。
+            </span>
+            <button
+              type="button"
+              onClick={() => openSettings("providers")}
+              className="shrink-0 rounded-lg px-2.5 py-1 font-medium text-amber-800 underline underline-offset-2 transition hover:bg-amber-500/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 dark:text-amber-200"
+            >
+              添加服务商
+            </button>
+          </div>
+        ) : null}
+
+        <div className="relative min-h-0 flex-1 overflow-hidden">
+          <div
+            ref={scrollRef}
+            onScroll={handleScroll}
+            role="region"
+            aria-label="聊天消息"
+            className="h-full overflow-y-auto overscroll-contain"
+          >
+            {activeMessages.length > 0 ? (
+              <MessageList
+                messages={activeMessages}
+                conversationTitle={activeConversation.title}
+                busy={busy}
+                onRegenerate={handleRegenerate}
+                onEditSubmit={handleEditSubmit}
+              />
+            ) : (
+              <EmptyState onPick={handlePickSuggestion} />
+            )}
+          </div>
+          {!nearBottom && activeMessages.length > 0 && (
+            <button
+              type="button"
+              onClick={scrollToBottom}
+              aria-label="滚动到最新消息"
+              className="absolute bottom-4 left-1/2 z-10 grid h-9 w-9 -translate-x-1/2 place-items-center rounded-full border border-line bg-surface text-muted shadow-lift transition hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <ArrowDown className="h-4 w-4" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+
+        <Composer
+          value={activeDraft}
+          onChange={(value) => setDrafts((previous) => ({ ...previous, [activeId]: value }))}
+          onSend={handleSend}
+          onStop={handleStop}
+          disabled={!canChat}
+          activeGenerating={activeGenerating}
+          blockedByOther={busy && !activeGenerating}
+          otherConversationTitle={otherGenerating?.title}
+          onViewGenerating={handleViewGenerating}
+          attachments={activeAttachments}
+          uploadingAttachments={activeAttachmentUploads}
+          attachmentError={activeAttachmentError}
+          onAddAttachments={handleAddAttachments}
+          onRemoveAttachment={handleRemoveAttachment}
+        />
+          </>
+        ) : (
+          <MediaStudio
+            key={mode}
+            mode={mode === "video" ? "video" : "image"}
+            models={mediaInfo}
+            loadingModels={mediaLoading}
+            modelsError={mediaError}
+            onRetryModels={() => {
+              void refreshMediaModels();
+            }}
+            onOpenSettings={() => openSettings("providers")}
+            chatModel={selectedModel}
+            chatTemperature={settings.temperature}
+            onBusyChange={setMediaBusy}
+          />
+        )}
+      </main>
+
+      <div className="sr-only" role="status" aria-live="polite">
+        {liveStatus}
+      </div>
+
+      <SettingsDialog
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        settings={settings}
+        onChange={handleSettingsChange}
+        modelsInfo={modelsInfo}
+        loadingModels={modelsLoading}
+        isDesktop={isDesktop}
+        initialTab={settingsTab}
+        onProvidersChanged={() => {
+          void refreshModels();
+          void refreshMediaModels();
+        }}
+      />
+
+      <Modal
+        open={deleteId !== null}
+        title="删除会话"
+        onClose={() => setDeleteId(null)}
+      >
+        <div className="px-5 py-5">
+          <p className="text-sm leading-6 text-ink">
+            确定要删除「{deleteTarget?.title || "这个会话"}」吗？
+          </p>
+          <p className="mt-1 text-xs leading-5 text-muted">
+            会话内容和本地记录会被移除，这个操作无法恢复。
+          </p>
+          <div className="mt-5 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setDeleteId(null)}
+              className="rounded-xl px-3.5 py-2 text-sm font-medium text-muted transition hover:bg-black/5 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/[0.06]"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={handleDeleteConfirm}
+              className="rounded-xl bg-danger px-3.5 py-2 text-sm font-medium text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+            >
+              删除
+            </button>
+          </div>
+        </div>
+      </Modal>
+    </div>
+  );
+}

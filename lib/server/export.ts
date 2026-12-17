@@ -1,0 +1,686 @@
+import "server-only";
+
+import {
+  AlignmentType,
+  BorderStyle,
+  Document,
+  HeadingLevel,
+  Packer,
+  Paragraph,
+  Table,
+  TableCell,
+  TableRow,
+  TextRun,
+  WidthType,
+} from "docx";
+import PptxGenJS from "pptxgenjs";
+import * as XLSX from "xlsx";
+
+import {
+  fileMimeForExtension,
+  saveOutputFile,
+  sanitizeDownloadName,
+  type StoredFile,
+} from "@/lib/server/files";
+
+export type ExportFormat = "txt" | "md" | "docx" | "xlsx" | "pptx";
+
+export interface ExportTable {
+  name?: string;
+  rows: Array<Array<string | number | boolean | null>>;
+}
+
+export interface ExportSlide {
+  title?: string;
+  bullets?: string[];
+  content?: string;
+}
+
+export interface ExportInput {
+  format?: ExportFormat;
+  title?: string;
+  fileName?: string;
+  content?: string;
+  sheets?: ExportTable[];
+  slides?: ExportSlide[];
+}
+
+export interface RenderedExport {
+  bytes: Buffer;
+  extension: ExportFormat;
+  mime: string;
+  name: string;
+}
+
+export interface ExportArtifact extends StoredFile {
+  name: string;
+}
+
+interface MarkdownTable {
+  headers: string[];
+  rows: string[][];
+}
+
+const FORMAT_EXTENSIONS: Record<ExportFormat, string> = {
+  txt: "txt",
+  md: "md",
+  docx: "docx",
+  xlsx: "xlsx",
+  pptx: "pptx",
+};
+
+const EXTENSION_FORMATS: Record<string, ExportFormat> = {
+  txt: "txt",
+  text: "txt",
+  md: "md",
+  markdown: "md",
+  docx: "docx",
+  xlsx: "xlsx",
+  pptx: "pptx",
+};
+
+const HEADING_LEVELS: Record<number, (typeof HeadingLevel)[keyof typeof HeadingLevel]> = {
+  1: HeadingLevel.HEADING_1,
+  2: HeadingLevel.HEADING_2,
+  3: HeadingLevel.HEADING_3,
+  4: HeadingLevel.HEADING_4,
+  5: HeadingLevel.HEADING_5,
+  6: HeadingLevel.HEADING_6,
+};
+
+function normalizeNewlines(value: string): string {
+  return value.replace(/\r\n?/g, "\n");
+}
+
+function isTableSeparator(line: string): boolean {
+  const cells = splitTableRow(line);
+  return (
+    cells.length > 0 &&
+    cells.every((cell) => /^:?-{1,}:?$/.test(cell.replace(/\s+/g, "")))
+  );
+}
+
+function splitTableRow(line: string): string[] {
+  let value = line.trim();
+  if (value.startsWith("|")) value = value.slice(1);
+  if (value.endsWith("|")) value = value.slice(0, -1);
+  return value.split("|").map((cell) => cell.trim());
+}
+
+function looksLikeTableStart(lines: string[], index: number): boolean {
+  return (
+    lines[index]?.includes("|") &&
+    index + 1 < lines.length &&
+    lines[index + 1]?.includes("-") &&
+    isTableSeparator(lines[index + 1])
+  );
+}
+
+function parseMarkdownTables(content: string): MarkdownTable[] {
+  const lines = normalizeNewlines(content).split("\n");
+  const tables: MarkdownTable[] = [];
+  for (let index = 0; index < lines.length - 1; index += 1) {
+    if (!lines[index].includes("|") || !isTableSeparator(lines[index + 1])) continue;
+    const headers = splitTableRow(lines[index]);
+    if (headers.every((cell) => !cell)) continue;
+    const rows: string[][] = [];
+    let cursor = index + 2;
+    while (cursor < lines.length && lines[cursor].includes("|") && lines[cursor].trim()) {
+      if (isTableSeparator(lines[cursor])) {
+        cursor += 1;
+        continue;
+      }
+      const row = splitTableRow(lines[cursor]);
+      if (row.length > 0) {
+        while (row.length < headers.length) row.push("");
+        rows.push(row.slice(0, Math.max(headers.length, row.length)));
+      }
+      cursor += 1;
+    }
+    tables.push({ headers, rows });
+    index = cursor - 1;
+  }
+  return tables;
+}
+
+function markdownToPlainLines(content: string): string[] {
+  const source = normalizeNewlines(content);
+  const lines = source.split("\n");
+  const out: string[] = [];
+  let inCode = false;
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (/^\s*```/.test(line)) {
+      inCode = !inCode;
+      continue;
+    }
+    if (inCode) {
+      out.push(line);
+      continue;
+    }
+    if (looksLikeTableStart(lines, index)) {
+      const table = parseMarkdownTables(lines.slice(index).join("\n"))[0];
+      if (table) {
+        out.push(table.headers.join("\t"));
+        for (const row of table.rows) out.push(row.join("\t"));
+        let cursor = index + 2;
+        while (cursor < lines.length && lines[cursor].includes("|") && lines[cursor].trim()) cursor += 1;
+        index = cursor - 1;
+        continue;
+      }
+    }
+    let text = line
+      .replace(/^#{1,6}\s+/, "")
+      .replace(/^\s*>\s?/, "")
+      .replace(/^\s*[-*+]\s+/, "• ")
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1 ($2)")
+      .replace(/(\*\*|__)(.*?)\1/g, "$2")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/(?<!\*)\*(?!\s)([^*]+?)\*(?!\*)/g, "$1")
+      .replace(/_(?!\s)([^_]+?)_(?!_)/g, "$1")
+      .trimEnd();
+    if (text.trim()) out.push(text);
+    else if (out.length > 0 && out[out.length - 1] !== "") out.push("");
+  }
+  return out;
+}
+
+function markdownToPlainText(content: string): string {
+  return markdownToPlainLines(content).join("\n").replace(/\n{3,}/g, "\n\n").trimEnd();
+}
+
+function markdownToDocxRuns(text: string): TextRun[] {
+  const tokens = text.split(/(\*\*[^*]+\*\*|__[^_]+__|`[^`]+`|\[[^\]]+\]\([^)]+\)|(?<!\*)\*[^*\n]+\*(?!\*))/g);
+  const runs: TextRun[] = [];
+  for (const token of tokens) {
+    if (!token) continue;
+    if (/^\*\*[\s\S]+\*\*$/.test(token) || /^__[\s\S]+__$/.test(token)) {
+      const value = token.slice(2, -2);
+      runs.push(new TextRun({ text: value, bold: true }));
+      continue;
+    }
+    if (/^`[\s\S]+`$/.test(token)) {
+      runs.push(new TextRun({ text: token.slice(1, -1), font: "Consolas" }));
+      continue;
+    }
+    const link = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(token);
+    if (link) {
+      runs.push(new TextRun({ text: link[1], style: "Hyperlink" }));
+      if (link[2] && link[2] !== link[1]) runs.push(new TextRun({ text: ` (${link[2]})`, color: "6B7280", size: 18 }));
+      continue;
+    }
+    if (/^\*[\s\S]+\*$/.test(token)) {
+      runs.push(new TextRun({ text: token.slice(1, -1), italics: true }));
+      continue;
+    }
+    runs.push(new TextRun({ text: token }));
+  }
+  return runs.length > 0 ? runs : [new TextRun({ text })];
+}
+
+function tableRowsToDocx(table: MarkdownTable): Table {
+  const allRows = [table.headers, ...table.rows];
+  const columnCount = Math.max(...allRows.map((row) => row.length), 1);
+  return new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    rows: allRows.map(
+      (row) =>
+        new TableRow({
+          children: Array.from({ length: columnCount }, (_, column) => {
+            const value = row[column] ?? "";
+            return new TableCell({
+              children: [
+                new Paragraph({
+                  children: markdownToDocxRuns(value),
+                }),
+              ],
+            });
+          }),
+        }),
+    ),
+  });
+}
+
+async function markdownToDocx(content: string): Promise<Buffer> {
+  const lines = normalizeNewlines(content).split("\n");
+  const children: Array<Paragraph | Table> = [];
+  let inCode = false;
+  let codeLines: string[] = [];
+
+  const flushCode = () => {
+    for (const line of codeLines) {
+      children.push(
+        new Paragraph({
+          children: [new TextRun({ text: line || " ", font: "Consolas", size: 18 })],
+        }),
+      );
+    }
+    codeLines = [];
+  };
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (/^\s*```/.test(line)) {
+      if (inCode) flushCode();
+      inCode = !inCode;
+      continue;
+    }
+    if (inCode) {
+      codeLines.push(line);
+      continue;
+    }
+    if (looksLikeTableStart(lines, index)) {
+      let cursor = index + 2;
+      while (cursor < lines.length && lines[cursor].includes("|") && lines[cursor].trim()) cursor += 1;
+      const table = parseMarkdownTables(lines.slice(index, cursor).join("\n"))[0];
+      if (table) {
+        children.push(tableRowsToDocx(table));
+        index = cursor - 1;
+        continue;
+      }
+    }
+    if (!line.trim()) {
+      children.push(new Paragraph({ text: "" }));
+      continue;
+    }
+    const heading = /^(#{1,6})\s+(.*)$/.exec(line);
+    if (heading) {
+      children.push(
+        new Paragraph({
+          heading: HEADING_LEVELS[heading[1].length] ?? HeadingLevel.HEADING_6,
+          children: markdownToDocxRuns(heading[2]),
+        }),
+      );
+      continue;
+    }
+    if (/^\s*(---+|\*\*\*+|___+)\s*$/.test(line)) {
+      children.push(
+        new Paragraph({
+          children: [new TextRun({ text: "────────────────────────", color: "D1D5DB" })],
+          alignment: AlignmentType.CENTER,
+        }),
+      );
+      continue;
+    }
+    const bullet = /^\s*[-*+]\s+(.*)$/.exec(line);
+    if (bullet) {
+      children.push(
+        new Paragraph({
+          bullet: { level: 0 },
+          children: markdownToDocxRuns(bullet[1]),
+        }),
+      );
+      continue;
+    }
+    const numbered = /^\s*(\d+)[.)]\s+(.*)$/.exec(line);
+    if (numbered) {
+      children.push(
+        new Paragraph({
+          children: [
+            new TextRun({ text: `${numbered[1]}. `, bold: true }),
+            ...markdownToDocxRuns(numbered[2]),
+          ],
+        }),
+      );
+      continue;
+    }
+    if (/^\s*>\s?/.test(line)) {
+      children.push(
+        new Paragraph({
+          children: markdownToDocxRuns(line.replace(/^\s*>\s?/, "")),
+          style: "Quote",
+        }),
+      );
+      continue;
+    }
+    children.push(new Paragraph({ children: markdownToDocxRuns(line) }));
+  }
+  if (inCode) flushCode();
+
+  const document = new Document({
+    styles: {
+      default: {
+        document: {
+          run: { font: "Arial", size: 22, color: "1F2937" },
+          paragraph: { spacing: { after: 120, line: 300 } },
+        },
+      },
+    },
+    sections: [
+      {
+        properties: {
+          page: {
+            margin: { top: 900, right: 900, bottom: 900, left: 900 },
+          },
+        },
+        children,
+      },
+    ],
+  });
+  return Packer.toBuffer(document);
+}
+
+function safeSheetName(value: string, index: number, used: Set<string>): string {
+  let name = (value || `工作表${index + 1}`).replace(/[\[\]:*?/\\]/g, " ").trim().slice(0, 31);
+  if (!name) name = `工作表${index + 1}`;
+  let candidate = name;
+  let suffix = 2;
+  while (used.has(candidate.toLowerCase())) {
+    const tail = ` (${suffix})`;
+    candidate = `${name.slice(0, 31 - tail.length)}${tail}`;
+    suffix += 1;
+  }
+  used.add(candidate.toLowerCase());
+  return candidate;
+}
+
+function normalizeCellForSheet(value: unknown): string | number | boolean | null {
+  if (typeof value === "number" || typeof value === "boolean" || value === null) return value;
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (/^-?(0|[1-9]\d*)(\.\d+)?$/.test(trimmed) && trimmed.length <= 15) return Number(trimmed);
+  if (/^-?(0|[1-9]\d*)\.\d+%$/.test(trimmed)) return Number(trimmed.replace("%", "")) / 100;
+  return trimmed;
+}
+
+function sheetsFromMarkdown(content: string, title: string, existing?: ExportTable[]): ExportTable[] {
+  if (existing && existing.length > 0) {
+    return existing.map((sheet, index) => ({
+      name: safeSheetName(sheet.name || `工作表${index + 1}`, index, new Set()),
+      rows: sheet.rows.map((row) =>
+        row.map((cell) => normalizeCellForSheet(cell)),
+      ),
+    }));
+  }
+  const tables = parseMarkdownTables(content);
+  const sheets: ExportTable[] = [];
+  if (tables.length > 0) {
+    tables.forEach((table, index) => {
+      sheets.push({
+        name: `表格${index + 1}`,
+        rows: [table.headers, ...table.rows],
+      });
+    });
+    const plain = markdownToPlainLines(content).filter((line) => line.trim());
+    if (plain.length > 0) {
+      sheets.unshift({
+        name: "正文",
+        rows: [[title || "内容"], ...plain.map((line) => [line])],
+      });
+    }
+    return sheets;
+  }
+  const textRows: Array<Array<string | number | boolean | null>> = [];
+  if (title) textRows.push([title]);
+  for (const line of markdownToPlainLines(content)) {
+    textRows.push([line]);
+  }
+  if (textRows.length === 0) textRows.push(["（无内容）"]);
+  sheets.push({ name: "正文", rows: textRows });
+  return sheets;
+}
+
+function workbookFromTables(sheets: ExportTable[]): Buffer {
+  const workbook = XLSX.utils.book_new();
+  const used = new Set<string>();
+  sheets.forEach((sheet, index) => {
+    const name = safeSheetName(sheet.name || `工作表${index + 1}`, index, used);
+    const rows = sheet.rows.length > 0 ? sheet.rows : [[""]];
+    const worksheet = XLSX.utils.aoa_to_sheet(rows);
+    const widths: Array<{ wch: number }> = [];
+    const columnCount = Math.max(...rows.map((row) => row.length), 1);
+    for (let column = 0; column < columnCount; column += 1) {
+      const maxLength = rows.reduce((longest, row) => {
+        const value = row[column];
+        return Math.max(longest, String(value ?? "").length);
+      }, 4);
+      widths.push({ wch: Math.min(Math.max(maxLength + 2, 8), 60) });
+    }
+    worksheet["!cols"] = widths;
+    XLSX.utils.book_append_sheet(workbook, worksheet, name);
+  });
+  const output = XLSX.write(workbook, { type: "buffer", bookType: "xlsx" });
+  return Buffer.isBuffer(output) ? output : Buffer.from(output as ArrayBuffer);
+}
+
+interface SlideSection {
+  title: string;
+  bullets: string[];
+}
+
+function deriveSlides(title: string, content: string, existing?: ExportSlide[]): SlideSection[] {
+  if (existing && existing.length > 0) {
+    return existing
+      .map((slide) => {
+        const bullets = [...(slide.bullets ?? [])];
+        if (slide.content) bullets.push(...markdownToPlainLines(slide.content).filter((line) => line.trim()));
+        return { title: slide.title?.trim() || title || "幻灯片", bullets };
+      })
+      .filter((slide) => slide.title || slide.bullets.length > 0);
+  }
+
+  const lines = normalizeNewlines(content).split("\n");
+  const sections: SlideSection[] = [];
+  let current: SlideSection = { title: title || "内容", bullets: [] };
+  let preamble: string[] = [];
+  let inPreamble = true;
+  let inCode = false;
+
+  for (const line of lines) {
+    if (/^\s*```/.test(line)) {
+      inCode = !inCode;
+      continue;
+    }
+    if (inCode) {
+      if (line.trim()) (inPreamble ? preamble : current.bullets).push(line.trim());
+      continue;
+    }
+    const heading = /^(#{1,6})\s+(.+)$/.exec(line);
+    if (heading) {
+      if (current.bullets.length > 0) sections.push(current);
+      current = { title: markdownToPlainText(heading[2]) || title || "内容", bullets: [] };
+      inPreamble = false;
+      continue;
+    }
+    if (!line.trim()) continue;
+    if (/^\s*[-*+]\s+/.test(line) || /^\s*\d+[.)]\s+/.test(line)) {
+      const value = markdownToPlainText(line).trim();
+      if (value) (inPreamble ? preamble : current.bullets).push(value);
+      continue;
+    }
+    const value = markdownToPlainText(line).trim();
+    if (value) {
+      if (/^\|/.test(line)) continue;
+      (inPreamble ? preamble : current.bullets).push(value);
+    }
+  }
+  if (current.bullets.length > 0 || sections.length === 0) sections.push(current);
+
+  if (preamble.length > 0) {
+    const intro: SlideSection = { title: title || "概览", bullets: preamble };
+    return [intro, ...sections];
+  }
+  return sections;
+}
+
+function slideBulletChunks(bullets: string[], maxPerSlide = 7): string[][] {
+  if (bullets.length === 0) return [[]];
+  const chunks: string[][] = [];
+  for (let index = 0; index < bullets.length; index += maxPerSlide) {
+    chunks.push(bullets.slice(index, index + maxPerSlide));
+  }
+  return chunks;
+}
+
+async function markdownToPptx(input: ExportInput): Promise<Buffer> {
+  const pptx = new PptxGenJS();
+  pptx.layout = "LAYOUT_WIDE";
+  pptx.author = "Lume";
+  pptx.title = input.title || "Lume 导出";
+  pptx.theme = {
+    headFontFace: "Microsoft YaHei",
+    bodyFontFace: "Microsoft YaHei",
+  };
+
+  const title = input.title?.trim() || "Lume 导出";
+  const sections = deriveSlides(title, input.content ?? "", input.slides);
+
+  const titleSlide = pptx.addSlide();
+  titleSlide.background = { color: "F7F5FF" };
+  titleSlide.addText(title, {
+    x: 0.8,
+    y: 2.1,
+    w: 11.7,
+    h: 1.2,
+    fontSize: 38,
+    bold: true,
+    color: "1F2937",
+    fontFace: "Microsoft YaHei",
+    breakLine: false,
+  });
+  titleSlide.addText("由 Lume 导出", {
+    x: 0.8,
+    y: 3.4,
+    w: 11.7,
+    h: 0.5,
+    fontSize: 15,
+    color: "6B7280",
+    fontFace: "Microsoft YaHei",
+  });
+  titleSlide.addShape("rect", {
+    x: 0.8,
+    y: 1.8,
+    w: 1.2,
+    h: 0.12,
+    line: { color: "7D6CFC", transparency: 100 },
+    fill: { color: "7D6CFC" },
+  });
+
+  for (const section of sections) {
+    const chunks = slideBulletChunks(section.bullets);
+    chunks.forEach((chunk, chunkIndex) => {
+      const slide = pptx.addSlide();
+      slide.background = { color: "FFFFFF" };
+      slide.addShape("rect", {
+        x: 0,
+        y: 0,
+        w: 13.333,
+        h: 0.16,
+        line: { color: "7D6CFC", transparency: 100 },
+        fill: { color: "7D6CFC" },
+      });
+      slide.addText(chunkIndex === 0 ? section.title : `${section.title}（续）`, {
+        x: 0.6,
+        y: 0.45,
+        w: 12.1,
+        h: 0.8,
+        fontSize: 28,
+        bold: true,
+        color: "1F2937",
+        fontFace: "Microsoft YaHei",
+      });
+      if (chunk.length > 0) {
+        slide.addText(
+          chunk.map((text) => ({
+            text,
+            options: { bullet: true, fontSize: 19, color: "374151", breakLine: true },
+          })),
+          {
+            x: 0.8,
+            y: 1.45,
+            w: 11.7,
+            h: 5.5,
+            valign: "top",
+            fontFace: "Microsoft YaHei",
+            fit: "shrink",
+          },
+        );
+      } else {
+        slide.addText("（本页没有更多内容）", {
+          x: 0.8,
+          y: 1.6,
+          w: 11.7,
+          h: 1,
+          fontSize: 18,
+          color: "9CA3AF",
+          fontFace: "Microsoft YaHei",
+        });
+      }
+    });
+  }
+
+  const data = await pptx.write({ outputType: "nodebuffer" });
+  return Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+}
+
+function safeBaseName(value: string | undefined, fallback: string): string {
+  const base = (value || fallback)
+    .split(/[\\/]/)
+    .pop()!
+    .replace(/\.[A-Za-z0-9]+$/, "")
+    .replace(/[\u0000-\u001f\u007f<>:"|?*]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[. ]+$/g, "");
+  return base.slice(0, 80) || fallback;
+}
+
+function resolveFormat(input: ExportInput, extensionFromName?: string | null): ExportFormat {
+  if (input.format && FORMAT_EXTENSIONS[input.format]) return input.format;
+  if (extensionFromName && EXTENSION_FORMATS[extensionFromName]) {
+    return EXTENSION_FORMATS[extensionFromName];
+  }
+  if (input.fileName) {
+    const match = /\.([A-Za-z0-9]+)$/.exec(input.fileName);
+    const format = match ? EXTENSION_FORMATS[match[1].toLowerCase()] : undefined;
+    if (format) return format;
+  }
+  throw new Error("请选择要导出的文件格式。");
+}
+
+export function extensionMatchesFormat(fileName: string, format: ExportFormat): boolean {
+  const match = /\.([A-Za-z0-9]+)$/.exec(fileName);
+  return Boolean(match && EXTENSION_FORMATS[match[1].toLowerCase()] === format);
+}
+
+export async function renderExport(input: ExportInput): Promise<RenderedExport> {
+  const format = resolveFormat(input);
+  const title = input.title?.trim() || "";
+  const content = input.content ?? "";
+  let bytes: Buffer;
+
+  if (format === "txt") {
+    bytes = Buffer.from(markdownToPlainText(content), "utf8");
+  } else if (format === "md") {
+    bytes = Buffer.from(content, "utf8");
+  } else if (format === "docx") {
+    bytes = await markdownToDocx(content);
+  } else if (format === "xlsx") {
+    bytes = workbookFromTables(sheetsFromMarkdown(content, title, input.sheets));
+  } else if (format === "pptx") {
+    bytes = await markdownToPptx({ ...input, format, title, content });
+  } else {
+    throw new Error("不支持的文件格式。");
+  }
+
+  const extension = FORMAT_EXTENSIONS[format];
+  const baseName = safeBaseName(input.fileName || title, "Lume 导出");
+  const name = sanitizeDownloadName(
+    input.fileName && /\.[A-Za-z0-9]+$/.test(input.fileName)
+      ? input.fileName
+      : `${baseName}.${extension}`,
+  );
+  return {
+    bytes,
+    extension: format,
+    mime: fileMimeForExtension(extension),
+    name,
+  };
+}
+
+export async function createExportArtifact(input: ExportInput): Promise<ExportArtifact> {
+  const rendered = await renderExport(input);
+  const file = saveOutputFile(rendered.bytes, rendered.extension, rendered.mime);
+  return { ...file, name: rendered.name };
+}

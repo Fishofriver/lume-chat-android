@@ -1,0 +1,495 @@
+"use client";
+
+import {
+  memo,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
+import {
+  AlertCircle,
+  Check,
+  Copy,
+  Download,
+  FileDown,
+  FileSpreadsheet,
+  FileText,
+  LoaderCircle,
+  Pencil,
+  Presentation,
+  RotateCcw,
+} from "lucide-react";
+import { clsx } from "clsx";
+
+import { LogoMark } from "@/components/Logo";
+import { Markdown } from "@/components/Markdown";
+import { copyText } from "@/lib/client/storage";
+import type { ChatFile, ChatMessage } from "@/lib/types";
+
+interface MessageItemProps {
+  message: ChatMessage;
+  conversationTitle: string;
+  canEdit: boolean;
+  canRegenerate: boolean;
+  busy: boolean;
+  onRegenerate: (messageId: string) => void;
+  onEditSubmit: (messageId: string, content: string) => void;
+}
+
+const EXPORT_FORMATS = [
+  { format: "txt", label: "文本", ext: ".txt" },
+  { format: "md", label: "Markdown", ext: ".md" },
+  { format: "docx", label: "Word", ext: ".docx" },
+  { format: "xlsx", label: "Excel", ext: ".xlsx" },
+  { format: "pptx", label: "PowerPoint", ext: ".pptx" },
+] as const;
+
+function formatBytes(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return "";
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${Math.round(value / 102.4) / 10} KB`;
+  return `${Math.round(value / (1024 * 102.4)) / 10} MB`;
+}
+
+function fileIcon(file: { name: string; mime: string }) {
+  const extension = file.name.split(".").pop()?.toLowerCase() || "";
+  if (["xlsx", "xls", "csv"].includes(extension)) {
+    return <FileSpreadsheet className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />;
+  }
+  if (["pptx", "ppt"].includes(extension)) {
+    return <Presentation className="h-4 w-4 shrink-0 text-orange-600" aria-hidden="true" />;
+  }
+  if (["docx", "doc", "txt", "md", "markdown"].includes(extension)) {
+    return <FileText className="h-4 w-4 shrink-0 text-sky-600" aria-hidden="true" />;
+  }
+  return <FileDown className="h-4 w-4 shrink-0 text-accent" aria-hidden="true" />;
+}
+
+function copyButtonClass(extra?: string) {
+  return clsx(
+    "inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[11px] text-muted transition hover:bg-black/[0.05] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/[0.07]",
+    extra,
+  );
+}
+
+function resizeTextarea(element: HTMLTextAreaElement | null) {
+  if (!element) return;
+  element.style.height = "auto";
+  element.style.height = `${Math.min(element.scrollHeight, 260)}px`;
+}
+
+function UserAttachment({ file }: { file: ChatFile }) {
+  const isImage = file.mime.startsWith("image/");
+  const isAudio = file.mime.startsWith("audio/");
+  const isVideo = file.mime.startsWith("video/");
+  return (
+    <div className="overflow-hidden rounded-2xl border border-line bg-surface text-ink shadow-sm">
+      {isImage ? (
+        <a href={file.url} target="_blank" rel="noreferrer" className="block bg-canvas">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={file.url}
+            alt={file.name}
+            className="h-auto max-h-64 w-full object-contain"
+            loading="lazy"
+          />
+        </a>
+      ) : null}
+      {isAudio ? (
+        <div className="bg-canvas p-2">
+          <audio controls preload="metadata" src={file.url} className="w-full">
+            无法播放这个音频。
+          </audio>
+        </div>
+      ) : null}
+      {isVideo ? (
+        <video
+          controls
+          playsInline
+          preload="metadata"
+          src={file.url}
+          className="max-h-64 w-full bg-black object-contain"
+        >
+          无法播放这个视频。
+        </video>
+      ) : null}
+      <div className="flex items-center gap-2 px-3 py-2 text-[11px]">
+        {fileIcon(file)}
+        <span className="min-w-0 flex-1 truncate" title={file.name}>
+          {file.name}
+        </span>
+        <span className="shrink-0 text-faint">{formatBytes(file.bytes)}</span>
+        <a
+          href={`${file.url}?download=1&name=${encodeURIComponent(file.name)}`}
+          download={file.name}
+          aria-label={`下载附件 ${file.name}`}
+          className="grid h-6 w-6 shrink-0 place-items-center rounded-lg text-muted transition hover:bg-accent-soft hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        >
+          <Download className="h-3.5 w-3.5" aria-hidden="true" />
+        </a>
+      </div>
+    </div>
+  );
+}
+
+export const MessageItem = memo(function MessageItem({
+  message,
+  conversationTitle,
+  canEdit,
+  canRegenerate,
+  busy,
+  onRegenerate,
+  onEditSubmit,
+}: MessageItemProps) {
+  const [copied, setCopied] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(message.content);
+  const [exporting, setExporting] = useState<string | null>(null);
+  const [exportError, setExportError] = useState("");
+  const copyTimer = useRef<number | null>(null);
+  const editRef = useRef<HTMLTextAreaElement>(null);
+  const exportDetailsRef = useRef<HTMLDetailsElement>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!editing) return;
+    setDraft(message.content);
+    const element = editRef.current;
+    if (element) {
+      element.focus();
+      element.setSelectionRange(element.value.length, element.value.length);
+      resizeTextarea(element);
+    }
+  }, [editing, message.content]);
+
+  useEffect(() => {
+    if (busy && editing) setEditing(false);
+  }, [busy, editing]);
+
+  async function handleCopy() {
+    const ok = await copyText(message.content);
+    if (!ok) return;
+    setCopied(true);
+    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    copyTimer.current = window.setTimeout(() => setCopied(false), 1600);
+  }
+
+  function startEditing() {
+    setDraft(message.content);
+    setEditing(true);
+  }
+
+  function cancelEditing() {
+    setEditing(false);
+    setDraft(message.content);
+  }
+
+  function submitEditing() {
+    const value = draft.trim();
+    if (!value) return;
+    setEditing(false);
+    onEditSubmit(message.id, value);
+  }
+
+  function handleEditKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      cancelEditing();
+      return;
+    }
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      submitEditing();
+    }
+  }
+
+  async function handleExport(format: string) {
+    setExportError("");
+    setExporting(format);
+    try {
+      const response = await fetch("/api/files/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          format,
+          title: conversationTitle || "Lume 导出",
+          content: message.content,
+        }),
+      });
+      let data: { error?: { message?: string }; file?: { url: string; name: string } } = {};
+      try {
+        data = (await response.json()) as typeof data;
+      } catch {
+        /* Use the generic message below. */
+      }
+      if (!response.ok) {
+        throw new Error(data?.error?.message || `导出失败（${response.status}）`);
+      }
+      if (!data.file) throw new Error("导出服务没有返回文件。");
+      const link = document.createElement("a");
+      link.href = `${data.file.url}?download=1&name=${encodeURIComponent(data.file.name)}`;
+      link.download = data.file.name;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setExportError("");
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : "导出失败。");
+    } finally {
+      setExporting(null);
+      exportDetailsRef.current?.removeAttribute("open");
+    }
+  }
+
+  if (message.role === "user") {
+    return (
+      <article
+        className="group flex justify-end py-3.5 animate-fade-up"
+        aria-label="你的消息"
+      >
+        {editing ? (
+          <div className="w-full max-w-[92%] sm:max-w-[82%]">
+            <label htmlFor={`edit-${message.id}`} className="sr-only">
+              编辑你的消息
+            </label>
+            <textarea
+              id={`edit-${message.id}`}
+              ref={editRef}
+              value={draft}
+              rows={2}
+              onChange={(event) => {
+                setDraft(event.target.value);
+                resizeTextarea(event.currentTarget);
+              }}
+              onKeyDown={handleEditKeyDown}
+              className="min-h-[88px] w-full resize-none rounded-2xl border border-accent/50 bg-surface p-3.5 text-[15px] leading-7 text-ink shadow-sm outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/25"
+              aria-label="编辑消息内容"
+            />
+            {message.attachments && message.attachments.length > 0 ? (
+              <p className="mt-1.5 text-right text-[11px] text-muted">
+                会保留 {message.attachments.length} 个附件
+              </p>
+            ) : null}
+            <div className="mt-2 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={cancelEditing}
+                className="rounded-xl px-3 py-1.5 text-xs font-medium text-muted transition hover:bg-black/5 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/5"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={submitEditing}
+                disabled={!draft.trim()}
+                className="rounded-xl bg-accent px-3.5 py-1.5 text-xs font-medium text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-canvas disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                保存并重新发送
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex max-w-[92%] flex-col items-end gap-1.5 sm:max-w-[82%]">
+            <div className="max-w-full rounded-3xl rounded-br-lg bg-bubble px-4 py-3 text-[15px] leading-7 text-ink shadow-sm">
+              {message.content ? (
+                <p className="whitespace-pre-wrap break-words">{message.content}</p>
+              ) : null}
+              {message.attachments && message.attachments.length > 0 ? (
+                <div className={message.content ? "mt-2 space-y-2" : "space-y-2"}>
+                  {message.attachments.map((file) => (
+                    <UserAttachment key={file.id} file={file} />
+                  ))}
+                </div>
+              ) : null}
+            </div>
+            <div className="flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
+              <button
+                type="button"
+                onClick={handleCopy}
+                aria-label={copied ? "消息已复制" : "复制你的消息"}
+                title={copied ? "已复制" : "复制"}
+                className={copyButtonClass()}
+              >
+                {copied ? (
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>{copied ? "已复制" : "复制"}</span>
+              </button>
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={startEditing}
+                  aria-label="编辑你的消息"
+                  title="编辑并重新发送"
+                  className={copyButtonClass()}
+                >
+                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>编辑</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </article>
+    );
+  }
+
+  const isStreaming = message.status === "streaming";
+  const isError = message.status === "error";
+  const isStopped = message.status === "stopped";
+
+  return (
+    <article
+      className="group flex gap-3 py-5 animate-fade-up sm:gap-4"
+      aria-label="Lume 的回复"
+    >
+      <div className="mt-0.5 hidden shrink-0 sm:block">
+        <LogoMark size="sm" />
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="mb-2 flex items-center gap-2 text-xs font-medium text-muted">
+          <LogoMark size="xs" className="sm:hidden" />
+          <span>Lume</span>
+          {isStreaming && (
+            <span className="inline-flex items-center gap-1.5 text-faint">
+              <span
+                className="inline-flex items-center gap-0.5"
+                aria-hidden="true"
+              >
+                <span className="h-1 w-1 animate-dot-bounce rounded-full bg-muted [animation-delay:-0.2s]" />
+                <span className="h-1 w-1 animate-dot-bounce rounded-full bg-muted [animation-delay:-0.1s]" />
+                <span className="h-1 w-1 animate-dot-bounce rounded-full bg-muted" />
+              </span>
+              正在生成
+            </span>
+          )}
+          {isStopped && <span className="text-faint">已停止生成</span>}
+          {isError && <span className="text-danger">生成失败</span>}
+        </div>
+
+        <Markdown content={message.content} />
+
+        {message.files && message.files.length > 0 ? (
+          <div className="mt-3 grid gap-2 sm:grid-cols-2">
+            {message.files.map((file) => (
+              <a
+                key={file.id}
+                href={`${file.url}?download=1&name=${encodeURIComponent(file.name)}`}
+                download={file.name}
+                className="group/file flex min-w-0 items-center gap-2.5 rounded-xl border border-line bg-surface px-3 py-2.5 text-left shadow-sm transition hover:border-accent/40 hover:bg-accent/[0.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                {fileIcon(file)}
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-xs font-medium text-ink">{file.name}</span>
+                  <span className="mt-0.5 block text-[10px] text-faint">
+                    {formatBytes(file.bytes) || "可下载文件"}
+                  </span>
+                </span>
+                <Download
+                  className="h-3.5 w-3.5 shrink-0 text-muted transition group-hover/file:text-accent"
+                  aria-hidden="true"
+                />
+              </a>
+            ))}
+          </div>
+        ) : null}
+
+        {exportError ? (
+          <p role="alert" className="mt-2 text-[11px] text-danger">
+            导出失败：{exportError}
+          </p>
+        ) : null}
+
+        {isStreaming && (
+          <div className="mt-1 flex items-center gap-1.5 text-faint" aria-hidden="true">
+            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />
+            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent [animation-delay:150ms]" />
+            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent [animation-delay:300ms]" />
+          </div>
+        )}
+
+        {isError && (
+          <div
+            role="alert"
+            className="mt-2 flex items-start gap-2.5 rounded-xl border border-danger/30 bg-danger/[0.06] px-3.5 py-2.5 text-sm leading-6 text-danger"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{message.error || "生成失败，请重试。"}</span>
+          </div>
+        )}
+
+        {!isStreaming && (
+          <div className="mt-2 flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
+            {message.content.trim() && (
+              <button
+                type="button"
+                onClick={handleCopy}
+                aria-label={copied ? "回复已复制" : "复制回复"}
+                title={copied ? "已复制" : "复制"}
+                className={copyButtonClass()}
+              >
+                {copied ? (
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>{copied ? "已复制" : "复制"}</span>
+              </button>
+            )}
+            {!isStreaming && message.content.trim() ? (
+              <details ref={exportDetailsRef} className="relative">
+                <summary
+                  className={copyButtonClass("list-none cursor-pointer [&::-webkit-details-marker]:hidden")}
+                  title="把这条回复导出为文件"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>导出</span>
+                </summary>
+                <div className="absolute bottom-full left-0 z-20 mb-2 w-40 overflow-hidden rounded-xl border border-line bg-surface p-1 shadow-lift">
+                  {EXPORT_FORMATS.map((item) => (
+                    <button
+                      key={item.format}
+                      type="button"
+                      disabled={exporting !== null}
+                      onClick={() => void handleExport(item.format)}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-ink transition hover:bg-accent-soft focus-visible:bg-accent-soft focus-visible:outline-none disabled:cursor-wait disabled:opacity-60"
+                    >
+                      <span>{item.label}</span>
+                      <span className="inline-flex items-center gap-1 text-[10px] text-faint">
+                        {exporting === item.format ? (
+                          <LoaderCircle className="h-3 w-3 animate-spin" aria-hidden="true" />
+                        ) : null}
+                        {item.ext}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </details>
+            ) : null}
+            {canRegenerate && (
+              <button
+                type="button"
+                onClick={() => onRegenerate(message.id)}
+                aria-label={isError ? "重试生成" : "重新生成回复"}
+                title={isError ? "重试" : "重新生成"}
+                className={copyButtonClass()}
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{isError ? "重试" : "重新生成"}</span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </article>
+  );
+});
