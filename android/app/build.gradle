@@ -28,6 +28,13 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
+    packagingOptions {
+        jniLibs {
+            // PRoot and its loader are executed from nativeLibraryDir, so the
+            // shared objects must be extracted to disk at install time.
+            useLegacyPackaging true
+        }
+    }
 }
 
 dependencies {

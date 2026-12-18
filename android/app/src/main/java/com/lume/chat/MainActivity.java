@@ -14,6 +14,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(LumeShellPlugin.class);
         registerPlugin(LumeSecureStoragePlugin.class);
         registerPlugin(LumeFilesPlugin.class);
+        registerPlugin(LumeExtensionsPlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
         if (bridge != null && bridge.getWebView() != null) {

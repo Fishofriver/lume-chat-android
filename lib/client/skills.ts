@@ -4,9 +4,14 @@ import type { Skill } from "@/lib/types";
 export const SKILLS_STORAGE_KEY = "lume.skills.v1";
 
 export const SKILL_PLUGIN_OPTIONS: { id: string; label: string }[] = [
-  { id: "virtual-runtime", label: "虚拟运行环境（PRoot + Ubuntu）" },
-  { id: "office", label: "办公文件（LibreOffice）" },
+  { id: "lume.runtime.linux", label: "虚拟运行环境（PRoot + Ubuntu）" },
+  { id: "lume.office.libreoffice", label: "办公文件（LibreOffice）" },
 ];
+
+const LEGACY_PLUGIN_IDS: Record<string, string> = {
+  "virtual-runtime": "lume.runtime.linux",
+  office: "lume.office.libreoffice",
+};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -50,7 +55,10 @@ export function sanitizeSkill(value: unknown): Skill | null {
   const keywords = Array.isArray(value.keywords)
     ? value.keywords
         .filter((item): item is string => typeof item === "string")
-        .map((item) => item.trim())
+        .map((item) => {
+          const trimmed = item.trim();
+          return LEGACY_PLUGIN_IDS[trimmed] ?? trimmed;
+        })
         .filter(Boolean)
         .slice(0, 20)
     : [];
