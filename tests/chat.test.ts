@@ -1,0 +1,302 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const mockHttp = vi.hoisted(() => ({
+  addListener: vi.fn(),
+  postStream: vi.fn(),
+  cancel: vi.fn(),
+  getJson: vi.fn(),
+}));
+
+vi.mock("@/lib/client/http", () => ({
+  LumeHttp: mockHttp,
+  newRequestId: (prefix: string) => `${prefix}-test`,
+}));
+
+vi.mock("@/lib/client/attachments", () => ({
+  enrichChatMessages: vi.fn(async (messages: unknown) => messages),
+}));
+
+vi.mock("@/lib/client/providers", () => ({
+  resolveChatProvider: vi.fn(async () => ({
+    provider: {
+      id: "mock",
+      name: "Mock",
+      baseUrl: "http://127.0.0.1:8765/v1",
+      apiStyle: "chat" as const,
+      apiKey: "test-key",
+      models: [],
+      createdAt: 1,
+      updatedAt: 1,
+    },
+  })),
+}));
+
+import { enrichChatMessages } from "@/lib/client/attachments";
+import { streamChat, type ChatRequest } from "@/lib/client/chat";
+import { resolveChatProvider } from "@/lib/client/providers";
+
+let emit: ((event: { requestId: string; text: string }) => void) | undefined;
+let removeListener: ReturnType<typeof vi.fn>;
+
+function request(patch: Partial<ChatRequest> = {}): ChatRequest {
+  return {
+    model: "mock-chat",
+    messages: [{ role: "user", content: "hello" }],
+    systemPrompt: "system prompt",
+    ...patch,
+  };
+}
+
+beforeEach(() => {
+  emit = undefined;
+  removeListener = vi.fn(async () => {});
+  mockHttp.addListener.mockImplementation(
+    async (_event: string, callback: (event: { requestId: string; text: string }) => void) => {
+      emit = callback;
+      return { remove: removeListener };
+    },
+  );
+  mockHttp.postStream.mockResolvedValue({ ok: true });
+  mockHttp.cancel.mockResolvedValue({});
+  vi.mocked(enrichChatMessages).mockImplementation(async (messages) => messages);
+  vi.mocked(resolveChatProvider).mockResolvedValue({
+    provider: {
+      id: "mock",
+      name: "Mock",
+      baseUrl: "http://127.0.0.1:8765/v1",
+      apiStyle: "chat",
+      apiKey: "test-key",
+      models: [],
+      createdAt: 1,
+      updatedAt: 1,
+    },
+  });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.clearAllMocks();
+});
+
+describe("streamChat validation", () => {
+  it("rejects missing model, empty messages and invalid roles", async () => {
+    await expect(streamChat(request({ model: " " }), { onDelta: vi.fn() })).resolves.toMatchObject({
+      ok: false,
+      error: "请选择模型",
+    });
+    await expect(streamChat(request({ messages: [] }), { onDelta: vi.fn() })).resolves.toMatchObject({
+      ok: false,
+      error: "至少需要一条消息",
+    });
+    const tooMany = Array.from({ length: 301 }, () => ({
+      role: "user" as const,
+      content: "x",
+    }));
+    await expect(
+      streamChat(request({ messages: tooMany }), { onDelta: vi.fn() }),
+    ).resolves.toMatchObject({ ok: false, error: "消息数量超过限制（最多 300 条）" });
+    const badRole = [{ role: "system", content: "x" }] as unknown as ChatRequest["messages"];
+    await expect(streamChat(request({ messages: badRole }), { onDelta: vi.fn() })).resolves.toMatchObject({
+      ok: false,
+      error: "请求参数不正确",
+    });
+  });
+
+  it("rejects empty content, oversized content and a non-user last message", async () => {
+    await expect(
+      streamChat(
+        request({ messages: [{ role: "user", content: "   " }] }),
+        { onDelta: vi.fn() },
+      ),
+    ).resolves.toMatchObject({ ok: false, error: "消息不能为空" });
+    await expect(
+      streamChat(
+        request({ messages: [{ role: "user", content: "x".repeat(12001) }] }),
+        { onDelta: vi.fn() },
+      ),
+    ).resolves.toMatchObject({ ok: false, error: "单条消息不能超过 12000 个字符" });
+    await expect(
+      streamChat(
+        request({
+          messages: [
+            { role: "user", content: "hi" },
+            { role: "assistant", content: "hello" },
+          ],
+        }),
+        { onDelta: vi.fn() },
+      ),
+    ).resolves.toMatchObject({ ok: false, error: "最后一条消息必须来自用户" });
+  });
+
+  it("supports assistant tool-call and tool-result messages", async () => {
+    const bodies: string[] = [];
+    mockHttp.postStream.mockImplementation(async (options: { body: string }) => {
+      bodies.push(options.body);
+      return { ok: true };
+    });
+    const result = await streamChat(
+      request({
+        messages: [
+          { role: "user", content: "list files" },
+          {
+            role: "assistant",
+            content: "",
+            toolCalls: [{ id: "c1", name: "list_directory", arguments: '{"directory":"D"}' }],
+          },
+          { role: "tool", content: "a.txt", toolCallId: "c1", name: "list_directory" },
+        ],
+      }),
+      { onDelta: vi.fn() },
+    );
+    expect(result.ok).toBe(true);
+    const body = JSON.parse(bodies[0]);
+    expect(body.messages).toHaveLength(4);
+    expect(body.messages[2].tool_calls[0].id).toBe("c1");
+    expect(body.messages[3]).toEqual({ role: "tool", tool_call_id: "c1", content: "a.txt" });
+  });
+});
+
+describe("streamChat streaming", () => {
+  it("parses SSE deltas, reasoning and tool calls from native chunks", async () => {
+    const onDelta = vi.fn();
+    const onReasoning = vi.fn();
+    const chunks = [
+      'data: {"choices":[{"delta":{"reasoning_content":"plan"}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"Hel"}}]}\r\n\r\n',
+      'data: {"choices":[{"delta":{"content":"lo"}}]}\n\n',
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"list_directory","arguments":"{\\"di"}}]}}]}\n\n',
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"rectory\\":\\"D\\"}"}}]}}]}\n\n',
+      "data: [DONE]\n\n",
+    ];
+    mockHttp.postStream.mockImplementation(async () => {
+      for (const text of chunks) emit?.({ requestId: "chat-test", text });
+      return { ok: true };
+    });
+
+    const result = await streamChat(request({ tools: [] }), { onDelta, onReasoning });
+    expect(result).toMatchObject({
+      ok: true,
+      toolCalls: [
+        {
+          id: "c1",
+          name: "list_directory",
+          arguments: '{"directory":"D"}',
+        },
+      ],
+    });
+    expect(onDelta.mock.calls.map((call) => call[0])).toEqual(["Hel", "lo"]);
+    expect(onReasoning).toHaveBeenCalledWith("plan");
+    expect(removeListener).toHaveBeenCalled();
+    expect(mockHttp.cancel).not.toHaveBeenCalled();
+  });
+
+  it("sends endpoint, auth headers and body through the native bridge", async () => {
+    let sent: { url: string; headers: Record<string, string>; body: string; requestId: string } | undefined;
+    mockHttp.postStream.mockImplementation(async (options: typeof sent) => {
+      sent = options;
+      return { ok: true };
+    });
+    const result = await streamChat(request(), { onDelta: vi.fn() });
+    expect(result.ok).toBe(true);
+    expect(sent?.url).toBe("http://127.0.0.1:8765/v1/chat/completions");
+    expect(sent?.headers.Authorization).toBe("Bearer test-key");
+    expect(sent?.requestId).toBe("chat-test");
+    const body = JSON.parse(sent?.body ?? "{}");
+    expect(body.messages[0]).toEqual({ role: "system", content: "system prompt" });
+    expect(body.messages[1]).toEqual({ role: "user", content: "hello" });
+    expect(body.stream).toBe(true);
+  });
+
+  it("parses a non-streamed JSON response when the relay ignores stream", async () => {
+    const onDelta = vi.fn();
+    mockHttp.postStream.mockImplementation(async () => {
+      emit?.({
+        requestId: "chat-test",
+        text: JSON.stringify({
+          choices: [{ message: { content: "full answer", reasoning_content: "why" } }],
+        }),
+      });
+      return { ok: true };
+    });
+    const onReasoning = vi.fn();
+    const result = await streamChat(request(), { onDelta, onReasoning });
+    expect(result.ok).toBe(true);
+    expect(onDelta).toHaveBeenCalledWith("full answer");
+    expect(onReasoning).toHaveBeenCalledWith("why");
+  });
+
+  it("returns a user-safe error for HTTP failures and preserves the status", async () => {
+    mockHttp.postStream.mockResolvedValue({ ok: false, status: 404 });
+    const result = await streamChat(request(), { onDelta: vi.fn() });
+    expect(result).toMatchObject({
+      ok: false,
+      status: 404,
+      error: "模型服务找不到配置的接口，请检查服务端地址和 API 风格。",
+    });
+
+    mockHttp.postStream.mockResolvedValue({ ok: false, status: 401 });
+    const auth = await streamChat(request(), { onDelta: vi.fn() });
+    expect(auth).toMatchObject({ ok: false, status: 401 });
+    if (!auth.ok) expect(auth.error).toContain("鉴权失败");
+  });
+
+  it("maps network failures to friendly messages", async () => {
+    mockHttp.postStream.mockRejectedValue(new Error("Unable to resolve host: api.test"));
+    const dns = await streamChat(request(), { onDelta: vi.fn() });
+    expect(dns).toMatchObject({ ok: false, error: "无法连接模型服务，请检查网络后重试。" });
+
+    mockHttp.postStream.mockRejectedValue(new Error("SSL handshake failed"));
+    const tls = await streamChat(request(), { onDelta: vi.fn() });
+    expect(tls).toMatchObject({ ok: false, error: "无法建立安全连接，请检查网络环境或证书。" });
+  });
+
+  it("honours an already-aborted signal", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const result = await streamChat(request(), {
+      onDelta: vi.fn(),
+      signal: controller.signal,
+    });
+    expect(result).toMatchObject({ ok: false, cancelled: true });
+    expect(mockHttp.postStream).not.toHaveBeenCalled();
+  });
+
+  it("cancels the request when the stream idles past its deadline", async () => {
+    vi.useFakeTimers();
+    let resolvePost: ((value: unknown) => void) | undefined;
+    let cancelled = false;
+    mockHttp.postStream.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePost = resolve;
+        }),
+    );
+    mockHttp.cancel.mockImplementation(async () => {
+      cancelled = true;
+      resolvePost?.({ ok: false, cancelled: true });
+    });
+    const promise = streamChat(request(), { onDelta: vi.fn(), idleTimeoutMs: 1000 });
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(40);
+    const result = await promise;
+    expect(cancelled).toBe(true);
+    expect(result).toMatchObject({ ok: false, code: "idle_timeout" });
+    if (!result.ok) expect(result.error).toContain("1 秒");
+  });
+
+  it("maps stream error payloads and cleans up the listener", async () => {
+    mockHttp.postStream.mockImplementation(async () => {
+      emit?.({
+        requestId: "chat-test",
+        text: 'data: {"type":"error","error":{"message":"boom"}}\n\n',
+      });
+      return { ok: true };
+    });
+    const result = await streamChat(request(), { onDelta: vi.fn() });
+    expect(result).toMatchObject({ ok: false, error: "模型服务返回错误，请稍后重试。" });
+    expect(removeListener).toHaveBeenCalled();
+  });
+});

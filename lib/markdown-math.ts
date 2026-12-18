@@ -1,21 +1,34 @@
 const TOKEN_START = "\uE000";
 const TOKEN_END = "\uE001";
+const MATH_TOKEN_START = "\uE002";
+const MATH_TOKEN_END = "\uE003";
 
 function protect(
   text: string,
   pattern: RegExp,
   store: string[],
+  tokenStart = TOKEN_START,
+  tokenEnd = TOKEN_END,
 ): string {
   return text.replace(pattern, (match) => {
-    const token = `${TOKEN_START}${store.length}${TOKEN_END}`;
+    const token = `${tokenStart}${store.length}${tokenEnd}`;
     store.push(match);
     return token;
   });
 }
 
-function restore(text: string, store: string[]): string {
+function restore(
+  text: string,
+  store: string[],
+  tokenStart = TOKEN_START,
+  tokenEnd = TOKEN_END,
+): string {
+  const pattern = new RegExp(
+    `${tokenStart}(\\d+)${tokenEnd}`,
+    "g",
+  );
   return text.replace(
-    /\uE000(\d+)\uE001/g,
+    pattern,
     (_match, index: string) => store[Number(index)] ?? "",
   );
 }
@@ -41,7 +54,13 @@ export function normalizeMathDelimiters(content: string): string {
   text = protect(text, /`+[^`\n]*`+/g, store);
   if (needsDelimiterNormalization) {
     const mathStore: string[] = [];
-    text = protect(text, /\$\$[\s\S]*?\$\$|\$[^$\n]*\$/g, mathStore);
+    text = protect(
+      text,
+      /\$\$[\s\S]*?\$\$|\$[^$\n]*\$/g,
+      mathStore,
+      MATH_TOKEN_START,
+      MATH_TOKEN_END,
+    );
 
     // Display delimiters on their own line remain display math.
     text = text.replace(
@@ -59,7 +78,7 @@ export function normalizeMathDelimiters(content: string): string {
       /\\\(([\s\S]*?)\\\)/g,
       (_match, body: string) => `$${body.trim()}$`, // "$body$" delimiters
     );
-    text = restore(text, mathStore);
+    text = restore(text, mathStore, MATH_TOKEN_START, MATH_TOKEN_END);
   }
 
   text = fixStrayMathBars(text);

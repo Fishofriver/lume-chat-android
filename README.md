@@ -11,17 +11,26 @@ Lume 是一个 **本地优先、支持多服务商的大模型聊天、生图和
 
 ---
 
-## 下载 APK（v0.1.0 存档版）
+## 下载 APK（v1.0.0）
+
+- 直接下载：[Lume-Chat-v1.0.0-debug.apk](https://github.com/Fishofriver/lume-chat-android/releases/download/v1.0.0/Lume-Chat-v1.0.0-debug.apk)
+- 发布页面：[v1.0.0 Release](https://github.com/Fishofriver/lume-chat-android/releases/tag/v1.0.0)
+- 大小：8,462,092 字节（约 8.1 MB）
+- SHA-256：`C4452F5433E476F7F26C5CCEC2F379EAE47F5462BC2E17D20E75878C325EB1BA`
+- 适用：Android 8.0 及以上；**debug 签名**，仅供本地安装测试与存档，正式发布前需替换为 release 签名。
+- 说明：本仓库为私有存档仓库，APK 下载链接需要登录有权限的 GitHub 账号；本仓库与公开的 `Fishofriver/lume-chat` 相互独立。
+- 版本信息：v1.0.0 包含阶段 1 界面体验修复（电脑界面布局、滚动位置、公式渲染、可调超时、思考过程、版本更新检查、对话中插话）、阶段 2 统一会话仓库/全局媒体库/侧栏与全屏页面/设置分组/技能页、阶段 3 本机工具调用与权限/本地文件操作/对话内生成图片、视频、Word/Excel/PPT/PDF/CSV 文档、阶段 4 插件框架与“虚拟运行环境”插件、阶段 5 LibreOffice 办公文件能力插件，以及阶段 6 的自动化单测与发布准备。已在 Android 模拟器（x86_64）完成回归，尚未在真实手机型号上完成系统级兼容测试。
+
+<details>
+<summary>旧版本 v0.1.0 存档</summary>
 
 - 直接下载：[Lume-Chat-v0.1.0-debug.apk](https://github.com/Fishofriver/lume-chat-android/releases/download/v0.1.0/Lume-Chat-v0.1.0-debug.apk)
 - 发布页面：[v0.1.0 Release](https://github.com/Fishofriver/lume-chat-android/releases/tag/v0.1.0)
 - 大小：8,463,275 字节（约 8.1 MB）
 - SHA-256：`245DE15520AC29D4BD2D47C30AC4F2A2A4FD6E82773B42F162268245E7F52052`
-- 适用：Android 8.0 及以上；**debug 签名**，仅供本地安装测试与存档，正式发布前需替换为 release 签名。
-- 说明：本仓库为私有存档仓库，APK 下载链接需要登录有权限的 GitHub 账号；本仓库与公开的 `Fishofriver/lume-chat` 相互独立。
-- 版本信息：v0.1.0 基于原 Lume Chat 完成 Android 独立化改造（P0–P6），已在模拟器上回归聊天流式、停止/重试/离线错误、生图与图片编辑/下载、视频生成/编辑/下载、图片/文档/音频/视频附件、五种格式导出、深浅主题和返回键；尚未在真实手机型号上完成系统级兼容测试。
+- 版本信息：完成 Android 独立化改造（P0–P6），含聊天流式、生图与图片编辑/下载、视频生成/编辑/下载、多模态附件、五种格式导出、深浅主题和返回键。
 
-> 当前 `main` 分支正在开发 v1.0.0（已完成阶段 1 界面体验修复、阶段 2 统一会话/媒体库/全屏设置与技能、阶段 3 本机工具调用/权限/文件与媒体输出、阶段 4 插件框架与“虚拟运行环境”插件、阶段 5 LibreOffice 办公文件能力插件；阶段 6 发布准备尚未开始），版本号已为 `1.0.0`，但尚未发布正式 Release。需要尝鲜可自行按下方步骤构建 debug APK。
+</details>
 
 ---
 
@@ -95,6 +104,7 @@ docs/                   界面预览图
 ```bash
 npm ci
 npm run typecheck
+npm test               # Vitest 单元测试（10 个文件 / 77 个用例）
 npm run build          # 生成静态站点到 out/
 npx cap sync android   # 同步静态资源、配置到 android/
 cd android
