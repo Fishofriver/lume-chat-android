@@ -8,6 +8,34 @@ export interface ChatFile {
   name: string;
   mime: string;
   bytes: number;
+  /** Where the file came from (chat attachment, generated image/video, document...). */
+  source?: "chat" | "image" | "video" | "document" | "local";
+  /** Native app-private generated file id (starts with "gen-"). */
+  nativeId?: string;
+}
+
+export type ToolCallStatus =
+  | "awaiting_permission"
+  | "running"
+  | "done"
+  | "failed"
+  | "denied"
+  | "cancelled";
+
+/** One tool/action invocation made by the model while producing an answer. */
+export interface ToolCallRecord {
+  id: string;
+  name: string;
+  arguments: string;
+  status: ToolCallStatus;
+  /** Short human-readable summary of what the call did. */
+  summary?: string;
+  /** Full textual output returned to the model. */
+  result?: string;
+  error?: string;
+  createdAt: number;
+  finishedAt?: number;
+  permission?: "once" | "turn";
 }
 
 export interface ChatTiming {
@@ -34,6 +62,8 @@ export interface ChatMessage {
   timing?: ChatTiming;
   files?: ChatFile[];
   attachments?: ChatFile[];
+  /** Tool calls performed for this assistant turn. */
+  toolCalls?: ToolCallRecord[];
 }
 
 export interface Conversation {
@@ -104,6 +134,12 @@ export interface Skill {
 export type ReplyStyle = "default" | "concise" | "detailed" | "friendly";
 
 export type PermissionPolicy = "ask" | "always" | "deny";
+
+export interface AuthorizedDirectory {
+  uri: string;
+  name: string;
+  addedAt: number;
+}
 
 export type Theme = "light" | "dark" | "system";
 
@@ -253,7 +289,12 @@ export interface ChatStreamEvent {
 }
 
 export interface ApiChatMessage {
-  role: Role;
+  role: Role | "tool";
   content: string;
   attachments?: Array<{ id: string; name: string }>;
+  /** Tool calls requested by an assistant message. */
+  toolCalls?: Array<{ id: string; name: string; arguments: string }>;
+  /** Tool result linkage for role "tool". */
+  toolCallId?: string;
+  name?: string;
 }

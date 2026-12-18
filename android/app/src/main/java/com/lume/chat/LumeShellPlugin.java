@@ -1,7 +1,21 @@
 package com.lume.chat;
 
+import android.Manifest;
+import android.content.ActivityNotFoundException;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.PowerManager;
 import android.graphics.Color;
+import android.provider.Settings;
 
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+
+import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
@@ -16,12 +30,155 @@ import com.getcapacitor.annotation.CapacitorPlugin;
  */
 @CapacitorPlugin(name = "LumeShell")
 public class LumeShellPlugin extends Plugin {
+    private ActivityResultLauncher<String> notificationPermissionLauncher;
+    private PluginCall pendingNotificationCall;
+
+    @Override
+    public void load() {
+        try {
+            notificationPermissionLauncher = getActivity().registerForActivityResult(
+                new ActivityResultContracts.RequestPermission(),
+                granted -> {
+                    PluginCall pending = pendingNotificationCall;
+                    pendingNotificationCall = null;
+                    if (pending != null) {
+                        JSObject result = new JSObject();
+                        result.put("granted", Boolean.TRUE.equals(granted));
+                        pending.resolve(result);
+                    }
+                }
+            );
+        } catch (Exception ignored) {
+            notificationPermissionLauncher = null;
+        }
+    }
 
     @PluginMethod
     public void setBackground(PluginCall call) {
         boolean dark = Boolean.TRUE.equals(call.getBoolean("dark", false));
         String color = dark ? "#0A0A0E" : "#F7F7F8";
         getActivity().runOnUiThread(() -> getActivity().getWindow().getDecorView().setBackgroundColor(Color.parseColor(color)));
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void openSystemSettings(PluginCall call) {
+        String section = call.getString("section", "app");
+        String packageName = getContext().getPackageName();
+        Intent intent = null;
+        try {
+            if ("battery".equals(section)) {
+                intent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+            } else if ("notifications".equals(section)) {
+                intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                intent.putExtra(Settings.EXTRA_APP_PACKAGE, packageName);
+            } else if ("autostart".equals(section)) {
+                intent = autostartIntent(packageName);
+            }
+        } catch (Exception ignored) {
+            intent = null;
+        }
+        if (intent == null) {
+            intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            intent.setData(Uri.parse("package:" + packageName));
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            getContext().startActivity(intent);
+            JSObject result = new JSObject();
+            result.put("opened", true);
+            call.resolve(result);
+        } catch (ActivityNotFoundException error) {
+            call.reject("无法打开系统设置页面。");
+        }
+    }
+
+    private Intent autostartIntent(String packageName) {
+        String[][] candidates = new String[][] {
+            { "com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity" },
+            { "com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity" },
+            { "com.huawei.systemmanager", "com.huawei.systemmanager.optimize.process.ProtectActivity" },
+            { "com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity" },
+            { "com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity" },
+            { "com.oplus.safecenter", "com.oplus.safecenter.permission.startup.StartupAppListActivity" },
+            { "com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity" },
+            { "com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager" },
+            { "com.samsung.android.lool", "com.samsung.android.lool.activity.BatteryActivity" },
+        };
+        PackageManager manager = getContext().getPackageManager();
+        for (String[] candidate : candidates) {
+            Intent intent = new Intent().setComponent(new ComponentName(candidate[0], candidate[1]));
+            if (manager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY) != null) {
+                return intent;
+            }
+        }
+        return null;
+    }
+
+    @PluginMethod
+    public void batteryOptimizationStatus(PluginCall call) {
+        PowerManager powerManager = (PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
+        boolean ignoring = powerManager != null
+            && powerManager.isIgnoringBatteryOptimizations(getContext().getPackageName());
+        JSObject result = new JSObject();
+        result.put("ignoring", ignoring);
+        result.put("sdk", Build.VERSION.SDK_INT);
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void requestNotificationPermission(PluginCall call) {
+        JSObject result = new JSObject();
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            result.put("granted", true);
+            call.resolve(result);
+            return;
+        }
+        if (getContext().checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+            == PackageManager.PERMISSION_GRANTED) {
+            result.put("granted", true);
+            call.resolve(result);
+            return;
+        }
+        if (notificationPermissionLauncher == null) {
+            call.reject("当前系统无法请求通知权限，请到系统设置中手动开启。");
+            return;
+        }
+        if (pendingNotificationCall != null) {
+            call.reject("已有一个通知权限请求正在进行。");
+            return;
+        }
+        pendingNotificationCall = call;
+        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
+    }
+
+    @PluginMethod
+    public void startTaskNotification(PluginCall call) {
+        String title = call.getString("title", "Lume 正在工作");
+        String text = call.getString("text", "正在本机生成内容，请保持应用运行。");
+        Context context = getContext();
+        Intent intent = new Intent(context, LumeTaskService.class);
+        intent.putExtra(LumeTaskService.EXTRA_TITLE, title);
+        intent.putExtra(LumeTaskService.EXTRA_TEXT, text);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent);
+            } else {
+                context.startService(intent);
+            }
+            call.resolve();
+        } catch (Exception error) {
+            call.reject("无法启动后台生成通知：" + (error.getMessage() == null ? "未知错误" : error.getMessage()));
+        }
+    }
+
+    @PluginMethod
+    public void stopTaskNotification(PluginCall call) {
+        try {
+            getContext().stopService(new Intent(getContext(), LumeTaskService.class));
+        } catch (Exception ignored) {
+            /* The service may already be stopped. */
+        }
         call.resolve();
     }
 }

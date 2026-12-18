@@ -64,8 +64,53 @@ export interface ExtractAudioWavResult {
   bytes: number;
 }
 
+export interface PickedDirectory {
+  uri: string;
+  name: string;
+}
+
+export interface PersistedDirectory extends PickedDirectory {
+  readable: boolean;
+  writable: boolean;
+}
+
+export interface DirectoryEntry {
+  name: string;
+  path: string;
+  isDirectory: boolean;
+  mime: string;
+  size: number;
+  modified: number;
+}
+
+export interface DirectoryListResult {
+  path: string;
+  entries: DirectoryEntry[];
+}
+
+export interface ReadTextFileResult {
+  path: string;
+  text: string;
+  bytes: number;
+  truncated: boolean;
+}
+
+export interface SearchFilesResult {
+  entries: DirectoryEntry[];
+  truncated: boolean;
+}
+
 interface LumeFilesPlugin {
   saveImageBase64(options: { data: string }): Promise<NativeMediaFile>;
+  renderPdfBase64(options: {
+    title?: string;
+    content: string;
+  }): Promise<{ base64: string; bytes: number }>;
+  saveGeneratedFileBase64(options: {
+    data: string;
+    name: string;
+    mime?: string;
+  }): Promise<NativeMediaFile>;
   downloadMedia(options: {
     url: string;
     kind: "image" | "video";
@@ -94,6 +139,57 @@ interface LumeFilesPlugin {
     id: string;
     maxSeconds?: number;
   }): Promise<ExtractAudioWavResult>;
+  pickDirectory(): Promise<PickedDirectory>;
+  persistedDirectories(): Promise<{ directories: PersistedDirectory[] }>;
+  listDirectory(options: { uri: string; path?: string }): Promise<DirectoryListResult>;
+  readTextFile(options: {
+    uri: string;
+    path: string;
+    maxBytes?: number;
+  }): Promise<ReadTextFileResult>;
+  writeTextFile(options: {
+    uri: string;
+    path: string;
+    content: string;
+  }): Promise<{ path: string; bytes: number }>;
+  writeBase64File(options: {
+    uri: string;
+    path: string;
+    base64: string;
+    mime?: string;
+  }): Promise<{ path: string; bytes: number }>;
+  createDirectory(options: {
+    uri: string;
+    path: string;
+  }): Promise<{ path: string; existed: boolean }>;
+  deletePath(options: { uri: string; path: string }): Promise<{ path: string }>;
+  renamePath(options: {
+    uri: string;
+    path: string;
+    newName: string;
+  }): Promise<{ path: string; uri: string }>;
+  copyPath(options: {
+    uri: string;
+    path: string;
+    target: string;
+  }): Promise<{ path: string; uri: string }>;
+  movePath(options: {
+    uri: string;
+    path: string;
+    target: string;
+  }): Promise<{ path: string; uri: string }>;
+  searchFiles(options: {
+    uri: string;
+    query?: string;
+    maxResults?: number;
+    maxDepth?: number;
+  }): Promise<SearchFilesResult>;
+  saveMediaToDirectory(options: {
+    id: string;
+    uri: string;
+    path: string;
+    mime?: string;
+  }): Promise<{ path: string; bytes: number }>;
 }
 
 export const LumeFiles = registerPlugin<LumeFilesPlugin>("LumeFiles");

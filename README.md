@@ -21,6 +21,8 @@ Lume 是一个 **本地优先、支持多服务商的大模型聊天、生图和
 - 说明：本仓库为私有存档仓库，APK 下载链接需要登录有权限的 GitHub 账号；本仓库与公开的 `Fishofriver/lume-chat` 相互独立。
 - 版本信息：v0.1.0 基于原 Lume Chat 完成 Android 独立化改造（P0–P6），已在模拟器上回归聊天流式、停止/重试/离线错误、生图与图片编辑/下载、视频生成/编辑/下载、图片/文档/音频/视频附件、五种格式导出、深浅主题和返回键；尚未在真实手机型号上完成系统级兼容测试。
 
+> 当前 `main` 分支正在开发 v1.0.0（已完成阶段 1 界面体验修复、阶段 2 统一会话/媒体库/全屏设置与技能、阶段 3 本机工具调用/权限/文件与媒体输出；阶段 4–6 尚未开始），版本号已为 `1.0.0`，但尚未发布正式 Release。需要尝鲜可自行按下方步骤构建 debug APK。
+
 ---
 
 ## 功能概览
@@ -30,11 +32,13 @@ Lume 是一个 **本地优先、支持多服务商的大模型聊天、生图和
   - OpenAI Responses
   - Anthropic Messages
 - **核心聊天**：流式回复（SSE 原生逐行转发）、停止生成、重新生成、编辑用户消息后重发、复制消息/代码、重试错误
+- **本机工具调用与文件访问**：支持原生工具调用的模型可按需调用本机工具（查看/读取/搜索文本文件，写入/创建文件夹/删除/重命名/复制/移动，生成图片/视频/Word/Excel/PPT/PDF/CSV/TXT/MD 文档）；只在用户通过系统文件选择器（SAF）授权的目录内操作，按“每次询问 / 始终允许 / 禁止”的读写策略授权；模型不支持原生 tools 协议时自动降级为文本工具标记重试；工具卡片、权限弹窗、停止生成与结果预览都在对话中展示
+- **对话内生成文件与媒体**：生成结果直接以图片/视频/文档卡片出现在对话里；生成的图片/视频进入全局媒体库；文档用纯 JS 在设备端生成，可选保存到已授权的目录
 - **对话 / 生图 / 生视频三分区**：按模型能力显示比例、尺寸、质量、清晰度、时长、张数、参考图与首尾帧参数；支持连续修改上一张图片 / 上一段视频（Grok Imagine Video）
 - **聊天附件**：图片、PDF、DOCX、XLSX、PPTX、TXT/Markdown/CSV/JSON、音频、视频；全部在手机本地解析，不经过自建服务器
 - **图片理解兜底**：当前对话模型不支持视觉时，自动调用已配置的视觉模型生成图片描述
 - **音视频理解**：本地提取 WAV 音轨和关键帧，调用已配置的语音转写模型 / 视觉模型；音轨最多转写前 5 分钟
-- **文件导出**：回答可导出为 `txt` / `md` / `docx` / `xlsx` / `pptx`，Android 10 及以上保存到 `Download/Lume/`
+- **文件导出**：回答可导出为 `txt` / `md` / `docx` / `xlsx` / `pptx` / `pdf` / `csv`，Android 10 及以上保存到 `Download/Lume/`
 - **界面**：浅色 / 深色 / 跟随系统（状态栏和导航栏同步）、电脑版宽度视图、软键盘适配、返回键逐层关闭弹层
 - **本机存储**：聊天与会话在 WebView localStorage；服务商元数据在 localStorage；API Key 用 Android Keystore（AES/GCM）加密保存
 - **安全细节**：关闭 Android 备份（`allowBackup=false`）；关闭 Capacitor 桥接调试日志，避免方法参数（API Key / 附件）写入 logcat
@@ -45,18 +49,18 @@ Lume 是一个 **本地优先、支持多服务商的大模型聊天、生图和
 - **不需要** Node 服务端、`ffmpeg`、Python/PyMuPDF；附件解析与导出均在设备端完成（pdf.js、mammoth、xlsx、jszip、Android MediaCodec / MediaMetadataRetriever）
 - 仅支持 **Android 8.0 及以上**（`minSdk 26`）；不支持 iOS，不提供网页版/服务端版部署
 - 当前交付为 **debug 签名 APK**；正式发布前需要配置你自己的 release keystore
-- 限制：原“AI 按文件块主动生成下载卡片”的服务端逻辑尚未迁移，但回答仍可通过消息下方的“导出”手动导出五种格式
+- 限制：本机文件读写仅限用户在「设置 → 权限」中通过 SAF 授权的目录，不申请“所有文件访问权限”；本地文档生成覆盖 txt / md / docx / xlsx / pptx / pdf / csv 的基础结构，复杂 Office 排版与格式转换将在后续阶段的 LibreOffice 插件中处理；优先使用原生工具调用（function calling / tool use），被服务商拒绝时降级为文本工具标记重试，但模型仍可能不遵循标记格式
 
 ## 技术栈
 
 - Next.js 15（`output: "export"` 静态导出）+ React 19 + TypeScript + Tailwind CSS
 - Capacitor 9（Android 工程位于 `android/`）
-- 原生 Kotlin 插件：
+- 原生 Java 插件：
   - `LumeHttpPlugin`：OkHttp 发起流式 / JSON / multipart 请求
   - `LumeSecureStoragePlugin`：Android Keystore AES/GCM 加密读写 API Key
-  - `LumeFilesPlugin`：SAF 文件选择、私有附件存储、音视频抽取、媒体/导出文件保存到 Download
+  - `LumeFilesPlugin`：SAF 文件/目录授权、私有附件存储、授权目录内文本与目录操作、音视频抽取、媒体/导出文件保存到 Download
   - `LumeShellPlugin`：主题切换时同步系统栏背景色
-- 数据目录：应用私有目录（附件 `files/attachments/up-*`、媒体 `files/media/{img,vid}-*`）+ 系统 `Download/Lume/`（导出文件）
+- 数据目录：应用私有目录（附件 `files/attachments/up-*`、媒体与生成文件 `files/media/{img,vid,gen}-*`）+ 系统 `Download/Lume/`（导出/下载文件）+ 用户授权的 SAF 目录（可选保存位置）
 
 ## 目录结构
 
@@ -64,7 +68,10 @@ Lume 是一个 **本地优先、支持多服务商的大模型聊天、生图和
 app/                    Next.js App Router（纯静态页面，无 API 路由）
 components/             聊天、生图、生视频、设置等前端组件
 lib/client/             浏览器端逻辑：providers、chat、attachments、media、export 等
-android/                Capacitor Android 工程与原生 Kotlin 插件
+lib/client/tools.ts     工具定义、权限分类与工具系统提示词
+lib/client/tool-executor.ts  工具执行（文件、媒体、文档生成）
+lib/client/directories.ts    授权目录的本地持久化
+android/                Capacitor Android 工程与原生 Java 插件
 public/                 图标、pdf.js worker
 scripts/                本地 mock 服务与测试附件生成脚本（仅开发用）
 docs/                   界面预览图

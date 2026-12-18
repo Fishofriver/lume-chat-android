@@ -41,6 +41,25 @@ import { buildSystemPrompt } from "@/lib/client/presets";
 import { getModelsResponse } from "@/lib/client/providers";
 import { loadSkills, matchSkillTrigger, saveSkills } from "@/lib/client/skills";
 import {
+  checkAuthorizedDirectories,
+  findAuthorizedDirectory,
+  loadAuthorizedDirectories,
+  pickAuthorizedDirectory,
+  removeAuthorizedDirectory,
+  saveAuthorizedDirectories,
+} from "@/lib/client/directories";
+import { executeToolCall } from "@/lib/client/tool-executor";
+import {
+  buildFallbackToolInstruction,
+  buildToolSystemPrompt,
+  describeToolCall,
+  extractFallbackToolCalls,
+  getToolDefinitions,
+  getToolPermissionNeeds,
+  parseToolArguments,
+  type ToolPermissionNeed,
+} from "@/lib/client/tools";
+import {
   checkForUpdate,
   isNewerVersion,
   loadUpdateInfo,
@@ -63,6 +82,7 @@ import type {
   AppMode,
   ApiChatMessage,
   ApiError,
+  AuthorizedDirectory,
   ChatFile,
   ChatMessage,
   Conversation,
@@ -73,11 +93,69 @@ import type {
   ModelsResponse,
   Settings,
   Skill,
+  ToolCallRecord,
 } from "@/lib/types";
 
 interface GenerationState {
   conversationId: string;
   messageId: string;
+}
+
+/** Keep recent turns so long chats and multi-step tool loops stay under the
+ * request validation limits. Always start at a user message so tool call /
+ * tool result pairs are kept intact. */
+function trimApiHistory(messages: ApiChatMessage[]): ApiChatMessage[] {
+  const maxCount = 160;
+  const maxChars = 150000;
+  const totalChars = messages.reduce(
+    (sum, message) => sum + (message.content?.length ?? 0),
+    0,
+  );
+  if (messages.length <= maxCount && totalChars <= maxChars) return messages;
+
+  let start = messages.length;
+  let chars = 0;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const length = messages[index].content?.length ?? 0;
+    if (messages.length - index > maxCount || chars + length > maxChars) break;
+    chars += length;
+    start = index;
+  }
+  let userStart = start;
+  while (userStart < messages.length && messages[userStart].role !== "user") {
+    userStart += 1;
+  }
+  if (userStart < messages.length) {
+    start = userStart;
+  } else {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      if (messages[index].role === "user") {
+        start = index;
+        break;
+      }
+    }
+  }
+  return messages.slice(start);
+}
+
+interface ToolPermissionRequest {
+  conversationId: string;
+  messageId: string;
+  callId: string;
+  toolName: string;
+  arguments: string;
+  needs: ToolPermissionNeed[];
+}
+
+const MAX_TOOL_STEPS = 8;
+
+function isToolProtocolError(error: string | undefined, status?: number): boolean {
+  if (status && [400, 404, 405, 422].includes(status)) return true;
+  if (!error) return false;
+  return (
+    /(^|\D)(400|404|405|422)(\D|$)/.test(error) ||
+    /tool/i.test(error) && /(不支持|not support|unsupported|unknown)/i.test(error)
+  );
 }
 
 export default function ChatApp() {
@@ -119,9 +197,15 @@ export default function ChatApp() {
   const [liveStatus, setLiveStatus] = useState("");
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [viewportSwitching, setViewportSwitching] = useState(false);
+  const [directories, setDirectories] = useState<AuthorizedDirectory[]>([]);
+  const [permissionRequest, setPermissionRequest] =
+    useState<ToolPermissionRequest | null>(null);
+  const [permissionDraft, setPermissionDraft] = useState("");
 
   const isDesktop = useMediaQuery("(min-width: 1024px)");
   const abortRef = useRef<AbortController | null>(null);
+  const permissionResolverRef = useRef<((decision: "once" | "turn" | "deny") => void) | null>(null);
+  const turnAllowedRef = useRef<Set<string>>(new Set());
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const nearBottomRef = useRef(true);
@@ -177,6 +261,7 @@ export default function ChatApp() {
     setActiveByKind(chat.activeByKind);
     setSkills(storedSkills);
     setMediaLibrary(library.items);
+    setDirectories(loadAuthorizedDirectories());
     setSettings(stored);
     setSessionId(getOrCreateSessionId());
     applyTheme(stored.theme);
@@ -279,6 +364,11 @@ export default function ChatApp() {
     if (!hydrated) return;
     saveSkills(skills);
   }, [skills, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    saveAuthorizedDirectories(directories);
+  }, [directories, hydrated]);
 
   // --- models / server config --------------------------------------------
   const refreshModels = useCallback(async () => {
@@ -441,6 +531,46 @@ export default function ChatApp() {
     return { providerId, model, systemPrompt, skill: triggered?.skill ?? null };
   }
 
+  function answerPermission(decision: "once" | "turn" | "deny") {
+    setPermissionDraft("");
+    permissionResolverRef.current?.(decision);
+  }
+
+  function askPermission(
+    request: ToolPermissionRequest,
+    signal: AbortSignal,
+  ): Promise<"once" | "turn" | "deny"> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (decision: "once" | "turn" | "deny") => {
+        if (settled) return;
+        settled = true;
+        permissionResolverRef.current = null;
+        setPermissionRequest((previous) =>
+          previous && previous.callId === request.callId ? null : previous,
+        );
+        resolve(decision);
+      };
+      permissionResolverRef.current = finish;
+      setPermissionRequest(request);
+      signal.addEventListener("abort", () => finish("deny"), { once: true });
+    });
+  }
+
+  function updateToolRecord(
+    conversationId: string,
+    messageId: string,
+    toolCallId: string,
+    patch: Partial<ToolCallRecord>,
+  ) {
+    patchMessage(conversationId, messageId, (message) => ({
+      ...message,
+      toolCalls: (message.toolCalls ?? []).map((record) =>
+        record.id === toolCallId ? { ...record, ...patch } : record,
+      ),
+    }));
+  }
+
   async function runGeneration(
     conversationId: string,
     assistantId: string,
@@ -464,85 +594,379 @@ export default function ChatApp() {
     setGenerating({ conversationId, messageId: assistantId });
     setLiveStatus("正在生成回复。");
     const isCurrent = () => abortRef.current === controller;
-    let received = "";
-    let receivedReasoning = "";
-    let receivedFiles = 0;
     const idleTimeoutSec =
       typeof settings.chatIdleTimeoutSec === "number" &&
       Number.isFinite(settings.chatIdleTimeoutSec)
         ? settings.chatIdleTimeoutSec
         : CLIENT_CONFIG.chatIdleTimeoutMs / 1000;
+    const baseSystemPrompt = overrides?.systemPrompt ?? settings.systemPrompt;
+    const tools = getToolDefinitions();
+    const history: ApiChatMessage[] = [...apiMessages];
+    let received = "";
+    let receivedReasoning = "";
+    let receivedFiles = 0;
+    let toolCount = 0;
+    let fallbackMode = false;
+    let step = 0;
 
     try {
-      const result = await streamChat(
-        {
-          messages: apiMessages,
-          providerId,
-          model,
-          temperature:
-            settings.temperature ?? modelsInfo.defaults.temperature,
-          systemPrompt: overrides?.systemPrompt ?? settings.systemPrompt,
-        },
-        {
-          signal: controller.signal,
-          idleTimeoutMs: idleTimeoutSec * 1000,
-          onDelta: (text) => {
-            received += text;
-            patchMessage(conversationId, assistantId, (message) => ({
-              ...message,
-              content: message.content + text,
-            }));
+      while (step < MAX_TOOL_STEPS) {
+        let stepText = "";
+        setLiveStatus(step === 0 ? "正在生成回复。" : "正在继续回答。");
+        const systemPrompt = [
+          baseSystemPrompt,
+          fallbackMode
+            ? buildFallbackToolInstruction(directories)
+            : buildToolSystemPrompt(directories),
+        ]
+          .filter((part) => part && part.trim())
+          .join("\n\n");
+        const result = await streamChat(
+          {
+            messages: trimApiHistory(history),
+            providerId,
+            model,
+            temperature:
+              settings.temperature ?? modelsInfo.defaults.temperature,
+            systemPrompt,
+            tools: fallbackMode ? undefined : tools,
           },
-          onReasoning: (text) => {
-            receivedReasoning += text;
-            patchMessage(conversationId, assistantId, (message) => ({
-              ...message,
-              reasoning: (message.reasoning ?? "") + text,
-            }));
+          {
+            signal: controller.signal,
+            idleTimeoutMs: idleTimeoutSec * 1000,
+            onDelta: (text) => {
+              stepText += text;
+              received += text;
+              patchMessage(conversationId, assistantId, (message) => ({
+                ...message,
+                content: message.content + text,
+              }));
+            },
+            onReasoning: (text) => {
+              receivedReasoning += text;
+              patchMessage(conversationId, assistantId, (message) => ({
+                ...message,
+                reasoning: (message.reasoning ?? "") + text,
+              }));
+            },
           },
-        },
-      );
+        );
 
-      if (!isCurrent()) {
-        // Superseded by an interjection: handleSend already finalized this
-        // assistant message and started a new generation.
-        return;
-      }
-      if (controller.signal.aborted || (!result.ok && result.cancelled)) {
-        patchMessage(conversationId, assistantId, (message) => ({
-          ...message,
-          status: "stopped",
-          timing: result.timing ?? message.timing,
-        }));
-        setLiveStatus("生成已停止。");
-      } else if (!result.ok) {
-        patchMessage(conversationId, assistantId, (message) => ({
-          ...message,
-          status: "error",
-          error: result.error,
-          timing: result.timing ?? message.timing,
-        }));
-        setLiveStatus("生成失败。");
-      } else if (
-        !received.trim() &&
-        !receivedReasoning.trim() &&
-        receivedFiles === 0
-      ) {
-        patchMessage(conversationId, assistantId, (message) => ({
-          ...message,
-          status: "error",
-          error: "模型没有返回内容，请重试。",
-          timing: result.timing,
-        }));
-        setLiveStatus("生成失败。");
-      } else {
-        patchMessage(conversationId, assistantId, (message) => ({
-          ...message,
-          status: "done",
-          error: undefined,
-          timing: result.timing,
-        }));
-        setLiveStatus("回复已生成。");
+        if (!isCurrent()) return;
+        if (controller.signal.aborted || (!result.ok && result.cancelled)) {
+          patchMessage(conversationId, assistantId, (message) => ({
+            ...message,
+            status: "stopped",
+            timing: result.timing ?? message.timing,
+            toolCalls: (message.toolCalls ?? []).map((record) =>
+              record.status === "running" ||
+              record.status === "awaiting_permission"
+                ? { ...record, status: "cancelled" as const }
+                : record,
+            ),
+          }));
+          setLiveStatus("生成已停止。");
+          return;
+        }
+        if (
+          !result.ok &&
+          !fallbackMode &&
+          isToolProtocolError(result.error, result.status)
+        ) {
+          fallbackMode = true;
+          if (stepText) {
+            patchMessage(conversationId, assistantId, (message) => ({
+              ...message,
+              content: message.content.slice(
+                0,
+                Math.max(0, message.content.length - stepText.length),
+              ),
+            }));
+            received = received.slice(0, Math.max(0, received.length - stepText.length));
+          }
+          setLiveStatus("当前模型不支持原生工具调用，改用文本工具指令重试…");
+          continue;
+        }
+        if (!result.ok) {
+          patchMessage(conversationId, assistantId, (message) => ({
+            ...message,
+            status: "error",
+            error: result.error,
+            timing: result.timing ?? message.timing,
+          }));
+          setLiveStatus("生成失败。");
+          return;
+        }
+
+        let calls = result.toolCalls ?? [];
+        if (calls.length === 0 && stepText.includes("<lume-tool>")) {
+          const parsedFallback = extractFallbackToolCalls(stepText);
+          if (parsedFallback) {
+            calls = parsedFallback.calls;
+            const rawStepLength = stepText.length;
+            patchMessage(conversationId, assistantId, (message) => ({
+              ...message,
+              content:
+                message.content.slice(
+                  0,
+                  Math.max(0, message.content.length - rawStepLength),
+                ) + parsedFallback.text,
+            }));
+            received =
+              received.slice(0, Math.max(0, received.length - rawStepLength)) +
+              parsedFallback.text;
+            stepText = parsedFallback.text;
+          }
+        }
+        if (calls.length === 0) {
+          if (
+            !received.trim() &&
+            !receivedReasoning.trim() &&
+            receivedFiles === 0 &&
+            toolCount === 0
+          ) {
+            patchMessage(conversationId, assistantId, (message) => ({
+              ...message,
+              status: "error",
+              error: "模型没有返回内容，请重试。",
+              timing: result.timing,
+            }));
+            setLiveStatus("生成失败。");
+          } else {
+            patchMessage(conversationId, assistantId, (message) => ({
+              ...message,
+              status: "done",
+              error: undefined,
+              timing: result.timing,
+            }));
+            setLiveStatus("回复已生成。");
+          }
+          return;
+        }
+
+        history.push({
+          role: "assistant",
+          content: stepText,
+          toolCalls: calls.map((call) => ({
+            id: call.id,
+            name: call.name,
+            arguments: call.arguments,
+          })),
+        });
+
+        for (const call of calls) {
+          if (controller.signal.aborted || !isCurrent()) return;
+          toolCount += 1;
+          const rawArguments = call.arguments || "";
+          let parsed: Record<string, unknown>;
+          try {
+            parsed = parseToolArguments(rawArguments);
+          } catch {
+            patchMessage(conversationId, assistantId, (message) => ({
+              ...message,
+              toolCalls: [
+                ...(message.toolCalls ?? []),
+                {
+                  id: call.id,
+                  name: call.name,
+                  arguments: rawArguments,
+                  status: "failed",
+                  summary: "工具参数无效",
+                  error: "工具参数不是有效的 JSON 对象。",
+                  createdAt: Date.now(),
+                  finishedAt: Date.now(),
+                },
+              ],
+            }));
+            history.push({
+              role: "tool",
+              content: "工具调用失败：参数不是有效的 JSON 对象。",
+              toolCallId: call.id,
+              name: call.name,
+            });
+            continue;
+          }
+
+          const view = describeToolCall(call.name, parsed);
+          const needs = getToolPermissionNeeds(call.name, parsed);
+          const record: ToolCallRecord = {
+            id: call.id,
+            name: call.name,
+            arguments: rawArguments,
+            status: "awaiting_permission",
+            summary: view.title,
+            createdAt: Date.now(),
+          };
+          patchMessage(conversationId, assistantId, (message) => ({
+            ...message,
+            toolCalls: [...(message.toolCalls ?? []), record],
+          }));
+
+          let deniedByPolicy = false;
+          const askedNeeds: Array<
+            ToolPermissionNeed & { key: string }
+          > = [];
+          for (const need of needs) {
+            const policy =
+              need.category === "read"
+                ? settings.fileReadPolicy ?? "ask"
+                : settings.fileWritePolicy ?? "ask";
+            if (policy === "deny") {
+              deniedByPolicy = true;
+              break;
+            }
+            if (policy === "ask") {
+              const directory = findAuthorizedDirectory(
+                directories,
+                need.directory,
+              );
+              const key = `${need.category}:${directory?.uri ?? need.directory.toLowerCase()}`;
+              if (!turnAllowedRef.current.has(key)) {
+                askedNeeds.push({ ...need, key });
+              }
+            }
+          }
+
+          if (deniedByPolicy) {
+            updateToolRecord(conversationId, assistantId, call.id, {
+              status: "denied",
+              error: "权限设置禁止了这个操作。",
+              finishedAt: Date.now(),
+            });
+            history.push({
+              role: "tool",
+              content: `操作被拒绝：权限设置禁止了 ${view.title}。请向用户说明并继续回答，不要重复尝试。`,
+              toolCallId: call.id,
+              name: call.name,
+            });
+            continue;
+          }
+
+          if (askedNeeds.length > 0) {
+            setLiveStatus("等待用户授权。");
+            const decision = await askPermission(
+              {
+                conversationId,
+                messageId: assistantId,
+                callId: call.id,
+                toolName: call.name,
+                arguments: rawArguments,
+                needs: askedNeeds.map(({ category, directory, label }) => ({
+                  category,
+                  directory,
+                  label,
+                })),
+              },
+              controller.signal,
+            );
+            if (!isCurrent()) return;
+            if (controller.signal.aborted) {
+              updateToolRecord(conversationId, assistantId, call.id, {
+                status: "cancelled",
+                finishedAt: Date.now(),
+              });
+              return;
+            }
+            if (decision === "deny") {
+              updateToolRecord(conversationId, assistantId, call.id, {
+                status: "denied",
+                error: "用户拒绝了此操作。",
+                finishedAt: Date.now(),
+              });
+              history.push({
+                role: "tool",
+                content: `用户拒绝了 ${view.title} 的授权请求。请尊重用户，继续完成回答，必要时说明需要授权的原因。`,
+                toolCallId: call.id,
+                name: call.name,
+              });
+              continue;
+            }
+            if (decision === "turn") {
+              for (const need of askedNeeds) {
+                turnAllowedRef.current.add(need.key);
+              }
+              updateToolRecord(conversationId, assistantId, call.id, {
+                permission: "turn",
+              });
+            } else {
+              updateToolRecord(conversationId, assistantId, call.id, {
+                permission: "once",
+              });
+            }
+          }
+
+          updateToolRecord(conversationId, assistantId, call.id, {
+            status: "running",
+          });
+          setLiveStatus(`正在执行工具：${view.title}…`);
+          const outcome = await executeToolCall(
+            call.name,
+            rawArguments,
+            {
+              callId: call.id,
+              settings,
+              directories,
+              mediaModels: mediaInfo,
+              signal: controller.signal,
+            },
+          );
+          if (!isCurrent()) return;
+          if (outcome.files?.length) {
+            receivedFiles += outcome.files.length;
+            patchMessage(conversationId, assistantId, (message) => ({
+              ...message,
+              files: [...(message.files ?? []), ...outcome.files!],
+            }));
+          }
+          if (outcome.media?.length) {
+            for (const item of outcome.media) {
+              handleMediaCreated({
+                kind: item.kind,
+                file: item.file,
+                prompt: item.prompt,
+                providerName: item.providerName,
+                modelId: item.modelId,
+                conversationId,
+                createdAt: Date.now(),
+              });
+            }
+          }
+          updateToolRecord(conversationId, assistantId, call.id, {
+            status: outcome.ok
+              ? "done"
+              : outcome.error === "已取消"
+                ? "cancelled"
+                : "failed",
+            summary: outcome.summary,
+            result: outcome.resultText,
+            error: outcome.error,
+            finishedAt: Date.now(),
+          });
+          history.push({
+            role: "tool",
+            content: outcome.resultText || outcome.error || "(无输出)",
+            toolCallId: call.id,
+            name: call.name,
+          });
+          if (controller.signal.aborted) {
+            patchMessage(conversationId, assistantId, (message) => ({
+              ...message,
+              status: "stopped",
+            }));
+            setLiveStatus("生成已停止。");
+            return;
+          }
+        }
+
+        if (step === MAX_TOOL_STEPS - 1) {
+          patchMessage(conversationId, assistantId, (message) => ({
+            ...message,
+            status: "error",
+            error: "工具调用步骤过多，已停止。",
+          }));
+          setLiveStatus("生成失败。");
+        }
+        step += 1;
       }
     } catch (error) {
       if (!isCurrent()) return;
@@ -566,6 +990,10 @@ export default function ChatApp() {
         setLiveStatus("生成失败。");
       }
     } finally {
+      if (permissionResolverRef.current) {
+        permissionResolverRef.current = null;
+        setPermissionRequest(null);
+      }
       const current = abortRef.current === controller;
       if (current) abortRef.current = null;
       setGenerating((previous) =>
@@ -729,6 +1157,7 @@ export default function ChatApp() {
     const text = activeDraft.trim();
     const attachments = activeAttachments;
     if (!text && attachments.length === 0) return;
+    turnAllowedRef.current.clear();
     const triggered = text ? matchSkillTrigger(text, skills) : null;
     const userContent = triggered ? triggered.content : text;
     const triggeredSkill = triggered?.skill ?? null;
@@ -795,7 +1224,7 @@ export default function ChatApp() {
     }));
     nearBottomRef.current = true;
     setNearBottom(true);
-    const apiMessages = toApiMessages(updatedMessages);
+    const apiMessages = trimApiHistory(toApiMessages(updatedMessages));
     const generation = prepareGeneration(userContent, triggeredSkill?.id ?? null);
     void runGeneration(
       activeConversation.id,
@@ -811,8 +1240,97 @@ export default function ChatApp() {
     patchMessage(generating.conversationId, generating.messageId, (message) => ({
       ...message,
       status: "stopped",
+      toolCalls: (message.toolCalls ?? []).map((record) =>
+        record.status === "running" || record.status === "awaiting_permission"
+          ? { ...record, status: "cancelled" as const, finishedAt: Date.now() }
+          : record,
+      ),
     }));
     abortRef.current?.abort();
+  }
+
+  function handlePermissionStop() {
+    const request = permissionRequest;
+    answerPermission("deny");
+    if (request) {
+      patchMessage(request.conversationId, request.messageId, (message) => ({
+        ...message,
+        status: "stopped",
+        toolCalls: (message.toolCalls ?? []).map((record) =>
+          record.status === "running" || record.status === "awaiting_permission"
+            ? { ...record, status: "cancelled" as const, finishedAt: Date.now() }
+            : record,
+        ),
+      }));
+    }
+    setLiveStatus("正在停止生成。");
+    abortRef.current?.abort();
+  }
+
+  function handlePermissionInterject(text: string) {
+    const request = permissionRequest;
+    const content = text.trim();
+    if (!request || !content || !activeConversation || !canChat) return;
+    if (request.conversationId !== activeConversation.id) return;
+    answerPermission("deny");
+    abortRef.current?.abort();
+    turnAllowedRef.current.clear();
+    const triggered = matchSkillTrigger(content, skills);
+    const userContent = triggered ? triggered.content : content;
+    const now = Date.now();
+    const baseMessages = activeConversation.messages.map((message) =>
+      message.id === request.messageId
+        ? {
+            ...message,
+            status: "stopped" as const,
+            interrupted: true,
+            toolCalls: (message.toolCalls ?? []).map((record) =>
+              record.status === "running" ||
+              record.status === "awaiting_permission"
+                ? {
+                    ...record,
+                    status: "cancelled" as const,
+                    finishedAt: Date.now(),
+                  }
+                : record,
+            ),
+          }
+        : message,
+    );
+    const userMessage: ChatMessage = {
+      id: newId(),
+      role: "user",
+      content: userContent,
+      createdAt: now,
+      status: "done",
+      interjected: true,
+      ...(triggered?.skill ? { skillId: triggered.skill.id } : {}),
+    };
+    const assistantMessage: ChatMessage = {
+      id: newId(),
+      role: "assistant",
+      content: "",
+      createdAt: now + 1,
+      status: "streaming",
+    };
+    const updatedMessages = [...baseMessages, userMessage, assistantMessage];
+    setConversations((previous) =>
+      previous.map((conversation) =>
+        conversation.id === activeConversation.id
+          ? { ...conversation, messages: updatedMessages, updatedAt: now }
+          : conversation,
+      ),
+    );
+    nearBottomRef.current = true;
+    setNearBottom(true);
+    const apiMessages = trimApiHistory(toApiMessages(updatedMessages));
+    const generation = prepareGeneration(userContent, triggered?.skill.id ?? null);
+    void runGeneration(
+      activeConversation.id,
+      assistantMessage.id,
+      apiMessages,
+      generation,
+    );
   }
 
   function handleRegenerate(messageId: string) {
@@ -823,6 +1341,7 @@ export default function ChatApp() {
     const prior = messages.slice(0, -1);
     const lastUser = prior[prior.length - 1];
     if (!lastUser || lastUser.role !== "user") return;
+    turnAllowedRef.current.clear();
     const triggeredSkill = lastUser.skillId
       ? skills.find((skill) => skill.id === lastUser.skillId) ?? null
       : matchSkillTrigger(lastUser.content, skills)?.skill ?? null;
@@ -843,7 +1362,7 @@ export default function ChatApp() {
       ),
     );
     setNearBottom(true);
-    const apiMessages = toApiMessages(prior);
+    const apiMessages = trimApiHistory(toApiMessages(prior));
     const generation = prepareGeneration(lastUser.content, triggeredSkill?.id ?? null);
     void runGeneration(
       activeConversation.id,
@@ -861,6 +1380,7 @@ export default function ChatApp() {
     if (index === -1) return;
     const target = activeConversation.messages[index];
     if (target.role !== "user") return;
+    turnAllowedRef.current.clear();
     const triggered = matchSkillTrigger(content, skills);
     const editedContent = triggered ? triggered.content : content;
     const editedSkillId = triggered?.skill.id;
@@ -902,7 +1422,7 @@ export default function ChatApp() {
     );
     setDrafts((previous) => ({ ...previous, [activeConversation.id]: "" }));
     setNearBottom(true);
-    const apiMessages = toApiMessages(updatedMessages);
+    const apiMessages = trimApiHistory(toApiMessages(updatedMessages));
     const generation = prepareGeneration(editedContent, editedSkillId ?? null);
     void runGeneration(
       activeConversation.id,
@@ -988,6 +1508,21 @@ export default function ChatApp() {
     if (!deleteId) return;
     removeConversation(deleteId);
     setDeleteId(null);
+  }
+
+  async function handlePickDirectory() {
+    await pickAuthorizedDirectory();
+    setDirectories(loadAuthorizedDirectories());
+  }
+
+  function handleRemoveDirectory(uri: string) {
+    setDirectories(removeAuthorizedDirectory(uri));
+  }
+
+  async function handleVerifyDirectories() {
+    const { valid } = await checkAuthorizedDirectories();
+    saveAuthorizedDirectories(valid);
+    setDirectories(valid);
   }
 
   function handleArchiveConversation(id: string) {
@@ -1414,6 +1949,10 @@ export default function ChatApp() {
           onDeleteConversation={removeConversation}
           onDeleteMediaItem={handleDeleteMediaItem}
           onClearMediaLibrary={handleClearMediaLibrary}
+          directories={directories}
+          onPickDirectory={handlePickDirectory}
+          onRemoveDirectory={handleRemoveDirectory}
+          onVerifyDirectories={handleVerifyDirectories}
         />
       ) : null}
 
@@ -1459,6 +1998,105 @@ export default function ChatApp() {
             </button>
           </div>
         </div>
+      </Modal>
+
+      <Modal
+        open={permissionRequest !== null}
+        title="允许工具操作？"
+        onClose={() => answerPermission("deny")}
+      >
+        {permissionRequest ? (
+          <div className="px-5 py-5">
+            <p className="text-sm leading-6 text-ink">
+              模型想要执行「{describeToolCall(
+                permissionRequest.toolName,
+                (() => {
+                  try {
+                    return parseToolArguments(permissionRequest.arguments);
+                  } catch {
+                    return {};
+                  }
+                })(),
+              ).title}」。
+            </p>
+            <ul className="mt-3 space-y-2">
+              {permissionRequest.needs.map((need) => (
+                <li
+                  key={`${need.category}:${need.directory}`}
+                  className="rounded-xl border border-line/70 bg-canvas px-3 py-2 text-xs leading-5 text-muted"
+                >
+                  <span className="font-medium text-ink">
+                    {need.category === "read" ? "读取" : "写入"}
+                  </span>
+                  ：{need.label}
+                  <span className="mt-1 block truncate text-[10px] text-faint">
+                    {findAuthorizedDirectory(directories, need.directory)?.name ?? need.directory}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <p className="mt-3 text-[11px] leading-5 text-faint">
+              「本轮允许」会在本次回答的后续同类（读取或写入）工具调用中沿用，直到你发送下一条消息。
+            </p>
+            <div className="mt-4 flex items-center gap-2">
+              <input
+                value={permissionDraft}
+                onChange={(event) => setPermissionDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (
+                    event.key === "Enter" &&
+                    !event.nativeEvent.isComposing &&
+                    permissionDraft.trim()
+                  ) {
+                    event.preventDefault();
+                    handlePermissionInterject(permissionDraft);
+                  }
+                }}
+                placeholder="或输入新消息插话，打断当前操作…"
+                aria-label="插话内容"
+                className="h-9 min-w-0 flex-1 rounded-xl border border-line bg-canvas px-3 text-xs text-ink outline-none placeholder:text-faint focus:border-accent"
+              />
+              <button
+                type="button"
+                disabled={!permissionDraft.trim() || !canChat}
+                onClick={() => handlePermissionInterject(permissionDraft)}
+                className="h-9 shrink-0 rounded-xl bg-accent px-3 text-xs font-medium text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                插话
+              </button>
+            </div>
+            <div className="mt-5 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={handlePermissionStop}
+                className="w-full rounded-xl px-3 py-2 text-sm font-medium text-danger transition hover:bg-danger/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                停止生成
+              </button>
+              <button
+                type="button"
+                onClick={() => answerPermission("deny")}
+                className="w-full rounded-xl px-3 py-2 text-sm font-medium text-muted transition hover:bg-black/5 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/[0.06]"
+              >
+                拒绝
+              </button>
+              <button
+                type="button"
+                onClick={() => answerPermission("once")}
+                className="w-full rounded-xl border border-line px-3 py-2 text-sm font-medium text-ink transition hover:bg-black/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/[0.06]"
+              >
+                仅本次允许
+              </button>
+              <button
+                type="button"
+                onClick={() => answerPermission("turn")}
+                className="w-full rounded-xl bg-accent px-3 py-2 text-sm font-medium text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                本轮允许
+              </button>
+            </div>
+          </div>
+        ) : null}
       </Modal>
     </div>
   );

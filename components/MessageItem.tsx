@@ -11,15 +11,19 @@ import {
   AlertCircle,
   Check,
   ChevronDown,
+  ChevronRight,
   Copy,
   Download,
   FileDown,
   FileSpreadsheet,
   FileText,
+  Image as ImageIcon,
   LoaderCircle,
   Pencil,
   Presentation,
   RotateCcw,
+  Video as VideoIcon,
+  Wrench,
   X,
 } from "lucide-react";
 import { clsx } from "clsx";
@@ -30,7 +34,8 @@ import { Markdown } from "@/components/Markdown";
 import { useBackHandler } from "@/lib/client/back";
 import { LumeFiles } from "@/lib/client/files";
 import { copyText } from "@/lib/client/storage";
-import type { ChatFile, ChatMessage } from "@/lib/types";
+import { describeToolCall, parseToolArguments } from "@/lib/client/tools";
+import type { ChatFile, ChatMessage, ToolCallRecord } from "@/lib/types";
 
 interface MessageItemProps {
   message: ChatMessage;
@@ -48,6 +53,8 @@ const EXPORT_FORMATS = [
   { format: "docx", label: "Word", ext: ".docx" },
   { format: "xlsx", label: "Excel", ext: ".xlsx" },
   { format: "pptx", label: "PowerPoint", ext: ".pptx" },
+  { format: "pdf", label: "PDF", ext: ".pdf" },
+  { format: "csv", label: "CSV", ext: ".csv" },
 ] as const;
 
 type ExportFormat = (typeof EXPORT_FORMATS)[number]["format"];
@@ -84,6 +91,231 @@ function resizeTextarea(element: HTMLTextAreaElement | null) {
   if (!element) return;
   element.style.height = "auto";
   element.style.height = `${Math.min(element.scrollHeight, 260)}px`;
+}
+
+const TOOL_STATUS_LABEL: Record<ToolCallRecord["status"], string> = {
+  awaiting_permission: "等待授权",
+  running: "执行中",
+  done: "已完成",
+  failed: "失败",
+  denied: "已拒绝",
+  cancelled: "已取消",
+};
+
+function ToolCallCard({ call }: { call: ToolCallRecord }) {
+  let detail = "";
+  let title = call.name;
+  try {
+    const view = describeToolCall(call.name, parseToolArguments(call.arguments));
+    title = view.title;
+    detail = view.detail;
+  } catch {
+    /* Keep raw tool name when arguments are invalid JSON. */
+  }
+  const pending =
+    call.status === "running" || call.status === "awaiting_permission";
+  const resultText = call.error || call.result || "";
+  return (
+    <details
+      className={clsx(
+        "group rounded-2xl border bg-canvas/60 text-xs",
+        call.status === "failed" || call.status === "denied"
+          ? "border-danger/30"
+          : "border-line",
+      )}
+      open={pending || undefined}
+    >
+      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2.5 [&::-webkit-details-marker]:hidden">
+        {call.status === "running" ? (
+          <LoaderCircle className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" aria-hidden="true" />
+        ) : (
+          <Wrench
+            className={clsx(
+              "h-3.5 w-3.5 shrink-0",
+              call.status === "done" ? "text-emerald-600" : "text-muted",
+            )}
+            aria-hidden="true"
+          />
+        )}
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-medium text-ink">
+            {title}
+            {detail ? <span className="font-normal text-faint"> · {detail}</span> : null}
+          </span>
+        </span>
+        <span
+          className={clsx(
+            "shrink-0 text-[10px]",
+            call.status === "done"
+              ? "text-emerald-600"
+              : call.status === "failed" || call.status === "denied"
+                ? "text-danger"
+                : "text-faint",
+          )}
+        >
+          {TOOL_STATUS_LABEL[call.status]}
+        </span>
+        <ChevronDown
+          className="h-3.5 w-3.5 shrink-0 text-faint transition-transform group-open:rotate-180"
+          aria-hidden="true"
+        />
+      </summary>
+      {resultText ? (
+        <div className="max-h-56 overflow-auto whitespace-pre-wrap break-words border-t border-line/60 px-3 py-2.5 leading-5 text-muted">
+          {resultText.length > 4000 ? `${resultText.slice(0, 4000)}…` : resultText}
+        </div>
+      ) : null}
+    </details>
+  );
+}
+
+function GeneratedFileCard({ file, index }: { file: ChatFile; index: number }) {
+  const isImage =
+    file.source === "image" ||
+    file.mime.startsWith("image/") ||
+    /\.(png|jpe?g|webp|gif)$/i.test(file.name);
+  const isVideo =
+    file.source === "video" ||
+    file.mime.startsWith("video/") ||
+    /\.(mp4|webm)$/i.test(file.name);
+  const [preview, setPreview] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+
+  useBackHandler(() => {
+    if (!preview) return false;
+    setPreview(false);
+    return true;
+  }, preview);
+
+  async function handleDownload() {
+    setError("");
+    if (!Capacitor.isNativePlatform()) {
+      const anchor = document.createElement("a");
+      anchor.href = file.url;
+      anchor.download = file.name;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      return;
+    }
+    setDownloading(true);
+    try {
+      const result = await LumeFiles.saveToDownloads({
+        id: file.nativeId ?? file.id,
+        displayName: file.name,
+      });
+      setNotice(result.location || "已保存到下载");
+    } catch (downloadError) {
+      setError(
+        downloadError instanceof Error
+          ? downloadError.message
+          : "保存文件失败，请稍后重试。",
+      );
+    } finally {
+      setDownloading(false);
+    }
+  }
+
+  return (
+    <div
+      key={`${file.id}-${index}`}
+      className="overflow-hidden rounded-2xl border border-line bg-surface text-ink shadow-sm"
+    >
+      {isImage ? (
+        <button
+          type="button"
+          onClick={() => setPreview(true)}
+          aria-label={`查看图片 ${file.name}`}
+          className="block w-full bg-canvas"
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={file.url}
+            alt={file.name}
+            className="h-auto max-h-72 w-full object-contain"
+            loading="lazy"
+          />
+        </button>
+      ) : null}
+      {isVideo ? (
+        <video
+          controls
+          playsInline
+          preload="metadata"
+          src={file.url}
+          className="max-h-72 w-full bg-black object-contain"
+        >
+          无法播放这个视频。
+        </video>
+      ) : null}
+      <div className="flex items-center gap-2 px-3 py-2 text-[11px]">
+        {isImage ? (
+          <ImageIcon className="h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
+        ) : isVideo ? (
+          <VideoIcon className="h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
+        ) : (
+          fileIcon(file)
+        )}
+        <span className="min-w-0 flex-1 truncate" title={file.name}>
+          {file.name}
+        </span>
+        <span className="shrink-0 text-faint">{formatBytes(file.bytes)}</span>
+        <button
+          type="button"
+          onClick={() => void handleDownload()}
+          disabled={downloading}
+          aria-label={`下载文件 ${file.name}`}
+          className="grid h-6 w-6 shrink-0 place-items-center rounded-lg text-muted transition hover:bg-accent-soft hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {downloading ? (
+            <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
+        </button>
+      </div>
+      {notice ? (
+        <p className="px-3 pb-2 text-[11px] leading-5 text-emerald-600 dark:text-emerald-400">
+          {notice}
+        </p>
+      ) : null}
+      {error ? (
+        <p className="px-3 pb-2 text-[11px] leading-5 text-danger" role="alert">
+          {error}
+        </p>
+      ) : null}
+      {preview ? (
+        <div
+          className="fixed inset-0 z-[100] flex flex-col bg-black/95"
+          role="dialog"
+          aria-modal="true"
+          aria-label={file.name}
+        >
+          <div className="flex items-center justify-between gap-3 px-4 pb-2 pt-[max(0.75rem,env(safe-area-inset-top))] text-white">
+            <span className="min-w-0 truncate text-sm">{file.name}</span>
+            <button
+              type="button"
+              onClick={() => setPreview(false)}
+              aria-label="关闭图片预览"
+              className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-white/10 text-white"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+          <div className="flex min-h-0 flex-1 items-center justify-center p-4">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={file.url}
+              alt={file.name}
+              className="max-h-full max-w-full object-contain"
+            />
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 function UserAttachment({ file }: { file: ChatFile }) {
@@ -530,6 +762,14 @@ export const MessageItem = memo(function MessageItem({
           </details>
         ) : null}
 
+        {message.toolCalls && message.toolCalls.length > 0 ? (
+          <div className="mb-3 space-y-2">
+            {message.toolCalls.map((call) => (
+              <ToolCallCard key={call.id} call={call} />
+            ))}
+          </div>
+        ) : null}
+
         {showRaw && !isStreaming ? (
           <pre className="whitespace-pre-wrap break-words font-sans text-[15px] leading-7 text-ink">
             {message.content}
@@ -540,25 +780,8 @@ export const MessageItem = memo(function MessageItem({
 
         {message.files && message.files.length > 0 ? (
           <div className="mt-3 grid gap-2 sm:grid-cols-2">
-            {message.files.map((file) => (
-              <a
-                key={file.id}
-                href={`${file.url}?download=1&name=${encodeURIComponent(file.name)}`}
-                download={file.name}
-                className="group/file flex min-w-0 items-center gap-2.5 rounded-xl border border-line bg-surface px-3 py-2.5 text-left shadow-sm transition hover:border-accent/40 hover:bg-accent/[0.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-              >
-                {fileIcon(file)}
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-xs font-medium text-ink">{file.name}</span>
-                  <span className="mt-0.5 block text-[10px] text-faint">
-                    {formatBytes(file.bytes) || "可下载文件"}
-                  </span>
-                </span>
-                <Download
-                  className="h-3.5 w-3.5 shrink-0 text-muted transition group-hover/file:text-accent"
-                  aria-hidden="true"
-                />
-              </a>
+            {message.files.map((file, index) => (
+              <GeneratedFileCard key={`${file.id}-${index}`} file={file} index={index} />
             ))}
           </div>
         ) : null}

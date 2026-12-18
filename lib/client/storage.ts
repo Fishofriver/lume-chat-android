@@ -1,7 +1,9 @@
-import { Capacitor, registerPlugin, SystemBars, SystemBarsStyle } from "@capacitor/core";
+import { Capacitor, SystemBars, SystemBarsStyle } from "@capacitor/core";
+import { setShellBackground } from "@/lib/client/shell";
 
 import type {
   ApiChatMessage,
+  ChatFile,
   ChatMessage,
   ChatTiming,
   Conversation,
@@ -11,6 +13,7 @@ import type {
   Role,
   Settings,
   Theme,
+  ToolCallRecord,
   UpdateChannel,
 } from "@/lib/types";
 
@@ -85,12 +88,16 @@ function sanitizeMessage(value: unknown): ChatMessage | null {
             typeof item.name === "string" &&
             typeof item.mime === "string",
         )
-        .map((item) => ({
+        .map((item): ChatFile => ({
           id: item.id as string,
           url: item.url as string,
           name: item.name as string,
           mime: item.mime as string,
           bytes: typeof item.bytes === "number" ? item.bytes : 0,
+          ...(typeof item.source === "string"
+            ? { source: item.source as ChatFile["source"] }
+            : {}),
+          ...(typeof item.nativeId === "string" ? { nativeId: item.nativeId } : {}),
         }))
     : [];
   const attachments = Array.isArray(value.attachments)
@@ -103,7 +110,7 @@ function sanitizeMessage(value: unknown): ChatMessage | null {
             typeof item.name === "string" &&
             typeof item.mime === "string",
         )
-        .map((item) => ({
+        .map((item): ChatFile => ({
           id: item.id as string,
           url: item.url as string,
           name: item.name as string,
@@ -111,11 +118,41 @@ function sanitizeMessage(value: unknown): ChatMessage | null {
           bytes: typeof item.bytes === "number" ? item.bytes : 0,
         }))
     : [];
+  const toolCalls = Array.isArray(value.toolCalls)
+    ? value.toolCalls
+        .filter((item): item is Record<string, unknown> => isRecord(item))
+        .filter(
+          (item) =>
+            typeof item.id === "string" &&
+            typeof item.name === "string" &&
+            typeof item.arguments === "string",
+        )
+        .map((item): ToolCallRecord => ({
+          id: item.id as string,
+          name: item.name as string,
+          arguments: item.arguments as string,
+          status: (typeof item.status === "string"
+            ? item.status
+            : "done") as ToolCallRecord["status"],
+          ...(typeof item.summary === "string" ? { summary: item.summary } : {}),
+          ...(typeof item.result === "string" ? { result: item.result } : {}),
+          ...(typeof item.error === "string" ? { error: item.error } : {}),
+          createdAt:
+            typeof item.createdAt === "number" ? item.createdAt : Date.now(),
+          ...(typeof item.finishedAt === "number"
+            ? { finishedAt: item.finishedAt }
+            : {}),
+          ...(item.permission === "once" || item.permission === "turn"
+            ? { permission: item.permission }
+            : {}),
+        }))
+    : [];
   if (
     role === "assistant" &&
     !content.trim() &&
     files.length === 0 &&
     !reasoning.trim() &&
+    toolCalls.length === 0 &&
     status !== "error"
   ) {
     return null;
@@ -160,6 +197,7 @@ function sanitizeMessage(value: unknown): ChatMessage | null {
     ...(timing ? { timing } : {}),
     ...(files.length > 0 ? { files } : {}),
     ...(attachments.length > 0 ? { attachments } : {}),
+    ...(toolCalls.length > 0 ? { toolCalls } : {}),
   };
 }
 
@@ -329,24 +367,57 @@ export function getOrCreateSessionId(): string {
 }
 
 export function toApiMessages(messages: ChatMessage[]): ApiChatMessage[] {
-  return messages
-    .filter((message) => {
-      if (!message.content.trim() && !message.files?.length && !message.attachments?.length) return false;
-      if (message.role === "assistant" && message.status === "error") return false;
-      if (message.role === "assistant" && message.status === "streaming") return false;
-      return true;
-    })
-    .map((message) => {
+  const out: ApiChatMessage[] = [];
+  for (const message of messages) {
+    if (
+      !message.content.trim() &&
+      !message.files?.length &&
+      !message.attachments?.length &&
+      !message.toolCalls?.length
+    ) {
+      continue;
+    }
+    if (message.role === "assistant" && message.status === "error") continue;
+    if (message.role === "assistant" && message.status === "streaming") continue;
+    if (message.role === "assistant") {
       const fileNote = message.files?.length
         ? `\n\n[已生成文件：${message.files.map((file) => file.name).join("、")}]`
         : "";
       const content =
         message.content.trim() ||
         (message.attachments?.length ? "（请查看用户上传的附件）" : "");
-      return {
-        role: message.role,
+      const calls = message.toolCalls ?? [];
+      out.push({
+        role: "assistant",
         content: `${content}${fileNote}`.trim(),
-        ...(message.attachments?.length
+        ...(calls.length
+          ? {
+              toolCalls: calls.map((call) => ({
+                id: call.id,
+                name: call.name,
+                arguments: call.arguments,
+              })),
+            }
+          : {}),
+      });
+      for (const call of calls) {
+        const result =
+          call.result ?? call.error ?? "";
+        if (!result && call.status !== "done") continue;
+        out.push({
+          role: "tool",
+          content: result || "(无输出)",
+          toolCallId: call.id,
+          name: call.name,
+        });
+      }
+      continue;
+    }
+    out.push({
+      role: "user",
+      content: (message.content.trim() ||
+        (message.attachments?.length ? "（请查看用户上传的附件）" : "")).trim(),
+      ...(message.attachments?.length
           ? {
               attachments: message.attachments.map((file) => ({
                 id: file.id,
@@ -354,8 +425,9 @@ export function toApiMessages(messages: ChatMessage[]): ApiChatMessage[] {
               })),
             }
           : {}),
-      };
     });
+  }
+  return out;
 }
 
 export async function copyText(text: string): Promise<boolean> {
@@ -387,12 +459,6 @@ export function isTheme(value: string | null): value is Theme {
   return Boolean(value && THEMES.includes(value as Theme));
 }
 
-interface LumeShellPlugin {
-  setBackground(options: { dark: boolean }): Promise<void>;
-}
-
-const LumeShell = registerPlugin<LumeShellPlugin>("LumeShell");
-
 export function applyTheme(theme: Theme): void {
   const prefersDark =
     typeof window !== "undefined" &&
@@ -410,7 +476,7 @@ export function applyTheme(theme: Theme): void {
         // Shell is unavailable (e.g. running in a browser); ignore.
       }
       try {
-        await LumeShell.setBackground({ dark });
+        await setShellBackground(dark);
       } catch {
         // Older shells without LumeShell fall back to the native theme color.
       }

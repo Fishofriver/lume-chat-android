@@ -38,6 +38,229 @@ function lastUserText(data) {
   return "";
 }
 
+function hasToolResult(data) {
+  if (!data) return false;
+  if (Array.isArray(data.messages) && data.messages.length > 0) {
+    const last = data.messages[data.messages.length - 1];
+    if (last?.role === "tool") return true;
+    if (
+      Array.isArray(last?.content) &&
+      last.content.some((part) => part?.type === "tool_result")
+    ) {
+      return true;
+    }
+  }
+  if (Array.isArray(data.input) && data.input.length > 0) {
+    const last = data.input[data.input.length - 1];
+    if (last?.type === "function_call_output") return true;
+    if (
+      Array.isArray(last?.content) &&
+      last.content.some((part) => part?.type === "tool_result")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function lastUserPrompt(data) {
+  if (!data) return "";
+  if (Array.isArray(data.messages)) {
+    for (let index = data.messages.length - 1; index >= 0; index -= 1) {
+      const message = data.messages[index];
+      if (message?.role !== "user") continue;
+      const content = message.content;
+      if (typeof content === "string" && content.trim()) return content;
+      if (Array.isArray(content)) {
+        const text = content
+          .filter((part) => part && (part.type === "text" || part.type === "input_text"))
+          .map((part) => part.text || "")
+          .join("");
+        if (text.trim()) return text;
+      }
+    }
+  }
+  if (Array.isArray(data.input)) {
+    for (let index = data.input.length - 1; index >= 0; index -= 1) {
+      const item = data.input[index];
+      if (item?.role !== "user") continue;
+      const content = item.content;
+      if (typeof content === "string" && content.trim()) return content;
+      if (Array.isArray(content)) {
+        const text = content
+          .filter((part) => part && (part.type === "text" || part.type === "input_text"))
+          .map((part) => part.text || "")
+          .join("");
+        if (text.trim()) return text;
+      }
+    }
+  }
+  return "";
+}
+
+function turnToolResultCount(data) {
+  if (!data) return 0;
+  if (Array.isArray(data.messages)) {
+    let start = -1;
+    for (let index = 0; index < data.messages.length; index += 1) {
+      const message = data.messages[index];
+      if (message?.role !== "user") continue;
+      const content = message.content;
+      const hasText =
+        (typeof content === "string" && content.trim()) ||
+        (Array.isArray(content) &&
+          content.some(
+            (part) =>
+              part &&
+              (part.type === "text" || part.type === "input_text") &&
+              String(part.text || "").trim(),
+          ));
+      if (hasText) start = index;
+    }
+    let count = 0;
+    for (let index = start + 1; index < data.messages.length; index += 1) {
+      const message = data.messages[index];
+      if (message?.role === "tool") count += 1;
+      if (Array.isArray(message?.content)) {
+        count += message.content.filter((part) => part?.type === "tool_result").length;
+      }
+    }
+    return count;
+  }
+  if (Array.isArray(data.input)) {
+    let start = -1;
+    for (let index = 0; index < data.input.length; index += 1) {
+      const item = data.input[index];
+      if (item?.role !== "user") continue;
+      const content = item.content;
+      const hasText =
+        (typeof content === "string" && content.trim()) ||
+        (Array.isArray(content) &&
+          content.some(
+            (part) =>
+              part &&
+              (part.type === "text" || part.type === "input_text") &&
+              String(part.text || "").trim(),
+          ));
+      if (hasText) start = index;
+    }
+    let count = 0;
+    for (let index = start + 1; index < data.input.length; index += 1) {
+      if (data.input[index]?.type === "function_call_output") count += 1;
+    }
+    return count;
+  }
+  return 0;
+}
+
+function toolSpecFromPrompt(prompt) {
+  const match = /(?:^|\s)tool\s*[:：]\s*(list|write|read|img|imgsave|doc|video|chain|copy|move|csv|pdf|fallback)\b/i.exec(prompt);
+  if (!match) return null;
+  const command = match[1].toLowerCase();
+  if (command === "chain") {
+    return {
+      name: "write_text_file",
+      arguments: {
+        directory: "Lume",
+        path: "lume-chain-test.txt",
+        content: "多步工具链测试：写入后在同一轮内读取。\n",
+      },
+    };
+  }
+  if (command === "list") {
+    return { name: "list_directory", arguments: { directory: "Lume" } };
+  }
+  if (command === "write") {
+    return {
+      name: "write_text_file",
+      arguments: {
+        directory: "Lume",
+        path: "lume-tool-test.txt",
+        content: "你好，这是 Lume 工具写入的测试文件。\n",
+      },
+    };
+  }
+  if (command === "read") {
+    return {
+      name: "read_text_file",
+      arguments: { directory: "Lume", path: "lume-tool-test.txt" },
+    };
+  }
+  if (command === "img") {
+    return {
+      name: "generate_image",
+      arguments: { prompt: "一只坐在窗台上的橘猫，水彩插画" },
+    };
+  }
+  if (command === "imgsave") {
+    return {
+      name: "generate_image",
+      arguments: {
+        prompt: "一只坐在窗台上的橘猫，水彩插画",
+        save_directory: "Lume",
+        save_path: "tool-cat.png",
+      },
+    };
+  }
+  if (command === "copy") {
+    return {
+      name: "copy_path",
+      arguments: {
+        directory: "Lume",
+        path: "lume-tool-test.txt",
+        target: "lume-copy-test.txt",
+      },
+    };
+  }
+  if (command === "move") {
+    return {
+      name: "move_path",
+      arguments: {
+        directory: "Lume",
+        path: "lume-copy-test.txt",
+        target: "lume-moved-test.txt",
+      },
+    };
+  }
+  if (command === "csv") {
+    return {
+      name: "create_document",
+      arguments: {
+        format: "csv",
+        title: "Lume CSV 测试",
+        content: "# 名称,数量\n苹果,3\n香蕉,5\n",
+      },
+    };
+  }
+  if (command === "pdf") {
+    return {
+      name: "create_document",
+      arguments: {
+        format: "pdf",
+        title: "Lume PDF 测试",
+        content: "# Lume PDF 测试\n\n这是本机生成的 PDF 文档。\n\n第二段内容，用于验证分页与换行。\n",
+      },
+    };
+  }
+  if (command === "fallback") {
+    return null;
+  }
+  if (command === "video") {
+    return {
+      name: "generate_video",
+      arguments: { prompt: "一只橘猫慢慢跳下窗台" },
+    };
+  }
+  return {
+    name: "create_document",
+    arguments: {
+      format: "docx",
+      title: "Lume 工具测试文档",
+      content: "# Lume 工具测试文档\n\n这是一段由工具生成的测试内容。\n",
+    },
+  };
+}
+
 function buildEvents(prompt) {
   const lower = prompt.toLowerCase();
   if (lower.includes("stall")) {
@@ -355,7 +578,65 @@ function log(line) {
       ? 'messages'
       : 'chat';
   const prompt = lastUserText(data);
-  const events = buildEvents(prompt);
+  const originalPrompt = lastUserPrompt(data) || prompt;
+  const resultRoundCount = turnToolResultCount(data);
+  const chain = /(?:^|\s)tool\s*[:：]\s*chain\b/i.test(originalPrompt);
+  const toolResultRound = hasToolResult(data);
+  let toolSpec = toolResultRound ? null : toolSpecFromPrompt(prompt);
+  const fallbackTest = /(?:^|\s)tool\s*[:：]\s*fallback\b/i.test(originalPrompt);
+  const requestHasTools = Array.isArray(data?.tools) && data.tools.length > 0;
+  if (fallbackTest && requestHasTools && !toolResultRound) {
+    sendJson(res, 400, { error: { message: "tools are not supported by this model" } });
+    log(`POST ${url} fallback-test -> 400 (native tools rejected)`);
+    return;
+  }
+  if (toolResultRound && chain && resultRoundCount === 1) {
+    toolSpec = {
+      name: 'write_text_file',
+      arguments: {
+        directory: 'Lume',
+        path: 'lume-chain-test2.txt',
+        content: '多步工具链测试：同一轮内第二次写入。\n',
+      },
+    };
+  }
+  if (fallbackTest && !requestHasTools && !toolResultRound) {
+    const marker = '<lume-tool>{"name":"list_directory","arguments":{"directory":"Lume"}}</lume-tool>';
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache',
+      'Connection': 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    const send = (text) => {
+      if (style === 'responses') {
+        res.write(`data: ${JSON.stringify({ type: 'response.output_text.delta', delta: text })}\n\n`);
+      } else if (style === 'messages') {
+        res.write(`data: ${JSON.stringify({ type: 'content_block_delta', delta: { type: 'text_delta', text } })}\n\n`);
+      } else {
+        res.write(`data: ${JSON.stringify({ id: 'mock-fallback', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: text }, finish_reason: null }] })}\n\n`);
+      }
+    };
+    send('让我查看一下目录。\n');
+    send(marker);
+    if (style === 'responses') {
+      res.write(`data: ${JSON.stringify({ type: 'response.completed' })}\n\n`);
+    } else if (style === 'messages') {
+      res.write(`data: ${JSON.stringify({ type: 'message_stop' })}\n\n`);
+    } else {
+      res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`);
+      res.write('data: [DONE]\n\n');
+    }
+    res.end();
+    log(`POST ${url} fallback-test -> marker`);
+    return;
+  }
+  const events = toolResultRound && !toolSpec
+    ? [
+        { delay: 250, text: '工具调用已完成，结果已处理。' },
+        { delay: 100, done: true },
+      ]
+    : buildEvents(prompt);
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
     'Cache-Control': 'no-cache',
@@ -406,6 +687,116 @@ function log(line) {
       res.write('data: [DONE]\n\n');
     }
   };
+  const writeToolCall = (spec) => {
+    const callId = `call_mock_${Date.now()}`;
+    const args = JSON.stringify(spec.arguments);
+    if (style === 'responses') {
+      res.write(
+        `data: ${JSON.stringify({
+          type: 'response.output_item.added',
+          output_index: 0,
+          item: {
+            type: 'function_call',
+            id: 'fc_mock_1',
+            call_id: callId,
+            name: spec.name,
+            arguments: '',
+          },
+        })}\n\n`,
+      );
+      res.write(
+        `data: ${JSON.stringify({
+          type: 'response.function_call_arguments.delta',
+          item_id: 'fc_mock_1',
+          output_index: 0,
+          delta: args,
+        })}\n\n`,
+      );
+      res.write(
+        `data: ${JSON.stringify({
+          type: 'response.output_item.done',
+          output_index: 0,
+          item: {
+            type: 'function_call',
+            id: 'fc_mock_1',
+            call_id: callId,
+            name: spec.name,
+            arguments: args,
+          },
+        })}\n\n`,
+      );
+      res.write(`data: ${JSON.stringify({ type: 'response.completed' })}\n\n`);
+    } else if (style === 'messages') {
+      res.write(
+        `data: ${JSON.stringify({
+          type: 'content_block_start',
+          index: 0,
+          content_block: { type: 'tool_use', id: callId, name: spec.name, input: {} },
+        })}\n\n`,
+      );
+      res.write(
+        `data: ${JSON.stringify({
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'input_json_delta', partial_json: args },
+        })}\n\n`,
+      );
+      res.write(`data: ${JSON.stringify({ type: 'content_block_stop', index: 0 })}\n\n`);
+      res.write(
+        `data: ${JSON.stringify({
+          type: 'message_delta',
+          delta: { stop_reason: 'tool_use' },
+        })}\n\n`,
+      );
+      res.write(`data: ${JSON.stringify({ type: 'message_stop' })}\n\n`);
+    } else {
+      res.write(
+        `data: ${JSON.stringify({
+          id: 'mock-' + Date.now(),
+          object: 'chat.completion.chunk',
+          choices: [
+            {
+              index: 0,
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: callId,
+                    type: 'function',
+                    function: { name: spec.name, arguments: '' },
+                  },
+                ],
+              },
+              finish_reason: null,
+            },
+          ],
+        })}\n\n`,
+      );
+      const middle = Math.max(1, Math.floor(args.length / 2));
+      for (const part of [args.slice(0, middle), args.slice(middle)]) {
+        if (!part) continue;
+        res.write(
+          `data: ${JSON.stringify({
+            id: 'mock-' + Date.now(),
+            object: 'chat.completion.chunk',
+            choices: [
+              {
+                index: 0,
+                delta: { tool_calls: [{ index: 0, function: { arguments: part } }] },
+                finish_reason: null,
+              },
+            ],
+          })}\n\n`,
+        );
+      }
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+        })}\n\n`,
+      );
+      res.write('data: [DONE]\n\n');
+    }
+  };
   const schedule = () => {
     if (res.destroyed) {
       return;
@@ -424,10 +815,22 @@ function log(line) {
       schedule();
     }, event.delay ?? 250);
   };
-  schedule();
+  if (toolSpec) {
+    setTimeout(() => {
+      if (res.destroyed) return;
+      writeToolCall(toolSpec);
+      res.end();
+    }, 400);
+  } else {
+    schedule();
+  }
   const noteIndex = body.lastIndexOf('用户上传的附件');
   const attachmentNote = noteIndex >= 0;
-  const mode = prompt.toLowerCase().includes("stall")
+  const mode = toolSpec
+    ? `tool:${toolSpec.name}`
+    : toolResultRound
+      ? "tool-result"
+      : prompt.toLowerCase().includes("stall")
     ? "stall"
     : prompt.toLowerCase().includes("interject")
       ? "interject"

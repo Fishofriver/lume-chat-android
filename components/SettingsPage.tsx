@@ -1,17 +1,22 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Archive,
+  BatteryCharging,
+  Bell,
   Cpu,
   Download,
   ExternalLink,
+  FolderOpen,
+  FolderPlus,
   Info,
   Palette,
   RefreshCw,
   Share2,
   ShieldCheck,
   SlidersHorizontal,
+  Smartphone,
   Trash2,
 } from "lucide-react";
 import { clsx } from "clsx";
@@ -24,9 +29,15 @@ import { APP_AUTHOR, APP_VERSION, DEFAULT_UPDATE_SOURCE, UPDATE_CHANNEL_OPTIONS 
 import { CLIENT_CONFIG } from "@/lib/client/config";
 import { REPLY_STYLE_OPTIONS } from "@/lib/client/presets";
 import { saveMediaToDownloads } from "@/lib/client/media-service";
+import {
+  getBatteryOptimizationStatus,
+  openSystemSettings,
+  requestNotificationPermission,
+} from "@/lib/client/shell";
 import { mediaFileDisplayName, shareMediaFile } from "@/lib/client/media-library";
 import { checkForUpdate, isNewerVersion, saveUpdateInfo, type UpdateInfo } from "@/lib/client/update";
 import type {
+  AuthorizedDirectory,
   Conversation,
   MediaLibraryItem,
   ModelsResponse,
@@ -63,6 +74,10 @@ interface SettingsPageProps {
   onDeleteConversation: (id: string) => void;
   onDeleteMediaItem: (id: string) => void;
   onClearMediaLibrary: () => void;
+  directories: AuthorizedDirectory[];
+  onPickDirectory: () => Promise<void>;
+  onRemoveDirectory: (uri: string) => void;
+  onVerifyDirectories: () => Promise<void>;
 }
 
 const GROUPS: Array<{ id: SettingsGroup; label: string; icon: typeof Palette }> = [
@@ -118,12 +133,34 @@ export function SettingsPage({
   onDeleteConversation,
   onDeleteMediaItem,
   onClearMediaLibrary,
+  directories,
+  onPickDirectory,
+  onRemoveDirectory,
+  onVerifyDirectories,
 }: SettingsPageProps) {
   const [group, setGroup] = useState<SettingsGroup>(initialGroup);
   const [checking, setChecking] = useState(false);
   const [checkMessage, setCheckMessage] = useState("");
   const [mediaNotice, setMediaNotice] = useState("");
   const [mediaFilter, setMediaFilter] = useState<"all" | "image" | "video">("all");
+  const [directoryBusy, setDirectoryBusy] = useState(false);
+  const [directoryNotice, setDirectoryNotice] = useState("");
+  const [systemNotice, setSystemNotice] = useState("");
+  const [batteryIgnoring, setBatteryIgnoring] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (group !== "permissions") return;
+    let cancelled = false;
+    void getBatteryOptimizationStatus()
+      .then((status) => {
+        if (!cancelled) setBatteryIgnoring(status.ignoring);
+      })
+      .catch(() => {
+        if (!cancelled) setBatteryIgnoring(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [group]);
   const providers = modelsInfo?.providers ?? [];
   const configured = modelsInfo?.configured ?? false;
   const defaultTemperature = modelsInfo?.defaults.temperature ?? 0.7;
@@ -183,6 +220,32 @@ export function SettingsPage({
       await shareMediaFile(item.file);
     } catch (error) {
       setMediaNotice(error instanceof Error ? error.message : "分享媒体文件失败。");
+    }
+  }
+
+  async function handlePickDirectory() {
+    setDirectoryBusy(true);
+    setDirectoryNotice("");
+    try {
+      await onPickDirectory();
+      setDirectoryNotice("已添加授权目录。模型只能访问这里列出的目录。");
+    } catch (error) {
+      setDirectoryNotice(error instanceof Error ? error.message : "选择目录失败。");
+    } finally {
+      setDirectoryBusy(false);
+    }
+  }
+
+  async function handleVerifyDirectories() {
+    setDirectoryBusy(true);
+    setDirectoryNotice("");
+    try {
+      await onVerifyDirectories();
+      setDirectoryNotice("已校验授权，失效的目录已移除。");
+    } catch (error) {
+      setDirectoryNotice(error instanceof Error ? error.message : "校验授权失败。");
+    } finally {
+      setDirectoryBusy(false);
     }
   }
 
@@ -638,11 +701,76 @@ export function SettingsPage({
         ) : null}
 
         {group === "permissions" ? (
-          <Section title="高级权限">
-            <div className="space-y-3 rounded-2xl border border-line bg-surface px-3.5 py-3">
-              <p className="text-xs leading-5 text-muted">
-                文件调用与修改权限用于后续的本地文件操作能力。当前先保存你的偏好，权限确认面板会在功能接入后生效。
-              </p>
+          <>
+            <Section title="已授权目录">
+              <div className="space-y-3 rounded-2xl border border-line bg-surface px-3.5 py-3">
+                <p className="text-xs leading-5 text-muted">
+                  模型只能读取或修改这里列出的目录。每次操作仍会按照下方的权限策略询问你；目录通过系统文件选择器（SAF）授权，不需要「所有文件访问」权限。
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={directoryBusy}
+                    onClick={() => void handlePickDirectory()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3 py-2 text-xs font-medium text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                    添加目录
+                  </button>
+                  <button
+                    type="button"
+                    disabled={directoryBusy || directories.length === 0}
+                    onClick={() => void handleVerifyDirectories()}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-line px-3 py-2 text-xs font-medium text-ink transition hover:bg-black/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-white/[0.06]"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                    校验授权
+                  </button>
+                </div>
+                {directories.length === 0 ? (
+                  <p className="text-[11px] leading-5 text-faint">
+                    还没有授权目录。添加后，模型才能按你的要求读取或写入其中的文件。
+                  </p>
+                ) : (
+                  <ul className="space-y-2">
+                    {directories.map((directory) => (
+                      <li
+                        key={directory.uri}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-line/70 bg-canvas px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="flex items-center gap-1.5 text-xs font-medium text-ink">
+                            <FolderOpen className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                            {directory.name}
+                          </p>
+                          <p className="mt-0.5 truncate text-[10px] text-faint" title={directory.uri}>
+                            {directory.uri}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onRemoveDirectory(directory.uri)}
+                          aria-label={`移除授权目录：${directory.name}`}
+                          className="shrink-0 rounded-lg p-1.5 text-muted transition hover:bg-black/5 hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/10"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {directoryNotice ? (
+                  <p className="text-[11px] leading-5 text-muted" role="status">
+                    {directoryNotice}
+                  </p>
+                ) : null}
+              </div>
+            </Section>
+            <Section title="操作权限">
+              <div className="space-y-3 rounded-2xl border border-line bg-surface px-3.5 py-3">
+                <p className="text-xs leading-5 text-muted">
+                  决定模型调用工具读写文件前是否需要你确认；生成图片、视频和办公文档不需要目录授权，生成结果始终会显示在对话中。
+                </p>
               <label className="flex items-center justify-between gap-3 text-xs text-ink">
                 读取本地文件
                 <select
@@ -676,10 +804,88 @@ export function SettingsPage({
                 </select>
               </label>
               <p className="text-[11px] leading-5 text-faint">
-                应用目前仅通过系统文件选择器（SAF）读取你主动选择的附件，并保存到系统下载目录；不需要申请所有文件访问权限。
+                「始终允许」只对已授权目录内的对应操作生效；「禁止」会拒绝所有此类工具调用。删除和重命名也属于写操作。
               </p>
             </div>
-          </Section>
+            </Section>
+            <Section title="系统与后台">
+              <div className="space-y-3 rounded-2xl border border-line bg-surface px-3.5 py-3">
+                <p className="text-xs leading-5 text-muted">
+                  长任务（生图、生视频、下载等）运行时会显示前台通知。建议允许通知并把 Lume 加入电池优化白名单，避免切到后台时被系统中断。
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void requestNotificationPermission()
+                        .then((granted) =>
+                          setSystemNotice(
+                            granted
+                              ? "通知权限已开启。"
+                              : "通知权限未开启，长任务运行期间可能看不到进度通知。",
+                          ),
+                        )
+                        .catch((error: unknown) =>
+                          setSystemNotice(
+                            error instanceof Error ? error.message : "无法申请通知权限。",
+                          ),
+                        )
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-line px-3 py-2 text-xs font-medium text-ink transition hover:bg-black/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/[0.06]"
+                  >
+                    <Bell className="h-3.5 w-3.5" aria-hidden="true" />
+                    通知权限
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSystemNotice(
+                        batteryIgnoring === true
+                          ? "已忽略电池优化。"
+                          : "请在弹出的系统页面中把 Lume 设为不受电池优化限制。",
+                      );
+                      void openSystemSettings("battery").catch((error: unknown) =>
+                        setSystemNotice(
+                          error instanceof Error ? error.message : "无法打开电池优化设置。",
+                        ),
+                      );
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-line px-3 py-2 text-xs font-medium text-ink transition hover:bg-black/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/[0.06]"
+                  >
+                    <BatteryCharging className="h-3.5 w-3.5" aria-hidden="true" />
+                    {batteryIgnoring === true ? "电池优化：已忽略" : "电池优化"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSystemNotice("请在弹出的系统页面中允许 Lume 自启动/后台运行。");
+                      void openSystemSettings("autostart").catch((error: unknown) =>
+                        setSystemNotice(
+                          error instanceof Error ? error.message : "无法打开自启动设置。",
+                        ),
+                      );
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-line px-3 py-2 text-xs font-medium text-ink transition hover:bg-black/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/[0.06]"
+                  >
+                    <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
+                    自启动设置
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void openSystemSettings("app")}
+                  className="text-[11px] font-medium text-accent underline-offset-2 hover:underline"
+                >
+                  打开 Lume 的应用设置
+                </button>
+                {systemNotice ? (
+                  <p className="text-[11px] leading-5 text-muted" role="status">
+                    {systemNotice}
+                  </p>
+                ) : null}
+              </div>
+            </Section>
+          </>
         ) : null}
 
         {group === "about" ? (

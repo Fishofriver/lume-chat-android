@@ -3,8 +3,15 @@ package com.lume.chat;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.Intent;
+import android.content.UriPermission;
 import android.database.Cursor;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Typeface;
+import android.graphics.pdf.PdfDocument;
 import android.media.AudioFormat;
 import android.media.MediaCodec;
 import android.media.MediaExtractor;
@@ -14,9 +21,11 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.util.Base64;
 
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -39,6 +48,8 @@ import java.nio.ShortBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -75,7 +86,7 @@ public class LumeFilesPlugin extends Plugin {
 
     private static final String TAG = "LumeFiles";
     private static final Pattern MEDIA_ID = Pattern.compile(
-            "^(img|vid)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.(png|jpg|jpeg|webp|gif|mp4|webm)$",
+            "^(img|vid|gen)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.(png|jpg|jpeg|webp|gif|mp4|webm|pdf|docx|xlsx|pptx|csv|json|md|txt)$",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern ATTACHMENT_ID = Pattern.compile(
             "^up-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.[a-z0-9]{1,8}$",
@@ -129,6 +140,26 @@ public class LumeFilesPlugin extends Plugin {
 
     private ActivityResultLauncher<String[]> pickLauncher;
     private String pendingPickId;
+    private ActivityResultLauncher<Uri> treeLauncher;
+    private String pendingTreePickId;
+
+    private static final long MAX_TEXT_READ_BYTES = 2L * 1024 * 1024;
+    private static final long MAX_SAF_WRITE_BYTES = 100L * 1024 * 1024;
+    private static final int MAX_PATH_SEGMENTS = 64;
+
+    private static class TreeInfo {
+        Uri treeUri;
+        String rootId;
+        ContentResolver resolver;
+    }
+
+    private static class DocRef {
+        String id;
+        String name;
+        String mime;
+        long size;
+        long modified;
+    }
 
     private final ExecutorService executor = Executors.newCachedThreadPool();
     private final OkHttpClient httpClient = new OkHttpClient.Builder()
@@ -148,6 +179,15 @@ public class LumeFilesPlugin extends Plugin {
                     PluginCall call = callId == null ? null : getBridge().getSavedCall(callId);
                     if (call == null) return;
                     handlePickedUris(call, uris);
+                });
+        treeLauncher = getActivity().registerForActivityResult(
+                new ActivityResultContracts.OpenDocumentTree(),
+                uri -> {
+                    String callId = pendingTreePickId;
+                    pendingTreePickId = null;
+                    PluginCall call = callId == null ? null : getBridge().getSavedCall(callId);
+                    if (call == null || uri == null) return;
+                    handlePickedTree(call, uri);
                 });
     }
 
@@ -351,6 +391,175 @@ public class LumeFilesPlugin extends Plugin {
                 if (extension == null) extension = "png";
                 File saved = writeImageBytes(bytes, extension);
                 call.resolve(fileResult(saved, mimeForExtension(extension)));
+            } catch (Exception e) {
+                call.reject("save_failed: " + e.getMessage());
+            }
+        });
+    }
+
+    private static List<String> wrapPdfLines(String text, Paint paint, float maxWidth) {
+        List<String> lines = new ArrayList<>();
+        String normalized = text == null ? "" : text.replace("\r\n", "\n").replace('\r', '\n');
+        for (String rawLine : normalized.split("\n", -1)) {
+            if (rawLine.isEmpty()) {
+                lines.add("");
+                continue;
+            }
+            String remaining = rawLine;
+            while (remaining.length() > 0) {
+                int count = paint.breakText(remaining, true, maxWidth, null);
+                if (count <= 0) count = 1;
+                if (count > 1 && count < remaining.length()
+                        && Character.isHighSurrogate(remaining.charAt(count - 1))) {
+                    count -= 1;
+                }
+                lines.add(remaining.substring(0, count));
+                remaining = remaining.substring(count);
+            }
+        }
+        return lines;
+    }
+
+    @PluginMethod
+    public void renderPdfBase64(PluginCall call) {
+        final String title = call.getString("title", "");
+        final String content = call.getString("content", "");
+        executor.execute(() -> {
+            PdfDocument document = new PdfDocument();
+            try {
+                final int pageWidth = 595;
+                final int pageHeight = 842;
+                final float margin = 48f;
+                Paint titlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                titlePaint.setColor(Color.BLACK);
+                titlePaint.setTextSize(18f);
+                titlePaint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+                Paint bodyPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                bodyPaint.setColor(Color.BLACK);
+                bodyPaint.setTextSize(11f);
+                Paint footerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                footerPaint.setColor(Color.DKGRAY);
+                footerPaint.setTextSize(9f);
+                footerPaint.setTextAlign(Paint.Align.CENTER);
+
+                List<String> lines = wrapPdfLines(content == null ? "" : content, bodyPaint, pageWidth - margin * 2);
+                boolean hasTitle = title != null && !title.trim().isEmpty();
+                PdfDocument.Page page = null;
+                Canvas canvas = null;
+                int pageNumber = 0;
+                float y = margin;
+                if (hasTitle || lines.isEmpty()) {
+                    pageNumber = 1;
+                    page = document.startPage(new PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create());
+                    canvas = page.getCanvas();
+                    if (hasTitle) {
+                        canvas.drawText(title.trim(), margin, y + 18f, titlePaint);
+                        y += 38f;
+                    }
+                }
+                for (String line : lines) {
+                    float lineHeight = line.isEmpty() ? 9f : 17f;
+                    if (page == null) {
+                        pageNumber += 1;
+                        page = document.startPage(new PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create());
+                        canvas = page.getCanvas();
+                        y = margin;
+                    }
+                    if (y + lineHeight > pageHeight - margin) {
+                        canvas.drawText("第 " + pageNumber + " 页", pageWidth / 2f, pageHeight - 24f, footerPaint);
+                        document.finishPage(page);
+                        page = null;
+                        canvas = null;
+                    }
+                    if (page == null) {
+                        pageNumber += 1;
+                        page = document.startPage(new PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create());
+                        canvas = page.getCanvas();
+                        y = margin;
+                    }
+                    if (!line.isEmpty()) {
+                        canvas.drawText(line, margin, y + 11f, bodyPaint);
+                    }
+                    y += lineHeight;
+                }
+                if (page != null) {
+                    canvas.drawText("第 " + pageNumber + " 页", pageWidth / 2f, pageHeight - 24f, footerPaint);
+                    document.finishPage(page);
+                }
+                ByteArrayOutputStream output = new ByteArrayOutputStream();
+                document.writeTo(output);
+                byte[] bytes = output.toByteArray();
+                JSObject ret = new JSObject();
+                ret.put("base64", Base64.encodeToString(bytes, Base64.NO_WRAP));
+                ret.put("bytes", bytes.length);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("pdf_failed: " + e.getMessage());
+            } finally {
+                document.close();
+            }
+        });
+    }
+
+    @PluginMethod
+    public void saveGeneratedFileBase64(PluginCall call) {
+        String data = call.getString("data");
+        String requestedName = call.getString("name", "lume-file");
+        String requestedMime = call.getString("mime");
+        if (data == null || data.isEmpty()) {
+            call.reject("Missing file data");
+            return;
+        }
+        executor.execute(() -> {
+            try {
+                String value = data.trim();
+                if (value.startsWith("data:")) {
+                    int comma = value.indexOf(',');
+                    value = comma < 0 ? "" : value.substring(comma + 1);
+                }
+                if (value.isEmpty()) {
+                    call.reject("empty_file");
+                    return;
+                }
+                byte[] bytes = Base64.decode(value, Base64.DEFAULT);
+                if (bytes.length == 0) {
+                    call.reject("empty_file");
+                    return;
+                }
+                if (bytes.length > MAX_ATTACHMENT_READ_BYTES) {
+                    call.reject("file_too_large");
+                    return;
+                }
+                String extension = extensionFromName(requestedName);
+                Set<String> allowed = new HashSet<>(Arrays.asList(
+                        "png", "jpg", "jpeg", "webp", "gif", "mp4", "webm", "pdf",
+                        "docx", "xlsx", "pptx", "csv", "json", "md", "txt"));
+                if (!allowed.contains(extension)) {
+                    String mime = requestedMime == null ? "" : requestedMime.toLowerCase();
+                    if (mime.startsWith("image/png")) extension = "png";
+                    else if (mime.startsWith("image/jpeg")) extension = "jpg";
+                    else if (mime.startsWith("image/webp")) extension = "webp";
+                    else if (mime.startsWith("image/gif")) extension = "gif";
+                    else if (mime.startsWith("video/mp4")) extension = "mp4";
+                    else if (mime.startsWith("video/webm")) extension = "webm";
+                    else if (mime.equals("application/pdf")) extension = "pdf";
+                    else if (mime.contains("wordprocessingml")) extension = "docx";
+                    else if (mime.contains("spreadsheetml")) extension = "xlsx";
+                    else if (mime.contains("presentationml")) extension = "pptx";
+                    else if (mime.equals("text/csv")) extension = "csv";
+                    else if (mime.equals("application/json")) extension = "json";
+                    else if (mime.equals("text/markdown")) extension = "md";
+                    else extension = "txt";
+                }
+                File target = new File(mediaDir(), "gen-" + UUID.randomUUID() + "." + extension);
+                try (FileOutputStream out = new FileOutputStream(target)) {
+                    out.write(bytes);
+                }
+                String mime = requestedMime != null && !requestedMime.trim().isEmpty()
+                        ? requestedMime.trim()
+                        : mimeForExtension(extension);
+                if (mime == null || mime.isEmpty()) mime = "application/octet-stream";
+                call.resolve(fileResult(target, mime));
             } catch (Exception e) {
                 call.reject("save_failed: " + e.getMessage());
             }
@@ -1154,6 +1363,888 @@ public class LumeFilesPlugin extends Plugin {
                 call.resolve(ret);
             } catch (Exception e) {
                 call.reject("save_failed: " + e.getMessage());
+            }
+        });
+    }
+
+    // ---------------------------------------------------------------------
+    // SAF directory tools (Stage 3): user-authorized folders for read/write.
+    // ---------------------------------------------------------------------
+
+    @PluginMethod
+    public void pickDirectory(PluginCall call) {
+        if (treeLauncher == null) {
+            call.reject("无法打开目录选择器");
+            return;
+        }
+        if (pendingTreePickId != null) {
+            call.reject("请先完成当前的目录选择。");
+            return;
+        }
+        call.setKeepAlive(true);
+        pendingTreePickId = call.getCallbackId();
+        try {
+            treeLauncher.launch(null);
+        } catch (Exception e) {
+            pendingTreePickId = null;
+            call.reject("无法打开目录选择器：" + e.getMessage());
+        }
+    }
+
+    private void handlePickedTree(PluginCall call, Uri uri) {
+        executor.execute(() -> {
+            try {
+                ContentResolver resolver = getContext().getContentResolver();
+                int flags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+                try {
+                    resolver.takePersistableUriPermission(uri, flags);
+                } catch (SecurityException e) {
+                    resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                }
+                String rootId = DocumentsContract.getTreeDocumentId(uri);
+                DocRef root = queryDocument(uri, DocumentsContract.buildDocumentUriUsingTree(uri, rootId));
+                JSObject ret = new JSObject();
+                ret.put("uri", uri.toString());
+                ret.put("name", root != null && root.name != null && !root.name.isEmpty() ? root.name : "已授权目录");
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("pick_directory_failed: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void persistedDirectories(PluginCall call) {
+        executor.execute(() -> {
+            try {
+                JSArray list = new JSArray();
+                for (UriPermission permission : getContext().getContentResolver().getPersistedUriPermissions()) {
+                    Uri uri = permission.getUri();
+                    if (!DocumentsContract.isTreeUri(uri)) continue;
+                    String name = "已授权目录";
+                    try {
+                        String rootId = DocumentsContract.getTreeDocumentId(uri);
+                        DocRef root = queryDocument(uri, DocumentsContract.buildDocumentUriUsingTree(uri, rootId));
+                        if (root != null && root.name != null && !root.name.isEmpty()) name = root.name;
+                    } catch (Exception ignored) {
+                        // Directory may have been removed; still report the stale grant.
+                    }
+                    JSObject item = new JSObject();
+                    item.put("uri", uri.toString());
+                    item.put("name", name);
+                    item.put("readable", permission.isReadPermission());
+                    item.put("writable", permission.isWritePermission());
+                    list.put(item);
+                }
+                JSObject ret = new JSObject();
+                ret.put("directories", list);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("list_permissions_failed: " + e.getMessage());
+            }
+        });
+    }
+
+    private TreeInfo requireTree(String treeUriText) throws IOException {
+        if (treeUriText == null || treeUriText.trim().isEmpty()) {
+            throw new IOException("未指定已授权目录");
+        }
+        Uri treeUri = Uri.parse(treeUriText.trim());
+        boolean tree = false;
+        try {
+            tree = DocumentsContract.isTreeUri(treeUri);
+        } catch (Exception ignored) {
+            // fall through
+        }
+        if (!tree) throw new IOException("不是有效的目录授权");
+        boolean granted = false;
+        for (UriPermission permission : getContext().getContentResolver().getPersistedUriPermissions()) {
+            if (permission.getUri().equals(treeUri)
+                    && permission.isReadPermission()
+                    && permission.isWritePermission()) {
+                granted = true;
+                break;
+            }
+        }
+        if (!granted) throw new IOException("该目录尚未授权或授权已失效，请在设置中重新添加");
+        TreeInfo info = new TreeInfo();
+        info.treeUri = treeUri;
+        info.resolver = getContext().getContentResolver();
+        info.rootId = DocumentsContract.getTreeDocumentId(treeUri);
+        return info;
+    }
+
+    private DocRef queryDocument(Uri treeUri, Uri documentUri) {
+        try (Cursor cursor = getContext().getContentResolver().query(
+                documentUri,
+                new String[]{
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE,
+                        DocumentsContract.Document.COLUMN_SIZE,
+                        DocumentsContract.Document.COLUMN_LAST_MODIFIED
+                },
+                null, null, null)) {
+            if (cursor == null || !cursor.moveToFirst()) return null;
+            DocRef ref = new DocRef();
+            ref.id = cursor.getString(0);
+            ref.name = cursor.getString(1);
+            ref.mime = cursor.getString(2);
+            ref.size = cursor.isNull(3) ? 0 : cursor.getLong(3);
+            ref.modified = cursor.isNull(4) ? 0 : cursor.getLong(4);
+            return ref;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private List<DocRef> listChildDocs(TreeInfo tree, String parentId) throws IOException {
+        List<DocRef> out = new ArrayList<>();
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(tree.treeUri, parentId);
+        try (Cursor cursor = tree.resolver.query(
+                childrenUri,
+                new String[]{
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE,
+                        DocumentsContract.Document.COLUMN_SIZE,
+                        DocumentsContract.Document.COLUMN_LAST_MODIFIED
+                },
+                null, null, null)) {
+            if (cursor == null) return out;
+            while (cursor.moveToNext()) {
+                DocRef ref = new DocRef();
+                ref.id = cursor.getString(0);
+                ref.name = cursor.getString(1);
+                ref.mime = cursor.getString(2);
+                ref.size = cursor.isNull(3) ? 0 : cursor.getLong(3);
+                ref.modified = cursor.isNull(4) ? 0 : cursor.getLong(4);
+                out.add(ref);
+            }
+        } catch (SecurityException e) {
+            throw new IOException("没有访问该目录的权限，请重新授权");
+        }
+        return out;
+    }
+
+    private static List<String> normalizeSegments(String path) throws IOException {
+        String value = path == null ? "" : path.replace('\\', '/').trim();
+        List<String> segments = new ArrayList<>();
+        for (String part : value.split("/")) {
+            String segment = part.trim();
+            if (segment.isEmpty() || ".".equals(segment)) continue;
+            if ("..".equals(segment) || segment.indexOf('\0') >= 0 || segment.length() > 200) {
+                throw new IOException("路径不合法");
+            }
+            segments.add(segment);
+            if (segments.size() > MAX_PATH_SEGMENTS) throw new IOException("路径层级过多");
+        }
+        return segments;
+    }
+
+    private DocRef resolvePath(TreeInfo tree, String path, boolean mustExist) throws IOException {
+        List<String> segments = normalizeSegments(path);
+        String currentId = tree.rootId;
+        DocRef current = queryDocument(tree.treeUri, DocumentsContract.buildDocumentUriUsingTree(tree.treeUri, currentId));
+        if (current == null) {
+            current = new DocRef();
+            current.id = currentId;
+            current.name = "";
+            current.mime = DocumentsContract.Document.MIME_TYPE_DIR;
+        }
+        for (int i = 0; i < segments.size(); i++) {
+            String segment = segments.get(i);
+            String folderMime = current.mime;
+            if (!DocumentsContract.Document.MIME_TYPE_DIR.equals(folderMime)) {
+                throw new IOException("路径中的某一段不是目录：" + segment);
+            }
+            DocRef next = null;
+            for (DocRef child : listChildDocs(tree, currentId)) {
+                if (segment.equals(child.name)) {
+                    next = child;
+                    break;
+                }
+            }
+            if (next == null) {
+                if (!mustExist && i == segments.size() - 1) return null;
+                throw new IOException("找不到路径：" + String.join("/", segments));
+            }
+            current = next;
+            currentId = next.id;
+        }
+        return current;
+    }
+
+    private DocRef resolveDir(TreeInfo tree, String path) throws IOException {
+        DocRef ref = resolvePath(tree, path, true);
+        if (!DocumentsContract.Document.MIME_TYPE_DIR.equals(ref.mime)) {
+            throw new IOException("目标不是目录：" + path);
+        }
+        return ref;
+    }
+
+    private static String pathJoin(String parent, String name) {
+        if (parent == null || parent.isEmpty()) return name;
+        return parent.endsWith("/") ? parent + name : parent + "/" + name;
+    }
+
+    private static String parentPath(List<String> segments) {
+        if (segments.size() <= 1) return "";
+        return String.join("/", segments.subList(0, segments.size() - 1));
+    }
+
+    private static JSObject docJson(DocRef ref, String relativePath) {
+        JSObject item = new JSObject();
+        item.put("name", ref.name);
+        item.put("path", relativePath);
+        item.put("isDirectory", DocumentsContract.Document.MIME_TYPE_DIR.equals(ref.mime));
+        item.put("mime", ref.mime == null ? "" : ref.mime);
+        item.put("size", ref.size);
+        item.put("modified", ref.modified);
+        return item;
+    }
+
+    private static String mimeFromName(String name) {
+        if (name == null) return "application/octet-stream";
+        String extension = "";
+        int dot = name.lastIndexOf('.');
+        if (dot > 0 && dot < name.length() - 1) extension = name.substring(dot + 1).toLowerCase();
+        switch (extension) {
+            case "txt": case "log": return "text/plain";
+            case "md": case "markdown": return "text/markdown";
+            case "csv": return "text/csv";
+            case "json": return "application/json";
+            case "html": case "htm": return "text/html";
+            case "xml": return "application/xml";
+            case "js": case "mjs": return "text/javascript";
+            case "ts": case "tsx": case "jsx": return "text/plain";
+            case "py": return "text/x-python";
+            case "java": return "text/x-java";
+            case "css": return "text/css";
+            case "yaml": case "yml": return "text/yaml";
+            case "png": return "image/png";
+            case "jpg": case "jpeg": return "image/jpeg";
+            case "webp": return "image/webp";
+            case "gif": return "image/gif";
+            case "mp4": return "video/mp4";
+            case "webm": return "video/webm";
+            case "mov": return "video/quicktime";
+            case "mp3": return "audio/mpeg";
+            case "m4a": return "audio/mp4";
+            case "wav": return "audio/wav";
+            case "ogg": return "audio/ogg";
+            case "pdf": return "application/pdf";
+            case "docx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+            case "xlsx": return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+            case "pptx": return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+            default: return "application/octet-stream";
+        }
+    }
+
+    private static boolean isReadableText(String mime, String name) {
+        String value = mime == null ? "" : mime.toLowerCase();
+        if (value.startsWith("text/")) return true;
+        if (value.equals("application/json") || value.equals("application/xml")
+                || value.equals("application/javascript") || value.equals("application/x-javascript")
+                || value.equals("application/x-yaml") || value.equals("application/yaml")) return true;
+        String lower = name == null ? "" : name.toLowerCase();
+        String[] exts = {".txt", ".md", ".markdown", ".csv", ".json", ".xml", ".html", ".htm",
+                ".js", ".mjs", ".ts", ".tsx", ".jsx", ".py", ".java", ".kt", ".css", ".yml",
+                ".yaml", ".log", ".srt", ".ini", ".conf", ".sh", ".bat", ".sql"};
+        for (String ext : exts) if (lower.endsWith(ext)) return true;
+        return false;
+    }
+
+    @PluginMethod
+    public void listDirectory(PluginCall call) {
+        final String uriText = call.getString("uri");
+        final String path = call.getString("path", "");
+        executor.execute(() -> {
+            try {
+                TreeInfo tree = requireTree(uriText);
+                DocRef dir = resolveDir(tree, path);
+                List<DocRef> children = listChildDocs(tree, dir.id);
+                children.sort((a, b) -> {
+                    boolean ad = DocumentsContract.Document.MIME_TYPE_DIR.equals(a.mime);
+                    boolean bd = DocumentsContract.Document.MIME_TYPE_DIR.equals(b.mime);
+                    if (ad != bd) return ad ? -1 : 1;
+                    return (a.name == null ? "" : a.name).compareToIgnoreCase(b.name == null ? "" : b.name);
+                });
+                JSArray entries = new JSArray();
+                for (DocRef child : children) {
+                    entries.put(docJson(child, pathJoin(path, child.name)));
+                }
+                JSObject ret = new JSObject();
+                ret.put("path", path == null ? "" : path);
+                ret.put("entries", entries);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("list_directory_failed: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void readTextFile(PluginCall call) {
+        final String uriText = call.getString("uri");
+        final String path = call.getString("path");
+        final long maxBytes = Math.max(1, Math.min(call.getLong("maxBytes", 256L * 1024), MAX_TEXT_READ_BYTES));
+        executor.execute(() -> {
+            try {
+                TreeInfo tree = requireTree(uriText);
+                DocRef ref = resolvePath(tree, path, true);
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(ref.mime)) {
+                    call.reject("not_a_file");
+                    return;
+                }
+                if (!isReadableText(ref.mime, ref.name)) {
+                    call.reject("unsupported_file: 仅支持读取文本类文件");
+                    return;
+                }
+                if (ref.size > maxBytes) {
+                    // Read the beginning but tell the model where it was cut.
+                }
+                Uri docUri = DocumentsContract.buildDocumentUriUsingTree(tree.treeUri, ref.id);
+                ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+                boolean truncated = false;
+                try (InputStream in = tree.resolver.openInputStream(docUri)) {
+                    if (in == null) {
+                        call.reject("read_failed");
+                        return;
+                    }
+                    byte[] chunk = new byte[16 * 1024];
+                    int read;
+                    while ((read = in.read(chunk)) != -1) {
+                        int remain = (int) (maxBytes - buffer.size());
+                        if (remain <= 0) {
+                            truncated = true;
+                            break;
+                        }
+                        buffer.write(chunk, 0, Math.min(read, remain));
+                        if (read > remain) {
+                            truncated = true;
+                            break;
+                        }
+                    }
+                }
+                byte[] bytes = buffer.toByteArray();
+                String text = new String(bytes, StandardCharsets.UTF_8);
+                JSObject ret = new JSObject();
+                ret.put("path", path);
+                ret.put("text", text);
+                ret.put("bytes", bytes.length);
+                ret.put("truncated", truncated);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("read_failed: " + e.getMessage());
+            }
+        });
+    }
+
+    private void writeBytesAtPath(PluginCall call, String uriText, String filePath, byte[] bytes, String mime) {
+        executor.execute(() -> {
+            try {
+                TreeInfo tree = requireTree(uriText);
+                List<String> segments = normalizeSegments(filePath);
+                if (segments.isEmpty()) {
+                    call.reject("invalid_path");
+                    return;
+                }
+                String name = segments.get(segments.size() - 1);
+                String parent = parentPath(segments);
+                DocRef parentDir = resolveDir(tree, parent);
+                Uri parentUri = DocumentsContract.buildDocumentUriUsingTree(tree.treeUri, parentDir.id);
+                DocRef existing = null;
+                for (DocRef child : listChildDocs(tree, parentDir.id)) {
+                    if (name.equals(child.name)) {
+                        existing = child;
+                        break;
+                    }
+                }
+                Uri targetUri;
+                if (existing != null) {
+                    if (DocumentsContract.Document.MIME_TYPE_DIR.equals(existing.mime)) {
+                        call.reject("is_directory");
+                        return;
+                    }
+                    targetUri = DocumentsContract.buildDocumentUriUsingTree(tree.treeUri, existing.id);
+                } else {
+                    targetUri = DocumentsContract.createDocument(
+                            tree.resolver, parentUri, mime == null ? mimeFromName(name) : mime, name);
+                    if (targetUri == null) {
+                        call.reject("create_failed");
+                        return;
+                    }
+                }
+                try (OutputStream out = tree.resolver.openOutputStream(targetUri, "wt")) {
+                    if (out == null) {
+                        call.reject("write_failed");
+                        return;
+                    }
+                    out.write(bytes);
+                    out.flush();
+                } catch (Exception e) {
+                    call.reject("write_failed: " + e.getMessage());
+                    return;
+                }
+                JSObject ret = new JSObject();
+                ret.put("path", String.join("/", segments));
+                ret.put("bytes", bytes.length);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("write_failed: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void writeTextFile(PluginCall call) {
+        String content = call.getString("content", "");
+        String filePath = call.getString("path");
+        if (filePath == null || filePath.trim().isEmpty()) {
+            call.reject("invalid_path");
+            return;
+        }
+        byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > MAX_SAF_WRITE_BYTES) {
+            call.reject("file_too_large");
+            return;
+        }
+        List<String> segments;
+        try {
+            segments = normalizeSegments(filePath);
+        } catch (IOException e) {
+            call.reject("invalid_path");
+            return;
+        }
+        String name = segments.isEmpty() ? "" : segments.get(segments.size() - 1);
+        writeBytesAtPath(call, call.getString("uri"), filePath, bytes, mimeFromName(name));
+    }
+
+    @PluginMethod
+    public void writeBase64File(PluginCall call) {
+        String base64 = call.getString("base64");
+        String filePath = call.getString("path");
+        String mime = call.getString("mime");
+        if (base64 == null || base64.isEmpty() || filePath == null || filePath.trim().isEmpty()) {
+            call.reject("missing_data");
+            return;
+        }
+        byte[] bytes;
+        try {
+            bytes = Base64.decode(base64, Base64.DEFAULT);
+        } catch (IllegalArgumentException e) {
+            call.reject("invalid_base64");
+            return;
+        }
+        if (bytes.length == 0) {
+            call.reject("missing_data");
+            return;
+        }
+        if (bytes.length > MAX_SAF_WRITE_BYTES) {
+            call.reject("file_too_large");
+            return;
+        }
+        writeBytesAtPath(call, call.getString("uri"), filePath, bytes, mime);
+    }
+
+    @PluginMethod
+    public void createDirectory(PluginCall call) {
+        final String uriText = call.getString("uri");
+        final String path = call.getString("path");
+        executor.execute(() -> {
+            try {
+                TreeInfo tree = requireTree(uriText);
+                List<String> segments = normalizeSegments(path);
+                if (segments.isEmpty()) {
+                    call.reject("invalid_path");
+                    return;
+                }
+                String name = segments.get(segments.size() - 1);
+                String parent = parentPath(segments);
+                DocRef parentDir = resolveDir(tree, parent);
+                for (DocRef child : listChildDocs(tree, parentDir.id)) {
+                    if (name.equals(child.name)) {
+                        if (DocumentsContract.Document.MIME_TYPE_DIR.equals(child.mime)) {
+                            JSObject ret = new JSObject();
+                            ret.put("path", String.join("/", segments));
+                            ret.put("existed", true);
+                            call.resolve(ret);
+                            return;
+                        }
+                        call.reject("file_exists");
+                        return;
+                    }
+                }
+                Uri parentUri = DocumentsContract.buildDocumentUriUsingTree(tree.treeUri, parentDir.id);
+                Uri created = DocumentsContract.createDocument(
+                        tree.resolver, parentUri, DocumentsContract.Document.MIME_TYPE_DIR, name);
+                if (created == null) {
+                    call.reject("create_failed");
+                    return;
+                }
+                JSObject ret = new JSObject();
+                ret.put("path", String.join("/", segments));
+                ret.put("existed", false);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("create_directory_failed: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void deletePath(PluginCall call) {
+        final String uriText = call.getString("uri");
+        final String path = call.getString("path");
+        executor.execute(() -> {
+            try {
+                TreeInfo tree = requireTree(uriText);
+                List<String> segments = normalizeSegments(path);
+                if (segments.isEmpty()) {
+                    call.reject("cannot_delete_root");
+                    return;
+                }
+                DocRef ref = resolvePath(tree, path, true);
+                Uri docUri = DocumentsContract.buildDocumentUriUsingTree(tree.treeUri, ref.id);
+                boolean deleted = DocumentsContract.deleteDocument(tree.resolver, docUri);
+                if (!deleted) {
+                    call.reject("delete_failed");
+                    return;
+                }
+                JSObject ret = new JSObject();
+                ret.put("path", String.join("/", segments));
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("delete_failed: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void renamePath(PluginCall call) {
+        final String uriText = call.getString("uri");
+        final String path = call.getString("path");
+        final String newName = call.getString("newName");
+        executor.execute(() -> {
+            try {
+                if (newName == null || newName.trim().isEmpty() || newName.contains("/")
+                        || newName.contains("\\") || ".".equals(newName) || "..".equals(newName)
+                        || newName.indexOf('\0') >= 0) {
+                    call.reject("invalid_name");
+                    return;
+                }
+                TreeInfo tree = requireTree(uriText);
+                List<String> segments = normalizeSegments(path);
+                if (segments.isEmpty()) {
+                    call.reject("cannot_rename_root");
+                    return;
+                }
+                DocRef ref = resolvePath(tree, path, true);
+                Uri docUri = DocumentsContract.buildDocumentUriUsingTree(tree.treeUri, ref.id);
+                Uri renamed = DocumentsContract.renameDocument(tree.resolver, docUri, newName.trim());
+                String parent = parentPath(segments);
+                JSObject ret = new JSObject();
+                ret.put("path", pathJoin(parent, newName.trim()));
+                ret.put("uri", renamed == null ? "" : renamed.toString());
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("rename_failed: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void searchFiles(PluginCall call) {
+        final String uriText = call.getString("uri");
+        final String query = call.getString("query", "");
+        final int maxResults = Math.max(1, Math.min(call.getInt("maxResults", 30), 100));
+        final int maxDepth = Math.max(1, Math.min(call.getInt("maxDepth", 8), 12));
+        executor.execute(() -> {
+            try {
+                TreeInfo tree = requireTree(uriText);
+                String needle = query == null ? "" : query.toLowerCase();
+                JSArray entries = new JSArray();
+                Deque<Object[]> queue = new ArrayDeque<>();
+                queue.add(new Object[]{tree.rootId, "", 0});
+                int visited = 0;
+                boolean truncated = false;
+                while (!queue.isEmpty()) {
+                    Object[] item = queue.poll();
+                    String parentId = (String) item[0];
+                    String parentPathValue = (String) item[1];
+                    int depth = (Integer) item[2];
+                    if (depth > maxDepth) {
+                        truncated = true;
+                        continue;
+                    }
+                    for (DocRef child : listChildDocs(tree, parentId)) {
+                        visited++;
+                        if (visited > 3000) {
+                            truncated = true;
+                            queue.clear();
+                            break;
+                        }
+                        String childPath = pathJoin(parentPathValue, child.name);
+                        boolean isDir = DocumentsContract.Document.MIME_TYPE_DIR.equals(child.mime);
+                        if (needle.isEmpty() || (child.name != null && child.name.toLowerCase().contains(needle))) {
+                            entries.put(docJson(child, childPath));
+                            if (entries.length() >= maxResults) {
+                                truncated = true;
+                                queue.clear();
+                                break;
+                            }
+                        }
+                        if (isDir && depth < maxDepth) queue.add(new Object[]{child.id, childPath, depth + 1});
+                    }
+                }
+                JSObject ret = new JSObject();
+                ret.put("entries", entries);
+                ret.put("truncated", truncated);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("search_failed: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void saveMediaToDirectory(PluginCall call) {
+        final String id = call.getString("id");
+        final String uriText = call.getString("uri");
+        final String filePath = call.getString("path");
+        File source = resolveMedia(id);
+        if (source == null) source = resolveAttachment(id);
+        if (source == null || !source.isFile()) {
+            call.reject("not_found");
+            return;
+        }
+        if (filePath == null || filePath.trim().isEmpty()) {
+            call.reject("invalid_path");
+            return;
+        }
+        final File sourceFile = source;
+        final String mime = call.getString("mime");
+        executor.execute(() -> {
+            try {
+                TreeInfo tree = requireTree(uriText);
+                List<String> segments = normalizeSegments(filePath);
+                if (segments.isEmpty()) {
+                    call.reject("invalid_path");
+                    return;
+                }
+                String name = segments.get(segments.size() - 1);
+                String parent = parentPath(segments);
+                DocRef parentDir = resolveDir(tree, parent);
+                Uri parentUri = DocumentsContract.buildDocumentUriUsingTree(tree.treeUri, parentDir.id);
+                DocRef existing = null;
+                for (DocRef child : listChildDocs(tree, parentDir.id)) {
+                    if (name.equals(child.name)) {
+                        existing = child;
+                        break;
+                    }
+                }
+                Uri targetUri;
+                if (existing != null) {
+                    if (DocumentsContract.Document.MIME_TYPE_DIR.equals(existing.mime)) {
+                        call.reject("is_directory");
+                        return;
+                    }
+                    targetUri = DocumentsContract.buildDocumentUriUsingTree(tree.treeUri, existing.id);
+                } else {
+                    String finalMime = mime == null || mime.isEmpty() ? mimeFromName(name) : mime;
+                    targetUri = DocumentsContract.createDocument(tree.resolver, parentUri, finalMime, name);
+                    if (targetUri == null) {
+                        call.reject("create_failed");
+                        return;
+                    }
+                }
+                long copied;
+                try (InputStream in = new FileInputStream(sourceFile);
+                     OutputStream out = tree.resolver.openOutputStream(targetUri, "wt")) {
+                    if (out == null) {
+                        call.reject("write_failed");
+                        return;
+                    }
+                    byte[] buffer = new byte[64 * 1024];
+                    int read;
+                    copied = 0;
+                    while ((read = in.read(buffer)) != -1) {
+                        out.write(buffer, 0, read);
+                        copied += read;
+                    }
+                    out.flush();
+                }
+                JSObject ret = new JSObject();
+                ret.put("path", String.join("/", segments));
+                ret.put("bytes", copied);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("save_media_failed: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void copyPath(PluginCall call) {
+        final String uriText = call.getString("uri");
+        final String path = call.getString("path");
+        final String target = call.getString("target");
+        executor.execute(() -> {
+            try {
+                TreeInfo tree = requireTree(uriText);
+                List<String> sourceSegments = normalizeSegments(path);
+                List<String> targetSegments = normalizeSegments(target);
+                if (sourceSegments.isEmpty() || targetSegments.isEmpty()) {
+                    call.reject("invalid_path");
+                    return;
+                }
+                if (sourceSegments.size() == targetSegments.size()
+                        && sourceSegments.equals(targetSegments)) {
+                    call.reject("same_path");
+                    return;
+                }
+                DocRef source = resolvePath(tree, path, true);
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(source.mime)) {
+                    call.reject("is_directory: 只能复制文件");
+                    return;
+                }
+                if (resolvePath(tree, target, false) != null) {
+                    call.reject("target_exists");
+                    return;
+                }
+                String targetParentPath = parentPath(targetSegments);
+                DocRef targetParent = resolveDir(tree, targetParentPath);
+                String targetName = targetSegments.get(targetSegments.size() - 1);
+                Uri sourceUri = DocumentsContract.buildDocumentUriUsingTree(tree.treeUri, source.id);
+                Uri parentUri = DocumentsContract.buildDocumentUriUsingTree(tree.treeUri, targetParent.id);
+                Uri created = DocumentsContract.createDocument(
+                        tree.resolver, parentUri, mimeFromName(targetName), targetName);
+                if (created == null) {
+                    call.reject("copy_failed");
+                    return;
+                }
+                try (InputStream in = tree.resolver.openInputStream(sourceUri);
+                     OutputStream out = tree.resolver.openOutputStream(created, "wt")) {
+                    if (in == null || out == null) {
+                        call.reject("copy_failed");
+                        return;
+                    }
+                    byte[] buffer = new byte[64 * 1024];
+                    int read;
+                    while ((read = in.read(buffer)) != -1) {
+                        out.write(buffer, 0, read);
+                    }
+                    out.flush();
+                } catch (Exception copyError) {
+                    DocumentsContract.deleteDocument(tree.resolver, created);
+                    throw copyError;
+                }
+                JSObject ret = new JSObject();
+                ret.put("path", String.join("/", targetSegments));
+                ret.put("uri", created.toString());
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("copy_failed: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void movePath(PluginCall call) {
+        final String uriText = call.getString("uri");
+        final String path = call.getString("path");
+        final String target = call.getString("target");
+        executor.execute(() -> {
+            try {
+                TreeInfo tree = requireTree(uriText);
+                List<String> sourceSegments = normalizeSegments(path);
+                List<String> targetSegments = normalizeSegments(target);
+                if (sourceSegments.isEmpty() || targetSegments.isEmpty()) {
+                    call.reject("invalid_path");
+                    return;
+                }
+                DocRef source = resolvePath(tree, path, true);
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(source.mime)) {
+                    call.reject("is_directory: 只能移动文件");
+                    return;
+                }
+                if (sourceSegments.equals(targetSegments)) {
+                    call.reject("same_path");
+                    return;
+                }
+                if (resolvePath(tree, target, false) != null) {
+                    call.reject("target_exists");
+                    return;
+                }
+                String sourceParentPath = parentPath(sourceSegments);
+                String targetParentPath = parentPath(targetSegments);
+                DocRef sourceParent = resolveDir(tree, sourceParentPath);
+                DocRef targetParent = resolveDir(tree, targetParentPath);
+                String targetName = targetSegments.get(targetSegments.size() - 1);
+                Uri sourceUri = DocumentsContract.buildDocumentUriUsingTree(tree.treeUri, source.id);
+                Uri sourceParentUri = DocumentsContract.buildDocumentUriUsingTree(tree.treeUri, sourceParent.id);
+                Uri targetParentUri = DocumentsContract.buildDocumentUriUsingTree(tree.treeUri, targetParent.id);
+                Uri resultUri = null;
+                try {
+                    resultUri = DocumentsContract.moveDocument(
+                            tree.resolver, sourceUri, sourceParentUri, targetParentUri);
+                } catch (Exception ignored) {
+                    resultUri = null;
+                }
+                if (resultUri == null) {
+                    // Some document providers do not implement moveDocument. Fall back to copy + delete.
+                    Uri created = DocumentsContract.createDocument(
+                            tree.resolver, targetParentUri, mimeFromName(targetName), targetName);
+                    if (created == null) {
+                        call.reject("move_failed");
+                        return;
+                    }
+                    try (InputStream in = tree.resolver.openInputStream(sourceUri);
+                         OutputStream out = tree.resolver.openOutputStream(created, "wt")) {
+                        if (in == null || out == null) {
+                            call.reject("move_failed");
+                            return;
+                        }
+                        byte[] buffer = new byte[64 * 1024];
+                        int read;
+                        while ((read = in.read(buffer)) != -1) {
+                            out.write(buffer, 0, read);
+                        }
+                        out.flush();
+                    }
+                    boolean deleted = DocumentsContract.deleteDocument(tree.resolver, sourceUri);
+                    if (!deleted) {
+                        DocumentsContract.deleteDocument(tree.resolver, created);
+                        call.reject("move_failed: 无法删除原文件");
+                        return;
+                    }
+                    resultUri = created;
+                } else if (!source.name.equals(targetName)) {
+                    Uri renamed = null;
+                    try {
+                        renamed = DocumentsContract.renameDocument(tree.resolver, resultUri, targetName);
+                    } catch (Exception ignored) {
+                        renamed = null;
+                    }
+                    if (renamed == null) {
+                        // Move succeeded but rename did not; move it back so the tree stays consistent.
+                        try {
+                            DocumentsContract.moveDocument(tree.resolver, resultUri, targetParentUri, sourceParentUri);
+                        } catch (Exception ignored) {
+                            /* Report the rename failure below. */
+                        }
+                        call.reject("rename_failed");
+                        return;
+                    }
+                    resultUri = renamed;
+                }
+                JSObject ret = new JSObject();
+                ret.put("path", String.join("/", targetSegments));
+                ret.put("uri", resultUri.toString());
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject("move_failed: " + e.getMessage());
             }
         });
     }

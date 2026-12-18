@@ -8,9 +8,24 @@ export interface UpstreamImage {
 }
 
 export interface UpstreamMessage {
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "tool";
   content: string;
   images?: UpstreamImage[];
+  toolCalls?: UpstreamToolCall[];
+  toolCallId?: string;
+  name?: string;
+}
+
+export interface UpstreamToolCall {
+  id: string;
+  name: string;
+  arguments: string;
+}
+
+export interface UpstreamTool {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
 }
 
 export function upstreamEndpoint(baseUrl: string, style: ApiStyle): string {
@@ -24,28 +39,59 @@ type AnthropicBlock =
   | {
       type: "image";
       source: { type: "base64"; media_type: string; data: string };
-    };
+    }
+  | { type: "tool_use"; id: string; name: string; input: Record<string, unknown> }
+  | { type: "tool_result"; tool_use_id: string; content: string };
+
+function parseToolArguments(raw: string): Record<string, unknown> {
+  try {
+    const value: unknown = JSON.parse(raw || "{}");
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      return value as Record<string, unknown>;
+    }
+  } catch {
+    /* Invalid JSON arguments are sent as an empty object. */
+  }
+  return {};
+}
 
 function normalizeAnthropicMessages(
   messages: UpstreamMessage[],
 ): Array<{ role: "user" | "assistant"; content: AnthropicBlock[] }> {
   const out: Array<{ role: "user" | "assistant"; content: AnthropicBlock[] }> = [];
   for (const message of messages) {
-    if (!message.content && !message.images?.length) continue;
-    if (out.length === 0 && message.role !== "user") continue;
     const blocks: AnthropicBlock[] = [];
-    if (message.content) blocks.push({ type: "text", text: message.content });
-    for (const image of message.images ?? []) {
+    if (message.role === "tool") {
       blocks.push({
-        type: "image",
-        source: { type: "base64", media_type: image.mime, data: image.base64 },
+        type: "tool_result",
+        tool_use_id: message.toolCallId ?? "",
+        content: message.content || "(无输出)",
       });
+    } else {
+      if (message.content) blocks.push({ type: "text", text: message.content });
+      for (const image of message.images ?? []) {
+        blocks.push({
+          type: "image",
+          source: { type: "base64", media_type: image.mime, data: image.base64 },
+        });
+      }
+      for (const call of message.toolCalls ?? []) {
+        blocks.push({
+          type: "tool_use",
+          id: call.id,
+          name: call.name,
+          input: parseToolArguments(call.arguments),
+        });
+      }
     }
+    if (!blocks.length) continue;
+    const role: "user" | "assistant" = message.role === "assistant" ? "assistant" : "user";
+    if (out.length === 0 && role !== "user") continue;
     const last = out[out.length - 1];
-    if (last && last.role === message.role) {
+    if (last && last.role === role) {
       last.content.push(...blocks);
     } else {
-      out.push({ role: message.role, content: blocks });
+      out.push({ role, content: blocks });
     }
   }
   return out;
@@ -63,19 +109,42 @@ function openAIContent(message: UpstreamMessage): unknown {
 }
 
 function responsesInput(messages: UpstreamMessage[]): unknown[] {
-  return messages.map((message) => {
-    if (!message.images?.length) return { role: message.role, content: message.content };
-    return {
-      role: message.role,
-      content: [
-        ...(message.content ? [{ type: "input_text", text: message.content }] : []),
-        ...message.images.map((image) => ({
-          type: "input_image",
-          image_url: `data:${image.mime};base64,${image.base64}`,
-        })),
-      ],
-    };
-  });
+  const out: unknown[] = [];
+  for (const message of messages) {
+    if (message.role === "tool") {
+      out.push({
+        type: "function_call_output",
+        call_id: message.toolCallId ?? "",
+        output: message.content || "(无输出)",
+      });
+      continue;
+    }
+    if (message.content || message.images?.length) {
+      if (!message.images?.length) {
+        out.push({ role: message.role, content: message.content });
+      } else {
+        out.push({
+          role: message.role,
+          content: [
+            ...(message.content ? [{ type: "input_text", text: message.content }] : []),
+            ...message.images.map((image) => ({
+              type: "input_image",
+              image_url: `data:${image.mime};base64,${image.base64}`,
+            })),
+          ],
+        });
+      }
+    }
+    for (const call of message.toolCalls ?? []) {
+      out.push({
+        type: "function_call",
+        call_id: call.id,
+        name: call.name,
+        arguments: call.arguments,
+      });
+    }
+  }
+  return out;
 }
 
 export function buildUpstreamBody(
@@ -85,6 +154,7 @@ export function buildUpstreamBody(
   systemPrompt: string,
   temperature: number,
   maxOutputTokens: number,
+  tools: UpstreamTool[] = [],
 ): Record<string, unknown> {
   if (style === "messages") {
     return {
@@ -92,6 +162,15 @@ export function buildUpstreamBody(
       max_tokens: maxOutputTokens,
       ...(systemPrompt ? { system: systemPrompt } : {}),
       messages: normalizeAnthropicMessages(messages),
+      ...(tools.length
+        ? {
+            tools: tools.map((tool) => ({
+              name: tool.name,
+              description: tool.description,
+              input_schema: tool.parameters,
+            })),
+          }
+        : {}),
       stream: true,
       temperature,
     };
@@ -101,6 +180,16 @@ export function buildUpstreamBody(
       model,
       instructions: systemPrompt,
       input: responsesInput(messages),
+      ...(tools.length
+        ? {
+            tools: tools.map((tool) => ({
+              type: "function",
+              name: tool.name,
+              description: tool.description,
+              parameters: tool.parameters,
+            })),
+          }
+        : {}),
       stream: true,
       temperature,
       max_output_tokens: maxOutputTokens,
@@ -110,15 +199,57 @@ export function buildUpstreamBody(
     model,
     messages: [
       ...(systemPrompt ? [{ role: "system" as const, content: systemPrompt }] : []),
-      ...messages.map((message) => ({
-        role: message.role,
-        content: openAIContent(message),
-      })),
+      ...messages.map((message) => {
+        if (message.role === "tool") {
+          return {
+            role: "tool" as const,
+            tool_call_id: message.toolCallId ?? "",
+            content: message.content || "(无输出)",
+          };
+        }
+        if (message.role === "assistant" && message.toolCalls?.length) {
+          return {
+            role: "assistant" as const,
+            content: message.content ? openAIContent(message) : null,
+            tool_calls: message.toolCalls.map((call) => ({
+              id: call.id,
+              type: "function" as const,
+              function: { name: call.name, arguments: call.arguments },
+            })),
+          };
+        }
+        return {
+          role: message.role,
+          content: openAIContent(message),
+        };
+      }),
     ],
+    ...(tools.length
+      ? {
+          tools: tools.map((tool) => ({
+            type: "function",
+            function: {
+              name: tool.name,
+              description: tool.description,
+              parameters: tool.parameters,
+            },
+          })),
+        }
+      : {}),
     stream: true,
     temperature,
     max_tokens: maxOutputTokens,
   };
+}
+
+export interface UpstreamToolDelta {
+  /** Accumulation key used while streaming tool arguments. */
+  key: string;
+  id?: string;
+  name?: string;
+  argumentsDelta?: string;
+  /** Complete argument string (overrides accumulated deltas). */
+  argumentsComplete?: string;
 }
 
 export interface UpstreamDelta {
@@ -126,10 +257,11 @@ export interface UpstreamDelta {
   reasoning: string;
   done: boolean;
   error: string;
+  toolCalls?: UpstreamToolDelta[];
 }
 
 function emptyDelta(): UpstreamDelta {
-  return { text: "", reasoning: "", done: false, error: "" };
+  return { text: "", reasoning: "", done: false, error: "", toolCalls: [] };
 }
 
 /** Pull reasoning/thinking text from the common provider field names. */
@@ -198,6 +330,31 @@ export function parseUpstreamDelta(value: unknown, style: ApiStyle): UpstreamDel
   if (error) return { text: "", reasoning: "", done: false, error };
 
   if (style === "messages") {
+    if (obj.type === "content_block_start") {
+      const block = obj.content_block as Record<string, unknown> | undefined;
+      if (block && block.type === "tool_use") {
+        const input = block.input;
+        const hasInput =
+          input &&
+          typeof input === "object" &&
+          Object.keys(input as Record<string, unknown>).length > 0;
+        return {
+          text: "",
+          reasoning: "",
+          done: false,
+          error: "",
+          toolCalls: [
+            {
+              key: String(obj.index ?? 0),
+              id: typeof block.id === "string" ? block.id : undefined,
+              name: typeof block.name === "string" ? block.name : undefined,
+              ...(hasInput ? { argumentsComplete: JSON.stringify(input) } : {}),
+            },
+          ],
+        };
+      }
+      return emptyDelta();
+    }
     if (obj.type === "content_block_delta") {
       const delta = obj.delta;
       if (
@@ -207,6 +364,20 @@ export function parseUpstreamDelta(value: unknown, style: ApiStyle): UpstreamDel
         const block = delta as Record<string, unknown>;
         if (block.type === "text_delta" && typeof block.text === "string") {
           return { text: block.text, reasoning: "", done: false, error: "" };
+        }
+        if (block.type === "input_json_delta" && typeof block.partial_json === "string") {
+          return {
+            text: "",
+            reasoning: "",
+            done: false,
+            error: "",
+            toolCalls: [
+              {
+                key: String(obj.index ?? 0),
+                argumentsDelta: block.partial_json,
+              },
+            ],
+          };
         }
         if (block.type === "thinking_delta" && typeof block.thinking === "string") {
           return { text: "", reasoning: block.thinking, done: false, error: "" };
@@ -223,6 +394,69 @@ export function parseUpstreamDelta(value: unknown, style: ApiStyle): UpstreamDel
   }
 
   if (style === "responses") {
+    if (
+      obj.type === "response.output_item.added" ||
+      obj.type === "response.output_item.done"
+    ) {
+      const item = obj.item as Record<string, unknown> | undefined;
+      if (item && item.type === "function_call") {
+        const key = String(item.id ?? item.call_id ?? obj.output_index ?? 0);
+        const args = typeof item.arguments === "string" ? item.arguments : "";
+        return {
+          text: "",
+          reasoning: "",
+          done: false,
+          error: "",
+          toolCalls: [
+            {
+              key,
+              id: typeof item.call_id === "string" ? item.call_id : undefined,
+              name: typeof item.name === "string" ? item.name : undefined,
+              ...(obj.type === "response.output_item.done"
+                ? { argumentsComplete: args }
+                : args
+                  ? { argumentsDelta: args }
+                  : {}),
+            },
+          ],
+        };
+      }
+      return emptyDelta();
+    }
+    if (obj.type === "response.function_call_arguments.delta") {
+      if (typeof obj.delta === "string") {
+        return {
+          text: "",
+          reasoning: "",
+          done: false,
+          error: "",
+          toolCalls: [
+            {
+              key: String(obj.item_id ?? obj.output_index ?? 0),
+              argumentsDelta: obj.delta,
+            },
+          ],
+        };
+      }
+      return emptyDelta();
+    }
+    if (
+      obj.type === "response.function_call_arguments.done" &&
+      typeof obj.arguments === "string"
+    ) {
+      return {
+        text: "",
+        reasoning: "",
+        done: false,
+        error: "",
+        toolCalls: [
+          {
+            key: String(obj.item_id ?? obj.output_index ?? 0),
+            argumentsComplete: obj.arguments,
+          },
+        ],
+      };
+    }
     if (obj.type === "response.output_text.delta" && typeof obj.delta === "string") {
       return { text: obj.delta, reasoning: "", done: false, error: "" };
     }
@@ -253,12 +487,61 @@ export function parseUpstreamDelta(value: unknown, style: ApiStyle): UpstreamDel
     choice.message && typeof choice.message === "object"
       ? (choice.message as Record<string, unknown>)
       : undefined;
+  const toolCalls: UpstreamToolDelta[] = [];
+  const streamedCalls = Array.isArray(delta?.tool_calls) ? delta!.tool_calls : [];
+  for (let index = 0; index < streamedCalls.length; index += 1) {
+    const item = streamedCalls[index];
+    if (!item || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    const fn =
+      record.function && typeof record.function === "object"
+        ? (record.function as Record<string, unknown>)
+        : undefined;
+    toolCalls.push({
+      key: String(record.index ?? index),
+      id: typeof record.id === "string" ? record.id : undefined,
+      name: typeof fn?.name === "string" ? fn.name : undefined,
+      ...(typeof fn?.arguments === "string"
+        ? { argumentsDelta: fn.arguments }
+        : {}),
+    });
+  }
+  const fullCalls = Array.isArray(message?.tool_calls) ? message!.tool_calls : [];
+  for (let index = 0; index < fullCalls.length; index += 1) {
+    const item = fullCalls[index];
+    if (!item || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    const fn =
+      record.function && typeof record.function === "object"
+        ? (record.function as Record<string, unknown>)
+        : undefined;
+    toolCalls.push({
+      key: String(record.id ?? index),
+      id: typeof record.id === "string" ? record.id : undefined,
+      name: typeof fn?.name === "string" ? fn.name : undefined,
+      argumentsComplete: typeof fn?.arguments === "string" ? fn.arguments : "{}",
+    });
+  }
+  if (
+    toolCalls.length === 0 &&
+    message?.function_call &&
+    typeof message.function_call === "object"
+  ) {
+    const fn = message.function_call as Record<string, unknown>;
+    toolCalls.push({
+      key: "function_call",
+      id: "call_legacy",
+      name: typeof fn.name === "string" ? fn.name : undefined,
+      argumentsComplete: typeof fn.arguments === "string" ? fn.arguments : "{}",
+    });
+  }
   return {
     text: contentToText(delta?.content ?? message?.content),
     reasoning:
       reasoningFrom(delta) || reasoningFrom(message) || reasoningFrom(obj),
     done: false,
     error: "",
+    toolCalls,
   };
 }
 
@@ -364,6 +647,83 @@ export function extractFullReasoning(value: unknown, style: ApiStyle): string {
     return reasoningFrom(choice.message) || reasoningFrom(choice) || reasoningFrom(obj);
   }
   return reasoningFrom(obj);
+}
+
+/** Extract tool calls from a non-streamed response body. */
+export function extractFullToolCalls(
+  value: unknown,
+  style: ApiStyle,
+): UpstreamToolCall[] {
+  if (!value || typeof value !== "object") return [];
+  const obj = value as Record<string, unknown>;
+  const calls: UpstreamToolCall[] = [];
+  const push = (id: unknown, name: unknown, args: unknown): void => {
+    if (typeof name !== "string" || !name) return;
+    calls.push({
+      id:
+        typeof id === "string" && id
+          ? id
+          : `call_${calls.length}_${Date.now()}`,
+      name,
+      arguments:
+        typeof args === "string"
+          ? args
+          : JSON.stringify(args && typeof args === "object" ? args : {}),
+    });
+  };
+
+  if (style === "messages") {
+    if (!Array.isArray(obj.content)) return [];
+    for (const block of obj.content) {
+      if (!block || typeof block !== "object") continue;
+      const record = block as Record<string, unknown>;
+      if (record.type === "tool_use") {
+        push(record.id, record.name, record.input);
+      }
+    }
+    return calls;
+  }
+
+  if (style === "responses") {
+    const output = obj.output;
+    if (!Array.isArray(output)) return [];
+    for (const item of output) {
+      if (!item || typeof item !== "object") continue;
+      const record = item as Record<string, unknown>;
+      if (record.type === "function_call") {
+        push(record.call_id ?? record.id, record.name, record.arguments);
+      }
+    }
+    return calls;
+  }
+
+  const choices = obj.choices;
+  if (!Array.isArray(choices) || !choices[0] || typeof choices[0] !== "object") {
+    return [];
+  }
+  const message = (choices[0] as Record<string, unknown>).message;
+  if (!message || typeof message !== "object") return [];
+  const record = message as Record<string, unknown>;
+  if (Array.isArray(record.tool_calls)) {
+    for (const item of record.tool_calls) {
+      if (!item || typeof item !== "object") continue;
+      const call = item as Record<string, unknown>;
+      const fn =
+        call.function && typeof call.function === "object"
+          ? (call.function as Record<string, unknown>)
+          : undefined;
+      push(call.id, fn?.name, fn?.arguments);
+    }
+  }
+  if (
+    calls.length === 0 &&
+    record.function_call &&
+    typeof record.function_call === "object"
+  ) {
+    const fn = record.function_call as Record<string, unknown>;
+    push("call_legacy", fn.name, fn.arguments);
+  }
+  return calls;
 }
 
 export function publicUpstreamMessage(status: number): {

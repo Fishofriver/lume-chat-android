@@ -8,12 +8,15 @@ import {
   buildUpstreamBody,
   extractFullText,
   extractFullReasoning,
+  extractFullToolCalls,
   extractUpstreamError,
   parseUpstreamDelta,
   publicUpstreamMessage,
   upstreamEndpoint,
   upstreamFetchHeaders,
   type UpstreamMessage,
+  type UpstreamTool,
+  type UpstreamToolCall,
 } from "@/lib/client/upstream";
 import type { ApiChatMessage, ChatTiming } from "@/lib/types";
 
@@ -23,15 +26,17 @@ export interface ChatRequest {
   model: string;
   temperature?: number;
   systemPrompt?: string;
+  tools?: UpstreamTool[];
 }
 
 export type ChatStreamResult =
-  | { ok: true; timing: ChatTiming }
+  | { ok: true; timing: ChatTiming; toolCalls?: UpstreamToolCall[] }
   | {
       ok: false;
       error: string;
       cancelled?: boolean;
       code?: "idle_timeout";
+      status?: number;
       timing?: ChatTiming;
     };
 
@@ -106,16 +111,33 @@ export async function streamChat(
   for (const message of request.messages) {
     if (
       !message ||
-      (message.role !== "user" && message.role !== "assistant")
+      (message.role !== "user" &&
+        message.role !== "assistant" &&
+        message.role !== "tool")
     ) {
       return { ok: false, error: "请求参数不正确" };
     }
     const content = typeof message.content === "string" ? message.content : "";
+    if (message.role === "tool") {
+      const text = content || "(无输出)";
+      totalChars += text.length;
+      checked.push({
+        role: "tool",
+        content: text,
+        toolCallId: message.toolCallId,
+        name: message.name,
+      });
+      continue;
+    }
     const hasAttachments =
       message.role === "user" &&
       Array.isArray(message.attachments) &&
       message.attachments.length > 0;
-    if (!content.trim() && !hasAttachments) {
+    const hasToolCalls =
+      message.role === "assistant" &&
+      Array.isArray(message.toolCalls) &&
+      message.toolCalls.length > 0;
+    if (!content.trim() && !hasAttachments && !hasToolCalls) {
       return { ok: false, error: "消息不能为空" };
     }
     if (content.length > CLIENT_CONFIG.maxMessageChars) {
@@ -125,12 +147,18 @@ export async function streamChat(
       };
     }
     totalChars += content.length;
-    checked.push({ role: message.role, content, attachments: message.attachments });
+    checked.push({
+      role: message.role,
+      content,
+      attachments: message.attachments,
+      toolCalls: message.toolCalls,
+    });
   }
   if (totalChars > CLIENT_CONFIG.maxTotalChars) {
     return { ok: false, error: "对话内容过长，请开启新对话或缩短内容" };
   }
-  if (checked[checked.length - 1]?.role !== "user") {
+  const lastRole = checked[checked.length - 1]?.role;
+  if (lastRole !== "user" && lastRole !== "tool") {
     return { ok: false, error: "最后一条消息必须来自用户" };
   }
 
@@ -179,6 +207,7 @@ export async function streamChat(
     systemPrompt,
     temperature,
     CLIENT_CONFIG.maxOutputTokens,
+    request.tools,
   );
   const requestId = newRequestId("chat");
   let buffer = "";
@@ -186,6 +215,10 @@ export async function streamChat(
   let hadFrame = false;
   let receivedText = false;
   let streamError = "";
+  const toolCallMap = new Map<
+    string,
+    { id: string; name: string; arguments: string }
+  >();
   const startedAt = Date.now();
   let firstByteMs: number | null = null;
   let firstDeltaMs: number | null = null;
@@ -260,6 +293,28 @@ export async function streamChat(
       receivedText = true;
       markDelta();
       options.onDelta(delta.text);
+    }
+    for (const call of delta.toolCalls ?? []) {
+      const key = call.key || "0";
+      let entry = toolCallMap.get(key);
+      if (!entry) {
+        entry = { id: "", name: "", arguments: "" };
+        toolCallMap.set(key, entry);
+      }
+      if (call.id) entry.id = call.id;
+      if (call.name) {
+        if (!entry.name) entry.name = call.name;
+        else if (entry.name !== call.name && !entry.name.endsWith(call.name)) {
+          entry.name += call.name;
+        }
+      }
+      if (typeof call.argumentsComplete === "string") {
+        entry.arguments = call.argumentsComplete;
+      } else if (typeof call.argumentsDelta === "string") {
+        entry.arguments += call.argumentsDelta;
+      }
+      receivedText = true;
+      markDelta();
     }
   }
 
@@ -359,6 +414,7 @@ export async function streamChat(
       return {
         ok: false,
         error: publicUpstreamMessage(nativeResult.status).message,
+        status: nativeResult.status,
         timing: currentTiming(),
       };
     }
@@ -373,7 +429,7 @@ export async function streamChat(
   }
 
   // Some relays ignore stream:true and return one JSON document.
-  if (!hadFrame && !receivedText) {
+  if (!hadFrame && !receivedText && toolCallMap.size === 0) {
     const trimmed = raw.trim();
     if (trimmed) {
       try {
@@ -397,11 +453,28 @@ export async function streamChat(
           markDelta();
           options.onDelta(text);
         }
+        const fullCalls = extractFullToolCalls(parsed, provider.apiStyle);
+        for (const call of fullCalls) {
+          toolCallMap.set(call.id, {
+            id: call.id,
+            name: call.name,
+            arguments: call.arguments,
+          });
+        }
       } catch {
         /* Not JSON; fall through to an empty completion. */
       }
     }
   }
 
-  return { ok: true, timing: currentTiming() };
+  const toolCalls: UpstreamToolCall[] = [];
+  for (const [key, call] of toolCallMap) {
+    if (!call.name) continue;
+    toolCalls.push({
+      id: call.id || `call_${key}_${Date.now()}`,
+      name: call.name,
+      arguments: call.arguments || "{}",
+    });
+  }
+  return { ok: true, timing: currentTiming(), toolCalls };
 }

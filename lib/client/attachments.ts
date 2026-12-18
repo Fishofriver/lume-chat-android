@@ -530,6 +530,9 @@ export async function enrichChatMessages(
   const enriched: UpstreamMessage[] = messages.map((message) => ({
     role: message.role,
     content: message.content,
+    ...(message.toolCalls?.length ? { toolCalls: message.toolCalls } : {}),
+    ...(message.toolCallId ? { toolCallId: message.toolCallId } : {}),
+    ...(message.name ? { name: message.name } : {}),
   }));
   if (!messages.some((m) => m.role === "user" && m.attachments?.length)) {
     return enriched;

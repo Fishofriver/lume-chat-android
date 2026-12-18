@@ -14,7 +14,7 @@ import {
 import PptxGenJS from "pptxgenjs";
 import * as XLSX from "xlsx";
 
-export type ExportFormat = "txt" | "md" | "docx" | "xlsx" | "pptx";
+export type ExportFormat = "txt" | "md" | "docx" | "xlsx" | "pptx" | "pdf" | "csv";
 
 export interface ExportTable {
   name?: string;
@@ -59,6 +59,8 @@ const FORMAT_EXTENSIONS: Record<ExportFormat, string> = {
   docx: "docx",
   xlsx: "xlsx",
   pptx: "pptx",
+  pdf: "pdf",
+  csv: "csv",
 };
 
 const EXTENSION_FORMATS: Record<string, ExportFormat> = {
@@ -69,6 +71,8 @@ const EXTENSION_FORMATS: Record<string, ExportFormat> = {
   docx: "docx",
   xlsx: "xlsx",
   pptx: "pptx",
+  pdf: "pdf",
+  csv: "csv",
 };
 
 const HEADING_LEVELS: Record<number, (typeof HeadingLevel)[keyof typeof HeadingLevel]> = {
@@ -93,6 +97,10 @@ function fileMimeForExtension(extension: string): string {
       return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     case "pptx":
       return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+    case "pdf":
+      return "application/pdf";
+    case "csv":
+      return "text/csv; charset=utf-8";
     default:
       return "application/octet-stream";
   }
@@ -460,6 +468,25 @@ function workbookFromTables(sheets: ExportTable[]): Uint8Array {
   return output instanceof Uint8Array ? output : new Uint8Array(output);
 }
 
+function csvCell(value: string | number | boolean | null | undefined): string {
+  const text = value === null || value === undefined ? "" : String(value);
+  return /[",\r\n]|^\s|\s$/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+function csvFromTables(sheets: ExportTable[]): Uint8Array {
+  const safeSheets = sheets.length > 0 ? sheets : [{ name: "Sheet1", rows: [[""]] }];
+  const blocks = safeSheets.map((sheet, index) => {
+    const rows = sheet.rows.length > 0 ? sheet.rows : [[""]];
+    const body = rows.map((row) => row.map((cell) => csvCell(cell)).join(",")).join("\r\n");
+    if (safeSheets.length > 1) {
+      return `# 工作表：${sheet.name || `Sheet${index + 1}`}\r\n${body}`;
+    }
+    return body;
+  });
+  // UTF-8 BOM helps Excel detect Chinese characters correctly.
+  return new TextEncoder().encode(`\uFEFF${blocks.join("\r\n\r\n")}\r\n`);
+}
+
 interface SlideSection {
   title: string;
   bullets: string[];
@@ -675,6 +702,22 @@ export async function renderExport(input: ExportInput): Promise<RenderedExport> 
     bytes = workbookFromTables(sheetsFromMarkdown(content, title, input.sheets));
   } else if (format === "pptx") {
     bytes = await markdownToPptx({ ...input, format, title, content });
+  } else if (format === "csv") {
+    bytes = csvFromTables(sheetsFromMarkdown(content, title, input.sheets));
+  } else if (format === "pdf") {
+    if (!Capacitor.isNativePlatform()) {
+      throw new Error("PDF 导出需要在 Lume App 内使用（由本机排版生成）。");
+    }
+    const { LumeFiles } = await import("@/lib/client/files");
+    const rendered = await LumeFiles.renderPdfBase64({
+      title,
+      content: markdownToPlainText(content),
+    });
+    const binary = atob(rendered.base64);
+    bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) {
+      bytes[index] = binary.charCodeAt(index);
+    }
   } else {
     throw new Error("不支持的文件格式。");
   }
