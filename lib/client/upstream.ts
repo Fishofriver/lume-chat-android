@@ -123,8 +123,29 @@ export function buildUpstreamBody(
 
 export interface UpstreamDelta {
   text: string;
+  reasoning: string;
   done: boolean;
   error: string;
+}
+
+function emptyDelta(): UpstreamDelta {
+  return { text: "", reasoning: "", done: false, error: "" };
+}
+
+/** Pull reasoning/thinking text from the common provider field names. */
+function reasoningFrom(value: unknown): string {
+  if (!value || typeof value !== "object") return "";
+  const obj = value as Record<string, unknown>;
+  for (const key of ["reasoning_content", "reasoning", "thinking"]) {
+    const raw = obj[key];
+    if (typeof raw === "string" && raw) return raw;
+    if (raw && typeof raw === "object") {
+      const nested = raw as Record<string, unknown>;
+      if (typeof nested.text === "string") return nested.text;
+      if (typeof nested.thinking === "string") return nested.thinking;
+    }
+  }
+  return "";
 }
 
 function contentToText(value: unknown): string {
@@ -171,44 +192,60 @@ export function extractUpstreamError(value: unknown): string {
 
 /** Parse one SSE data object from an upstream stream. */
 export function parseUpstreamDelta(value: unknown, style: ApiStyle): UpstreamDelta {
-  if (!value || typeof value !== "object") return { text: "", done: false, error: "" };
+  if (!value || typeof value !== "object") return emptyDelta();
   const obj = value as Record<string, unknown>;
   const error = extractUpstreamError(obj);
-  if (error) return { text: "", done: false, error };
+  if (error) return { text: "", reasoning: "", done: false, error };
 
   if (style === "messages") {
     if (obj.type === "content_block_delta") {
       const delta = obj.delta;
       if (
         delta &&
-        typeof delta === "object" &&
-        (delta as Record<string, unknown>).type === "text_delta" &&
-        typeof (delta as Record<string, unknown>).text === "string"
+        typeof delta === "object"
       ) {
-        return {
-          text: (delta as Record<string, unknown>).text as string,
-          done: false,
-          error: "",
-        };
+        const block = delta as Record<string, unknown>;
+        if (block.type === "text_delta" && typeof block.text === "string") {
+          return { text: block.text, reasoning: "", done: false, error: "" };
+        }
+        if (block.type === "thinking_delta" && typeof block.thinking === "string") {
+          return { text: "", reasoning: block.thinking, done: false, error: "" };
+        }
+        if (typeof block.thinking === "string" && block.thinking) {
+          return { text: "", reasoning: block.thinking, done: false, error: "" };
+        }
       }
     }
-    if (obj.type === "message_stop") return { text: "", done: true, error: "" };
-    return { text: "", done: false, error: "" };
+    if (obj.type === "message_stop") {
+      return { text: "", reasoning: "", done: true, error: "" };
+    }
+    return emptyDelta();
   }
 
   if (style === "responses") {
     if (obj.type === "response.output_text.delta" && typeof obj.delta === "string") {
-      return { text: obj.delta, done: false, error: "" };
+      return { text: obj.delta, reasoning: "", done: false, error: "" };
+    }
+    if (
+      typeof obj.type === "string" &&
+      /reasoning/i.test(obj.type) &&
+      obj.type.endsWith(".delta")
+    ) {
+      const reasoning =
+        typeof obj.delta === "string" ? obj.delta : reasoningFrom(obj.delta);
+      if (reasoning) {
+        return { text: "", reasoning, done: false, error: "" };
+      }
     }
     if (obj.type === "response.completed") {
-      return { text: "", done: true, error: "" };
+      return { text: "", reasoning: "", done: true, error: "" };
     }
-    return { text: "", done: false, error: "" };
+    return emptyDelta();
   }
 
   const choices = obj.choices;
   if (!Array.isArray(choices) || choices.length === 0) {
-    return { text: "", done: false, error: "" };
+    return emptyDelta();
   }
   const choice = choices[0] as Record<string, unknown>;
   const delta = choice.delta as Record<string, unknown> | undefined;
@@ -218,6 +255,8 @@ export function parseUpstreamDelta(value: unknown, style: ApiStyle): UpstreamDel
       : undefined;
   return {
     text: contentToText(delta?.content ?? message?.content),
+    reasoning:
+      reasoningFrom(delta) || reasoningFrom(message) || reasoningFrom(obj),
     done: false,
     error: "",
   };
@@ -242,7 +281,9 @@ export function extractFullText(value: unknown, style: ApiStyle): string {
       const parts: string[] = [];
       for (const item of output) {
         if (!item || typeof item !== "object") continue;
-        const content = (item as Record<string, unknown>).content;
+        const record = item as Record<string, unknown>;
+        if (record.type === "reasoning") continue;
+        const content = record.content;
         if (Array.isArray(content)) {
           for (const part of content) {
             if (
@@ -268,6 +309,61 @@ export function extractFullText(value: unknown, style: ApiStyle): string {
     }
   }
   return "";
+}
+
+/** Extract reasoning/thinking text from a non-streamed response body. */
+export function extractFullReasoning(value: unknown, style: ApiStyle): string {
+  if (!value || typeof value !== "object") return "";
+  const obj = value as Record<string, unknown>;
+
+  if (style === "messages") {
+    if (!Array.isArray(obj.content)) return "";
+    const parts: string[] = [];
+    for (const block of obj.content) {
+      if (!block || typeof block !== "object") continue;
+      const record = block as Record<string, unknown>;
+      if (typeof record.thinking === "string" && record.thinking) {
+        parts.push(record.thinking);
+      } else if (
+        (record.type === "reasoning" || record.type === "thinking") &&
+        typeof record.text === "string" &&
+        record.text
+      ) {
+        parts.push(record.text);
+      }
+    }
+    return parts.join("");
+  }
+
+  if (style === "responses") {
+    const output = obj.output;
+    if (!Array.isArray(output)) return "";
+    const parts: string[] = [];
+    for (const item of output) {
+      if (!item || typeof item !== "object") continue;
+      const record = item as Record<string, unknown>;
+      if (record.type !== "reasoning") continue;
+      const blocks = Array.isArray(record.summary)
+        ? record.summary
+        : Array.isArray(record.content)
+          ? record.content
+          : [];
+      for (const block of blocks) {
+        if (!block || typeof block !== "object") continue;
+        const entry = block as Record<string, unknown>;
+        if (typeof entry.text === "string") parts.push(entry.text);
+        else if (typeof entry.thinking === "string") parts.push(entry.thinking);
+      }
+    }
+    return parts.join("");
+  }
+
+  const choices = obj.choices;
+  if (Array.isArray(choices) && choices[0] && typeof choices[0] === "object") {
+    const choice = choices[0] as Record<string, unknown>;
+    return reasoningFrom(choice.message) || reasoningFrom(choice) || reasoningFrom(obj);
+  }
+  return reasoningFrom(obj);
 }
 
 export function publicUpstreamMessage(status: number): {

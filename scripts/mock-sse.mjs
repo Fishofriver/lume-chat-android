@@ -18,6 +18,77 @@ const MODELS = [
 ];
 const videoTasks = new Map();
 
+function lastUserText(data) {
+  if (!data) return "";
+  if (typeof data.prompt === "string") return data.prompt;
+  if (Array.isArray(data.messages)) {
+    for (let index = data.messages.length - 1; index >= 0; index -= 1) {
+      const content = data.messages[index]?.content;
+      if (typeof content === "string" && content.trim()) return content;
+      if (Array.isArray(content)) {
+        const text = content
+          .filter((part) => part && (part.type === "text" || part.type === "input_text"))
+          .map((part) => part.text || "")
+          .join("");
+        if (text.trim()) return text;
+      }
+    }
+  }
+  if (typeof data.input === "string") return data.input;
+  return "";
+}
+
+function buildEvents(prompt) {
+  const lower = prompt.toLowerCase();
+  if (lower.includes("stall")) {
+    return [{ delay: 20000, text: "迟到的流式回复。" }, { delay: 100, done: true }];
+  }
+  if (lower.includes("interject")) {
+    return [
+      ...Array.from({ length: 40 }, (_, index) => ({
+        delay: index === 0 ? 300 : 700,
+        text: `第${index + 1}段流式文本。`,
+      })),
+      { delay: 100, done: true },
+    ];
+  }
+  if (lower.includes("slow")) {
+    return [
+      ...pieces.map((text, index) => ({
+        delay: index === 0 ? 3000 : 1500,
+        text,
+      })),
+      { delay: 100, done: true },
+    ];
+  }
+  if (lower.includes("think")) {
+    return [
+      { delay: 400, reasoning: "我先拆解问题，" },
+      { delay: 400, reasoning: "核对关键条件，" },
+      { delay: 400, reasoning: "再组织最终回答。" },
+      ...pieces.map((text, index) => ({ delay: index === 0 ? 500 : 250, text })),
+      { delay: 100, done: true },
+    ];
+  }
+  if (lower.includes("math")) {
+    return [
+      {
+        delay: 200,
+        text:
+          "我选欧拉恒等式：\n\n$$e^{i\\pi} + | 1 = 0$$\n\n它把五个基本常数连在一起。",
+      },
+      { delay: 100, done: true },
+    ];
+  }
+  return [
+    ...pieces.map((text, index) => ({
+      delay: index === 0 ? 250 : 250,
+      text,
+    })),
+    { delay: 100, done: true },
+  ];
+}
+
 function crc32(buffer) {
   let crc = 0xffffffff;
   for (let i = 0; i < buffer.length; i += 1) {
@@ -101,9 +172,62 @@ function log(line) {
   console.log(`[${new Date().toISOString()}] [mock-sse] ${line}`);
 }
 
-const server = http.createServer(async (req, res) => {
+  const server = http.createServer(async (req, res) => {
   const url = req.url || '/';
   const pathname = url.split('?')[0];
+  if (req.method === 'GET' && pathname === '/update.json') {
+    sendJson(res, 200, {
+      version: '1.1.0',
+      html_url: 'https://github.com/Fishofriver/lume-chat-android/releases',
+      notes: '模拟更新：阶段 1 体验修复测试版本。\n- 电脑界面切换\n- 对话插话与思考过程',
+    });
+    log(`GET ${url} update`);
+    return;
+  }
+  if (req.method === 'GET' && pathname === '/releases.json') {
+    sendJson(res, 200, [
+      {
+        tag_name: 'v1.2.0-beta.2',
+        name: 'v1.2.0-beta.2',
+        prerelease: true,
+        html_url: 'https://github.com/Fishofriver/lume-chat-android/releases/tag/v1.2.0-beta.2',
+        body: '模拟预览版：包含尚未正式发布的试验性改动。',
+        assets: [
+          { name: 'Lume-Chat-v1.2.0-beta.2-debug.apk', browser_download_url: 'http://127.0.0.1:8765/downloads/lume-beta.apk' },
+        ],
+      },
+      {
+        tag_name: 'v1.1.0',
+        name: 'v1.1.0',
+        prerelease: false,
+        html_url: 'https://github.com/Fishofriver/lume-chat-android/releases/tag/v1.1.0',
+        body: '模拟正式版：阶段 1 体验修复版本。',
+        assets: [
+          { name: 'Lume-Chat-v1.1.0-debug.apk', browser_download_url: 'http://127.0.0.1:8765/downloads/lume-stable.apk' },
+        ],
+      },
+      {
+        tag_name: 'v1.1.1-beta.1',
+        name: 'v1.1.1-beta.1',
+        prerelease: true,
+        html_url: 'https://github.com/Fishofriver/lume-chat-android/releases/tag/v1.1.1-beta.1',
+        body: '模拟预览版：较低版本的预发布。',
+        assets: [],
+      },
+    ]);
+    log(`GET ${url} releases`);
+    return;
+  }
+  if (req.method === 'GET' && pathname === '/update-beta.json') {
+    sendJson(res, 200, {
+      version: '1.2.0-beta.2',
+      prerelease: true,
+      html_url: 'https://github.com/Fishofriver/lume-chat-android/releases/tag/v1.2.0-beta.2',
+      notes: '模拟预览版：包含尚未正式发布的试验性改动。',
+    });
+    log(`GET ${url} update`);
+    return;
+  }
   if (req.method === 'GET' && url.endsWith('/models')) {
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({ object: 'list', data: MODELS }));
@@ -230,52 +354,92 @@ const server = http.createServer(async (req, res) => {
     : url.endsWith('/messages')
       ? 'messages'
       : 'chat';
+  const prompt = lastUserText(data);
+  const events = buildEvents(prompt);
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
     'Cache-Control': 'no-cache',
     'Connection': 'keep-alive',
     'X-Accel-Buffering': 'no',
   });
-  let i = 0;
-  const timer = setInterval(() => {
+  let index = 0;
+  let timer = null;
+  const writeText = (text) => {
+    if (style === 'responses') {
+      res.write(`data: ${JSON.stringify({ type: 'response.output_text.delta', delta: text })}\n\n`);
+    } else if (style === 'messages') {
+      res.write(`data: ${JSON.stringify({ type: 'content_block_delta', delta: { type: 'text_delta', text } })}\n\n`);
+    } else {
+      const chunk = {
+        id: 'mock-' + Date.now(),
+        object: 'chat.completion.chunk',
+        choices: [{ index: 0, delta: { content: text }, finish_reason: null }],
+      };
+      res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+    }
+  };
+  const writeReasoning = (text) => {
+    if (style === 'responses') {
+      res.write(
+        `data: ${JSON.stringify({ type: 'response.reasoning_text.delta', delta: text })}\n\n`,
+      );
+    } else if (style === 'messages') {
+      res.write(
+        `data: ${JSON.stringify({ type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: text } })}\n\n`,
+      );
+    } else {
+      const chunk = {
+        id: 'mock-' + Date.now(),
+        object: 'chat.completion.chunk',
+        choices: [{ index: 0, delta: { reasoning_content: text }, finish_reason: null }],
+      };
+      res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+    }
+  };
+  const writeDone = () => {
+    if (style === 'responses') {
+      res.write(`data: ${JSON.stringify({ type: 'response.completed' })}\n\n`);
+    } else if (style === 'messages') {
+      res.write(`data: ${JSON.stringify({ type: 'message_stop' })}\n\n`);
+    } else {
+      res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`);
+      res.write('data: [DONE]\n\n');
+    }
+  };
+  const schedule = () => {
     if (res.destroyed) {
-      clearInterval(timer);
       return;
     }
-    if (i < pieces.length) {
-      if (style === 'responses') {
-        res.write(`data: ${JSON.stringify({ type: 'response.output_text.delta', delta: pieces[i] })}\n\n`);
-      } else if (style === 'messages') {
-        res.write(`data: ${JSON.stringify({ type: 'content_block_delta', delta: { type: 'text_delta', text: pieces[i] } })}\n\n`);
-      } else {
-        const chunk = {
-          id: 'mock-' + Date.now(),
-          object: 'chat.completion.chunk',
-          choices: [{ index: 0, delta: { content: pieces[i] }, finish_reason: null }],
-        };
-        res.write(`data: ${JSON.stringify(chunk)}\n\n`);
-      }
-      i += 1;
-    } else if (i === pieces.length) {
-      if (style === 'responses') {
-        res.write(`data: ${JSON.stringify({ type: 'response.completed' })}\n\n`);
-      } else if (style === 'messages') {
-        res.write(`data: ${JSON.stringify({ type: 'message_stop' })}\n\n`);
-      } else {
-        res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`);
-        res.write('data: [DONE]\n\n');
-      }
-      i += 1;
-    } else {
-      clearInterval(timer);
+    if (index >= events.length) {
       res.end();
+      return;
     }
-  }, 250);
-  res.on('close', () => clearInterval(timer));
+    const event = events[index];
+    index += 1;
+    timer = setTimeout(() => {
+      if (res.destroyed) return;
+      if (event.done) writeDone();
+      if (event.reasoning) writeReasoning(event.reasoning);
+      if (event.text) writeText(event.text);
+      schedule();
+    }, event.delay ?? 250);
+  };
+  schedule();
   const noteIndex = body.lastIndexOf('用户上传的附件');
   const attachmentNote = noteIndex >= 0;
+  const mode = prompt.toLowerCase().includes("stall")
+    ? "stall"
+    : prompt.toLowerCase().includes("interject")
+      ? "interject"
+      : prompt.toLowerCase().includes("slow")
+        ? "slow"
+        : prompt.toLowerCase().includes("think")
+          ? "think"
+          : prompt.toLowerCase().includes("math")
+            ? "math"
+            : "default";
   log(
-    `stream started, style=${style}, body bytes=${body.length}, url=${url}, auth=${req.headers.authorization || req.headers['x-api-key'] ? 'yes' : 'no'}, attachments=${attachmentNote ? 'yes' : 'no'}${attachmentNote ? `, note=${JSON.stringify(body.slice(noteIndex, noteIndex + 1200))}` : ''}`,
+    `stream started, style=${style}, mode=${mode}, body bytes=${body.length}, url=${url}, auth=${req.headers.authorization || req.headers['x-api-key'] ? 'yes' : 'no'}, attachments=${attachmentNote ? 'yes' : 'no'}${attachmentNote ? `, note=${JSON.stringify(body.slice(noteIndex, noteIndex + 1200))}` : ''}`,
   );
 });
 

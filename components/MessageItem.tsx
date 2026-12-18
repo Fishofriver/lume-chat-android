@@ -10,6 +10,7 @@ import {
 import {
   AlertCircle,
   Check,
+  ChevronDown,
   Copy,
   Download,
   FileDown,
@@ -230,15 +231,31 @@ export const MessageItem = memo(function MessageItem({
   const [exporting, setExporting] = useState<ExportFormat | null>(null);
   const [exportError, setExportError] = useState("");
   const [exportNotice, setExportNotice] = useState("");
+  const [showRaw, setShowRaw] = useState(false);
+  const [reasoningOpen, setReasoningOpen] = useState(
+    () => message.status === "streaming",
+  );
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const copyTimer = useRef<number | null>(null);
   const editRef = useRef<HTMLTextAreaElement>(null);
   const exportDetailsRef = useRef<HTMLDetailsElement>(null);
+  const reasoningAutoCollapsedRef = useRef(false);
 
   useEffect(() => {
     return () => {
       if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
     };
   }, []);
+
+  const streamingAssistant =
+    message.role === "assistant" && message.status === "streaming";
+
+  useEffect(() => {
+    if (!streamingAssistant) return;
+    setNowTick(Date.now());
+    const timer = window.setInterval(() => setNowTick(Date.now()), 500);
+    return () => window.clearInterval(timer);
+  }, [streamingAssistant]);
 
   useEffect(() => {
     if (!editing) return;
@@ -254,6 +271,23 @@ export const MessageItem = memo(function MessageItem({
   useEffect(() => {
     if (busy && editing) setEditing(false);
   }, [busy, editing]);
+
+  // Keep the thinking panel open while only reasoning is arriving, then fold
+  // it once the answer itself starts. A manual expand while the answer is
+  // streaming is respected until the user folds it again.
+  useEffect(() => {
+    if (
+      message.role !== "assistant" ||
+      message.status !== "streaming" ||
+      reasoningAutoCollapsedRef.current
+    ) {
+      return;
+    }
+    if (message.reasoning?.trim() && message.content.trim()) {
+      reasoningAutoCollapsedRef.current = true;
+      setReasoningOpen(false);
+    }
+  }, [message.role, message.status, message.reasoning, message.content]);
 
   async function handleCopy() {
     const ok = await copyText(message.content);
@@ -380,6 +414,9 @@ export const MessageItem = memo(function MessageItem({
               ) : null}
             </div>
             <div className="flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
+              {message.interjected ? (
+                <span className="px-1 text-[10px] text-faint">插话</span>
+              ) : null}
               <button
                 type="button"
                 onClick={handleCopy}
@@ -416,6 +453,12 @@ export const MessageItem = memo(function MessageItem({
   const isStreaming = message.status === "streaming";
   const isError = message.status === "error";
   const isStopped = message.status === "stopped";
+  const reasoningText = message.reasoning?.trim() ?? "";
+  const reasoningPending = isStreaming && !message.content.trim();
+  const waitedSeconds = Math.max(
+    0,
+    Math.floor((nowTick - message.createdAt) / 1000),
+  );
 
   return (
     <article
@@ -440,13 +483,60 @@ export const MessageItem = memo(function MessageItem({
                 <span className="h-1 w-1 animate-dot-bounce rounded-full bg-muted" />
               </span>
               正在生成
+              {waitedSeconds > 0 ? (
+                <span className="text-faint">已等待 {waitedSeconds}s</span>
+              ) : null}
             </span>
           )}
           {isStopped && <span className="text-faint">已停止生成</span>}
           {isError && <span className="text-danger">生成失败</span>}
+          {message.interrupted ? (
+            <span className="text-faint">被插话打断</span>
+          ) : null}
+          {!isStreaming && message.timing ? (
+            <span className="text-faint">
+              {message.timing.firstByteMs !== null
+                ? `首字节 ${(message.timing.firstByteMs / 1000).toFixed(1)}s`
+                : ""}
+              {message.timing.totalMs !== null && message.timing.totalMs > 0
+                ? `${message.timing.firstByteMs !== null ? " · " : ""}总用时 ${(message.timing.totalMs / 1000).toFixed(1)}s`
+                : ""}
+            </span>
+          ) : null}
         </div>
 
-        <Markdown content={message.content} />
+        {reasoningText ? (
+          <details
+            className="mb-3 rounded-2xl border border-line bg-canvas/60"
+            open={reasoningOpen}
+            onToggle={(event) => setReasoningOpen(event.currentTarget.open)}
+          >
+            <summary className="flex cursor-pointer list-none items-center gap-2 px-3.5 py-2.5 text-xs font-medium text-muted [&::-webkit-details-marker]:hidden">
+              <ChevronDown
+                className={clsx(
+                  "h-3.5 w-3.5 transition-transform",
+                  reasoningOpen ? "rotate-0" : "-rotate-90",
+                )}
+                aria-hidden="true"
+              />
+              <span>思考过程</span>
+              <span className="text-faint">
+                {reasoningPending ? "思考中…" : `${reasoningText.length} 字`}
+              </span>
+            </summary>
+            <div className="max-h-72 overflow-y-auto whitespace-pre-wrap break-words border-t border-line/60 px-3.5 py-3 text-xs leading-6 text-muted">
+              {reasoningText}
+            </div>
+          </details>
+        ) : null}
+
+        {showRaw && !isStreaming ? (
+          <pre className="whitespace-pre-wrap break-words font-sans text-[15px] leading-7 text-ink">
+            {message.content}
+          </pre>
+        ) : (
+          <Markdown content={message.content} />
+        )}
 
         {message.files && message.files.length > 0 ? (
           <div className="mt-3 grid gap-2 sm:grid-cols-2">
@@ -520,6 +610,18 @@ export const MessageItem = memo(function MessageItem({
                 <span>{copied ? "已复制" : "复制"}</span>
               </button>
             )}
+            {message.content.trim() ? (
+              <button
+                type="button"
+                onClick={() => setShowRaw((value) => !value)}
+                aria-label={showRaw ? "渲染 Markdown" : "查看原文"}
+                title={showRaw ? "渲染显示" : "查看 Markdown 原文"}
+                className={copyButtonClass()}
+              >
+                <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{showRaw ? "渲染显示" : "查看原文"}</span>
+              </button>
+            ) : null}
             {!isStreaming && message.content.trim() ? (
               <details ref={exportDetailsRef} className="relative">
                 <summary

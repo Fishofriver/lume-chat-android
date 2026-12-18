@@ -7,6 +7,7 @@ export const CLIENT_CONFIG = {
   maxMessageChars: 12000,
   maxTotalChars: 48000,
   maxSystemPromptChars: 4000,
-  upstreamTimeoutMs: 120000,
+  chatIdleTimeoutMs: 120000,
+  imageTimeoutMs: 600000,
   modelFetchTimeoutMs: 30000,
 } as const;

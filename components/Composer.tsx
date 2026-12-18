@@ -76,7 +76,6 @@ export function Composer({
   const canSend =
     (Boolean(value.trim()) || attachments.length > 0) &&
     !disabled &&
-    !activeGenerating &&
     !blockedByOther &&
     uploadingAttachments === 0;
   const canAttach = !disabled && !activeGenerating && !blockedByOther;
@@ -191,7 +190,7 @@ export function Composer({
             rows={1}
             placeholder={
               activeGenerating
-                ? "正在生成回复…"
+                ? "正在生成回复，输入可插话…"
                 : blockedByOther
                   ? "当前有另一个对话正在生成…"
                   : uploadingAttachments > 0
@@ -226,15 +225,33 @@ export function Composer({
             </div>
             <div className="ml-auto flex items-center gap-2">
               {activeGenerating ? (
-                <button
-                  type="button"
-                  onClick={onStop}
-                  aria-label="停止生成"
-                  className="inline-flex h-9 items-center gap-1.5 rounded-full border border-line bg-surface px-3 text-sm font-medium text-ink transition hover:border-danger/40 hover:bg-danger/[0.06] hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger"
-                >
-                  <Square className="h-3.5 w-3.5" fill="currentColor" aria-hidden="true" />
-                  <span className="hidden sm:inline">停止</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={onStop}
+                    aria-label="停止生成"
+                    className="inline-flex h-9 items-center gap-1.5 rounded-full border border-line bg-surface px-3 text-sm font-medium text-ink transition hover:border-danger/40 hover:bg-danger/[0.06] hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger"
+                  >
+                    <Square className="h-3.5 w-3.5" fill="currentColor" aria-hidden="true" />
+                    <span className="hidden sm:inline">停止</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onSend}
+                    disabled={!canSend}
+                    aria-label="插话"
+                    title="打断当前回复并发送这条消息"
+                    className={clsx(
+                      "inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface",
+                      canSend
+                        ? "bg-accent text-white shadow-sm hover:brightness-110"
+                        : "cursor-not-allowed bg-accent/15 text-accent/50",
+                    )}
+                  >
+                    <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="hidden sm:inline">插话</span>
+                  </button>
+                </>
               ) : (
                 <button
                   type="button"

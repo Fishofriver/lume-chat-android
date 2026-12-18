@@ -31,6 +31,8 @@ interface TopBarProps {
   isDesktop: boolean;
   desktopMode: boolean;
   onToggleDesktopMode: () => void;
+  desktopDisabled?: boolean;
+  updateAvailable?: boolean;
 }
 
 export function TopBar({
@@ -48,6 +50,8 @@ export function TopBar({
   isDesktop,
   desktopMode,
   onToggleDesktopMode,
+  desktopDisabled = false,
+  updateAvailable = false,
 }: TopBarProps) {
   const systemDark = useMediaQuery("(prefers-color-scheme: dark)");
   const dark = theme === "dark" || (theme === "system" && systemDark);
@@ -101,14 +105,24 @@ export function TopBar({
         {showDesktopToggle ? (
           <button
             type="button"
-            onClick={onToggleDesktopMode}
+            onClick={() => {
+              if (!desktopDisabled) onToggleDesktopMode();
+            }}
+            disabled={desktopDisabled}
             aria-pressed={desktopMode}
+            aria-disabled={desktopDisabled}
             aria-label={
               desktopMode ? "退出电脑界面，回到手机界面" : "切换到电脑界面"
             }
-            title={desktopMode ? "退出电脑版" : "电脑版"}
+            title={
+              desktopDisabled
+                ? "正在生成回复，结束后可切换界面模式"
+                : desktopMode
+                  ? "退出电脑版"
+                  : "电脑版"
+            }
             className={clsx(
-              "inline-flex h-9 shrink-0 items-center justify-center rounded-xl transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+              "inline-flex h-9 shrink-0 items-center justify-center rounded-xl transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40",
               desktopMode
                 ? "gap-1.5 bg-accent-soft px-2.5 text-accent"
                 : "w-9 text-muted hover:bg-black/5 hover:text-ink dark:hover:bg-white/[0.07]",
@@ -141,15 +155,23 @@ export function TopBar({
           )}
         </button>
 
-        <button
-          type="button"
-          onClick={onOpenSettings}
-          aria-label="打开设置"
-          title="设置"
-          className="grid h-9 w-9 place-items-center rounded-xl text-muted transition hover:bg-black/5 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/[0.07]"
-        >
-          <Settings className="h-[17px] w-[17px]" aria-hidden="true" />
-        </button>
+        <div className="relative">
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            aria-label={updateAvailable ? "打开设置（有新版本）" : "打开设置"}
+            title={updateAvailable ? "设置（发现新版本）" : "设置"}
+            className="grid h-9 w-9 place-items-center rounded-xl text-muted transition hover:bg-black/5 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/[0.07]"
+          >
+            <Settings className="h-[17px] w-[17px]" aria-hidden="true" />
+          </button>
+          {updateAvailable ? (
+            <span
+              className="pointer-events-none absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-danger ring-2 ring-canvas"
+              aria-label="有新版本可用"
+            />
+          ) : null}
+        </div>
       </div>
     </header>
   );

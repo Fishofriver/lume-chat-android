@@ -31,6 +31,7 @@ import { Modal } from "@/components/Modal";
 import { ModelSelect } from "@/components/ModelSelect";
 import { useBackHandler } from "@/lib/client/back";
 import { streamChat } from "@/lib/client/chat";
+import { CLIENT_CONFIG } from "@/lib/client/config";
 import { LumeFiles, readMediaDataUrl, toMediaFile } from "@/lib/client/files";
 import {
   generateImages,
@@ -62,6 +63,7 @@ interface MediaStudioProps {
   onOpenSettings: () => void;
   chatModel: SelectedModel | null;
   chatTemperature?: number;
+  imageTimeoutSec?: number;
   onBusyChange: (busy: boolean) => void;
 }
 
@@ -527,6 +529,7 @@ export function MediaStudio({
   onOpenSettings,
   chatModel,
   chatTemperature,
+  imageTimeoutSec,
   onBusyChange,
 }: MediaStudioProps) {
   const storageKey = mode === "image" ? "lume.media.image.v1" : "lume.media.video.v1";
@@ -549,6 +552,8 @@ export function MediaStudio({
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [livePrompt, setLivePrompt] = useState("");
+  const [promptReasoning, setPromptReasoning] = useState("");
+  const [promptReasoningOpen, setPromptReasoningOpen] = useState(false);
   const [imageRefs, setImageRefs] = useState<UploadedImage[]>([]);
   const [videoRefs, setVideoRefs] = useState<UploadedImage[]>([]);
   const [firstFrame, setFirstFrame] = useState<UploadedImage | null>(null);
@@ -1059,6 +1064,9 @@ export function MediaStudio({
     editingVideo = false,
     referenceVideo = false,
   ): Promise<PromptOptimization> {
+    setPromptReasoning("");
+    setPromptReasoningOpen(false);
+    if (assist && chatModel) setPromptReasoningOpen(true);
     if (!assist || !chatModel) {
       return {
         prompt: rawPrompt,
@@ -1086,6 +1094,8 @@ export function MediaStudio({
             : VIDEO_PROMPT_ENGINEER;
     try {
       let streamed = "";
+      let reasoning = "";
+      let foldedReasoning = false;
       const result = await streamChat(
         {
           providerId: chatModel.providerId,
@@ -1097,8 +1107,16 @@ export function MediaStudio({
         {
           signal,
           onDelta: (text) => {
+            if (!foldedReasoning) {
+              foldedReasoning = true;
+              setPromptReasoningOpen(false);
+            }
             streamed += text;
             setLivePrompt(streamed);
+          },
+          onReasoning: (text) => {
+            reasoning += text;
+            setPromptReasoning(reasoning);
           },
         },
       );
@@ -1381,6 +1399,11 @@ export function MediaStudio({
         const data = await generateImages({
           ...(payload as unknown as Omit<ImageGenerationInput, "signal">),
           signal: controller.signal,
+          timeoutMs:
+            Math.min(
+              1800,
+              Math.max(30, Math.round(imageTimeoutSec ?? CLIENT_CONFIG.imageTimeoutMs / 1000)),
+            ) * 1000,
         });
         if (!data.files || data.files.length === 0) throw new Error("服务商没有返回图片。");
         appendTurn({
@@ -1969,6 +1992,25 @@ export function MediaStudio({
                   <p className="mt-2 text-xs leading-5 text-muted" role="status">
                     {status || "正在处理…"}
                   </p>
+                  {promptReasoning ? (
+                    <details
+                      className="mt-2 rounded-xl border border-line/70 bg-canvas/60 px-3 py-2"
+                      open={promptReasoningOpen}
+                      onToggle={(event) =>
+                        setPromptReasoningOpen(event.currentTarget.open)
+                      }
+                    >
+                      <summary className="flex cursor-pointer list-none items-center gap-2 text-[11px] font-medium text-muted [&::-webkit-details-marker]:hidden">
+                        <span>思考过程</span>
+                        <span className="text-faint">
+                          {livePrompt ? `${promptReasoning.length} 字` : "思考中…"}
+                        </span>
+                      </summary>
+                      <p className="mt-1.5 max-h-40 overflow-y-auto whitespace-pre-wrap break-words border-t border-line/60 pt-1.5 text-xs leading-5 text-muted">
+                        {promptReasoning}
+                      </p>
+                    </details>
+                  ) : null}
                   {livePrompt ? (
                     <div className="mt-2 rounded-xl border border-line/70 bg-canvas/60 px-3 py-2">
                       <p className="text-[10px] font-medium uppercase tracking-[0.1em] text-faint">

@@ -10,13 +10,26 @@ export interface ChatFile {
   bytes: number;
 }
 
+export interface ChatTiming {
+  firstByteMs: number | null;
+  firstDeltaMs: number | null;
+  totalMs: number;
+}
+
 export interface ChatMessage {
   id: string;
   role: Role;
   content: string;
+  /** Model reasoning / thinking content, shown separately from the answer. */
+  reasoning?: string;
   createdAt: number;
   status?: MessageStatus;
   error?: string;
+  /** A partial assistant reply that the user interrupted with a new message. */
+  interrupted?: boolean;
+  /** A user message sent while the previous reply was still streaming. */
+  interjected?: boolean;
+  timing?: ChatTiming;
   files?: ChatFile[];
   attachments?: ChatFile[];
 }
@@ -31,6 +44,8 @@ export interface Conversation {
 
 export type Theme = "light" | "dark" | "system";
 
+export type UpdateChannel = "stable" | "beta";
+
 export type AppMode = "chat" | "image" | "video";
 
 export type ProviderApiStyle = "chat" | "responses" | "messages";
@@ -40,6 +55,14 @@ export interface Settings {
   model: string;
   /** Undefined means "use the built-in default". */
   temperature?: number;
+  /** Idle timeout while streaming a chat reply, in seconds. */
+  chatIdleTimeoutSec?: number;
+  /** Maximum wait for a single image-generation request, in seconds. */
+  imageTimeoutSec?: number;
+  /** Optional update source URL (GitHub Release API or version JSON/text). */
+  updateSource?: string;
+  /** Which release channel to check for updates. */
+  updateChannel?: UpdateChannel;
   systemPrompt: string;
   theme: Theme;
   /** Force a desktop-width layout and fit it to the current screen. */

@@ -1,5 +1,6 @@
 import { Capacitor } from "@capacitor/core";
 
+import { CLIENT_CONFIG } from "@/lib/client/config";
 import { LumeFiles, toMediaFile, type NativeMediaInfo } from "@/lib/client/files";
 import { LumeHttp, newRequestId, type NativeJsonResult } from "@/lib/client/http";
 import { getStoredProvider, type StoredProvider } from "@/lib/client/providers";
@@ -15,8 +16,6 @@ import type { MediaFile } from "@/lib/types";
 const MAX_PROMPT_BYTES = 4096;
 const MAX_REF_BYTES = 15 * 1024 * 1024;
 const MAX_REF_CHARS = Math.ceil(MAX_REF_BYTES / 3) * 4 + 256;
-const IMAGE_TIMEOUT_MS = 240_000;
-const MINIMAX_IMAGE_TIMEOUT_MS = 600_000;
 const VIDEO_SUBMIT_TIMEOUT_MS = 120_000;
 const VIDEO_STATUS_TIMEOUT_MS = 60_000;
 const MAX_IMAGE_BYTES = 30 * 1024 * 1024;
@@ -45,6 +44,8 @@ export interface ImageGenerationInput {
   resolution?: string;
   refs?: string[];
   signal?: AbortSignal;
+  /** Max wait for the image API call; defaults to CLIENT_CONFIG.imageTimeoutMs. */
+  timeoutMs?: number;
 }
 
 export interface ImageGenerationResult {
@@ -529,6 +530,12 @@ export async function generateImages(
   const n = input.n ?? 1;
   validateImageParams(resolved.spec, input, n);
   const refs = validateImageRefs(input.refs, resolved.spec);
+  const timeoutMs =
+    typeof input.timeoutMs === "number" &&
+    Number.isFinite(input.timeoutMs) &&
+    input.timeoutMs > 0
+      ? input.timeoutMs
+      : CLIENT_CONFIG.imageTimeoutMs;
   const request = imageRequest(
     resolved.provider,
     resolved.spec,
@@ -544,7 +551,7 @@ export async function generateImages(
     authHeaders(resolved.provider),
     JSON.stringify(request.body),
     input.signal,
-    resolved.protocol === "minimax-image" ? MINIMAX_IMAGE_TIMEOUT_MS : IMAGE_TIMEOUT_MS,
+    timeoutMs,
   );
   const rows = imageRows(resolved.protocol, body);
   if (rows.length === 0) {

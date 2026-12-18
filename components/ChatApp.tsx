@@ -21,11 +21,20 @@ import { Modal } from "@/components/Modal";
 import { SettingsDialog } from "@/components/SettingsDialog";
 import { Sidebar } from "@/components/Sidebar";
 import { TopBar } from "@/components/TopBar";
+import { APP_VERSION } from "@/lib/client/app-info";
 import { streamChat } from "@/lib/client/chat";
+import { CLIENT_CONFIG } from "@/lib/client/config";
 import { registerEphemeralAttachment, unregisterEphemeralAttachment } from "@/lib/client/attachments";
 import { LumeFiles, toChatAttachment } from "@/lib/client/files";
 import { getMediaModelsResponse } from "@/lib/client/media-models";
 import { getModelsResponse } from "@/lib/client/providers";
+import {
+  checkForUpdate,
+  isNewerVersion,
+  loadUpdateInfo,
+  saveUpdateInfo,
+  type UpdateInfo,
+} from "@/lib/client/update";
 import { useMediaQuery } from "@/lib/client/use-media-query";
 import { findSelectedModel, firstSelection } from "@/lib/model-selection";
 import {
@@ -89,10 +98,14 @@ export default function ChatApp() {
   const [settingsTab, setSettingsTab] = useState<"models" | "providers">("models");
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [liveStatus, setLiveStatus] = useState("");
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [viewportSwitching, setViewportSwitching] = useState(false);
 
   const isDesktop = useMediaQuery("(min-width: 1024px)");
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const nearBottomRef = useRef(true);
   const chatSnapshotRef = useRef<{ conversations: Conversation[]; activeId: string }>({
     conversations: [],
     activeId: "",
@@ -113,6 +126,13 @@ export default function ChatApp() {
   const activeAttachmentError = attachmentErrors[activeId] ?? "";
   const busy = generating !== null;
   const activeGenerating = generating?.conversationId === activeId;
+  const updateAvailable =
+    updateInfo &&
+    (updateInfo.channel ?? "stable") === (settings.updateChannel ?? "stable")
+      ? isNewerVersion(updateInfo.version, APP_VERSION)
+      : false;
+  const viewportLocked =
+    busy || mediaBusy || activeAttachmentUploads > 0 || viewportSwitching;
   const selectedModel = modelsInfo
     ? findSelectedModel(modelsInfo.providers, settings.providerId, settings.model)
     : null;
@@ -178,6 +198,28 @@ export default function ChatApp() {
     if (!hydrated) return;
     applyViewportMode(settings.desktopMode);
   }, [settings.desktopMode, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    let cancelled = false;
+    const saved = loadUpdateInfo();
+    if (saved) setUpdateInfo(saved);
+    void (async () => {
+      const result = await checkForUpdate(
+        settings.updateSource,
+        settings.updateChannel ?? "stable",
+      );
+      if (cancelled || !result.info) return;
+      setUpdateInfo(result.info);
+      saveUpdateInfo(result.info);
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // Only run the automatic check once settings are hydrated. Manual checks
+    // happen from the About tab and do not depend on this effect re-running.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hydrated]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -272,18 +314,50 @@ export default function ChatApp() {
 
   // --- scrolling -----------------------------------------------------------
   useEffect(() => {
-    if (!nearBottom) return;
+    if (activeId) {
+      nearBottomRef.current = true;
+      setNearBottom(true);
+    }
+  }, [activeId]);
+
+  useEffect(() => {
+    if (nearBottom) nearBottomRef.current = true;
+    if (!nearBottomRef.current) return;
     const element = scrollRef.current;
     if (element) element.scrollTop = element.scrollHeight;
   }, [activeMessages, activeId, nearBottom]);
 
+  // Messages grow as text streams in, and images/fonts can settle after the
+  // initial paint. Follow the content height while the user is at the bottom
+  // so a reply is never left cut off below the viewport.
+  useEffect(() => {
+    if (!hydrated || mode !== "chat") return;
+    const element = scrollRef.current;
+    const content = contentRef.current;
+    if (!element || !content) return;
+    const stick = () => {
+      if (!nearBottomRef.current) return;
+      element.scrollTop = element.scrollHeight;
+    };
+    stick();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(stick);
+    observer.observe(content);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [hydrated, mode]);
+
   function handleScroll(event: UIEvent<HTMLDivElement>) {
     const element = event.currentTarget;
-    setNearBottom(element.scrollHeight - element.scrollTop - element.clientHeight < 96);
+    const atBottom =
+      element.scrollHeight - element.scrollTop - element.clientHeight < 96;
+    nearBottomRef.current = atBottom;
+    setNearBottom(atBottom);
   }
 
   function scrollToBottom() {
     const element = scrollRef.current;
+    nearBottomRef.current = true;
     if (element) element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
     setNearBottom(true);
   }
@@ -329,8 +403,15 @@ export default function ChatApp() {
     abortRef.current = controller;
     setGenerating({ conversationId, messageId: assistantId });
     setLiveStatus("正在生成回复。");
+    const isCurrent = () => abortRef.current === controller;
     let received = "";
+    let receivedReasoning = "";
     let receivedFiles = 0;
+    const idleTimeoutSec =
+      typeof settings.chatIdleTimeoutSec === "number" &&
+      Number.isFinite(settings.chatIdleTimeoutSec)
+        ? settings.chatIdleTimeoutSec
+        : CLIENT_CONFIG.chatIdleTimeoutMs / 1000;
 
     try {
       const result = await streamChat(
@@ -344,20 +425,34 @@ export default function ChatApp() {
         },
         {
           signal: controller.signal,
+          idleTimeoutMs: idleTimeoutSec * 1000,
           onDelta: (text) => {
-          received += text;
-          patchMessage(conversationId, assistantId, (message) => ({
-            ...message,
-            content: message.content + text,
-          }));
+            received += text;
+            patchMessage(conversationId, assistantId, (message) => ({
+              ...message,
+              content: message.content + text,
+            }));
+          },
+          onReasoning: (text) => {
+            receivedReasoning += text;
+            patchMessage(conversationId, assistantId, (message) => ({
+              ...message,
+              reasoning: (message.reasoning ?? "") + text,
+            }));
           },
         },
       );
 
+      if (!isCurrent()) {
+        // Superseded by an interjection: handleSend already finalized this
+        // assistant message and started a new generation.
+        return;
+      }
       if (controller.signal.aborted || (!result.ok && result.cancelled)) {
         patchMessage(conversationId, assistantId, (message) => ({
           ...message,
           status: "stopped",
+          timing: result.timing ?? message.timing,
         }));
         setLiveStatus("生成已停止。");
       } else if (!result.ok) {
@@ -365,13 +460,19 @@ export default function ChatApp() {
           ...message,
           status: "error",
           error: result.error,
+          timing: result.timing ?? message.timing,
         }));
         setLiveStatus("生成失败。");
-      } else if (!received.trim() && receivedFiles === 0) {
+      } else if (
+        !received.trim() &&
+        !receivedReasoning.trim() &&
+        receivedFiles === 0
+      ) {
         patchMessage(conversationId, assistantId, (message) => ({
           ...message,
           status: "error",
           error: "模型没有返回内容，请重试。",
+          timing: result.timing,
         }));
         setLiveStatus("生成失败。");
       } else {
@@ -379,10 +480,12 @@ export default function ChatApp() {
           ...message,
           status: "done",
           error: undefined,
+          timing: result.timing,
         }));
         setLiveStatus("回复已生成。");
       }
     } catch (error) {
+      if (!isCurrent()) return;
       if (controller.signal.aborted) {
         patchMessage(conversationId, assistantId, (message) => ({
           ...message,
@@ -403,7 +506,8 @@ export default function ChatApp() {
         setLiveStatus("生成失败。");
       }
     } finally {
-      if (abortRef.current === controller) abortRef.current = null;
+      const current = abortRef.current === controller;
+      if (current) abortRef.current = null;
       setGenerating((previous) =>
         previous && previous.messageId === assistantId ? null : previous,
       );
@@ -559,11 +663,22 @@ export default function ChatApp() {
   }
 
   function handleSend() {
-    if (!activeConversation || busy || !canChat) return;
+    if (!activeConversation || !canChat) return;
+    if (busy && !activeGenerating) return;
     if (activeAttachmentUploads > 0) return;
     const text = activeDraft.trim();
     const attachments = activeAttachments;
     if (!text && attachments.length === 0) return;
+    const interjecting = activeGenerating && generating !== null;
+    if (interjecting) abortRef.current?.abort();
+
+    const baseMessages = interjecting
+      ? activeConversation.messages.map((message) =>
+          message.id === generating.messageId
+            ? { ...message, status: "stopped" as const, interrupted: true }
+            : message,
+        )
+      : activeConversation.messages;
 
     const now = Date.now();
     const userMessage: ChatMessage = {
@@ -572,6 +687,7 @@ export default function ChatApp() {
       content: text,
       createdAt: now,
       status: "done",
+      ...(interjecting ? { interjected: true } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
     };
     const assistantMessage: ChatMessage = {
@@ -582,7 +698,7 @@ export default function ChatApp() {
       status: "streaming",
     };
     const updatedMessages = [
-      ...activeConversation.messages,
+      ...baseMessages,
       userMessage,
       assistantMessage,
     ];
@@ -613,6 +729,7 @@ export default function ChatApp() {
       ...previous,
       [activeConversation.id]: "",
     }));
+    nearBottomRef.current = true;
     setNearBottom(true);
     const apiMessages = toApiMessages(updatedMessages);
     void runGeneration(activeConversation.id, assistantMessage.id, apiMessages);
@@ -798,15 +915,33 @@ export default function ChatApp() {
   }
 
   function handleToggleDesktopMode() {
-    setSidebarOpen(false);
-    setSettings((previous) => ({
-      ...previous,
-      desktopMode: !previous.desktopMode,
-    }));
+    handleSettingsChange({ desktopMode: !settings.desktopMode });
   }
 
   function handleSettingsChange(patch: Partial<Settings>) {
+    if (
+      typeof patch.desktopMode === "boolean" &&
+      patch.desktopMode !== settings.desktopMode
+    ) {
+      if (viewportLocked) return;
+      const nextSettings = { ...settings, ...patch };
+      setSidebarOpen(false);
+      setSettings(nextSettings);
+      saveSettings(nextSettings);
+      setViewportSwitching(true);
+      applyViewportMode(nextSettings.desktopMode);
+      // Tailwind responsive classes only react to a real layout width. The
+      // viewport meta change takes effect on a fresh document, so reload
+      // after persisting the choice instead of leaving the switch inert.
+      window.setTimeout(() => window.location.reload(), 40);
+      return;
+    }
     setSettings((previous) => ({ ...previous, ...patch }));
+  }
+
+  function handleUpdateInfo(info: UpdateInfo) {
+    setUpdateInfo(info);
+    saveUpdateInfo(info);
   }
 
   function handleViewGenerating() {
@@ -885,6 +1020,8 @@ export default function ChatApp() {
           isDesktop={isDesktop}
           desktopMode={settings.desktopMode}
           onToggleDesktopMode={handleToggleDesktopMode}
+          desktopDisabled={viewportLocked}
+          updateAvailable={updateAvailable}
         />
 
         <ModeTabs
@@ -937,17 +1074,22 @@ export default function ChatApp() {
             aria-label="聊天消息"
             className="h-full overflow-y-auto overscroll-contain"
           >
-            {activeMessages.length > 0 ? (
-              <MessageList
-                messages={activeMessages}
-                conversationTitle={activeConversation.title}
-                busy={busy}
-                onRegenerate={handleRegenerate}
-                onEditSubmit={handleEditSubmit}
-              />
-            ) : (
-              <EmptyState onPick={handlePickSuggestion} />
-            )}
+            <div
+              ref={contentRef}
+              className={activeMessages.length > 0 ? "min-h-full" : "h-full"}
+            >
+              {activeMessages.length > 0 ? (
+                <MessageList
+                  messages={activeMessages}
+                  conversationTitle={activeConversation.title}
+                  busy={busy}
+                  onRegenerate={handleRegenerate}
+                  onEditSubmit={handleEditSubmit}
+                />
+              ) : (
+                <EmptyState onPick={handlePickSuggestion} />
+              )}
+            </div>
           </div>
           {!nearBottom && activeMessages.length > 0 && (
             <button
@@ -995,6 +1137,7 @@ export default function ChatApp() {
             chatModel={selectedModel}
             chatTemperature={settings.temperature}
             onBusyChange={setMediaBusy}
+            imageTimeoutSec={settings.imageTimeoutSec}
           />
         )}
       </main>
@@ -1012,6 +1155,10 @@ export default function ChatApp() {
         loadingModels={modelsLoading}
         isDesktop={isDesktop}
         initialTab={settingsTab}
+        viewportLocked={viewportLocked}
+        updateInfo={updateInfo}
+        updateAvailable={updateAvailable}
+        onUpdateInfo={handleUpdateInfo}
         onProvidersChanged={() => {
           void refreshModels();
           void refreshMediaModels();

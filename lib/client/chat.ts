@@ -7,6 +7,7 @@ import { resolveChatProvider } from "@/lib/client/providers";
 import {
   buildUpstreamBody,
   extractFullText,
+  extractFullReasoning,
   extractUpstreamError,
   parseUpstreamDelta,
   publicUpstreamMessage,
@@ -14,7 +15,7 @@ import {
   upstreamFetchHeaders,
   type UpstreamMessage,
 } from "@/lib/client/upstream";
-import type { ApiChatMessage } from "@/lib/types";
+import type { ApiChatMessage, ChatTiming } from "@/lib/types";
 
 export interface ChatRequest {
   messages: ApiChatMessage[];
@@ -25,12 +26,21 @@ export interface ChatRequest {
 }
 
 export type ChatStreamResult =
-  | { ok: true }
-  | { ok: false; error: string; cancelled?: boolean };
+  | { ok: true; timing: ChatTiming }
+  | {
+      ok: false;
+      error: string;
+      cancelled?: boolean;
+      code?: "idle_timeout";
+      timing?: ChatTiming;
+    };
 
 export interface ChatStreamOptions {
   signal?: AbortSignal;
   onDelta: (text: string) => void;
+  onReasoning?: (text: string) => void;
+  /** Reset whenever new stream data arrives; expires after this many idle ms. */
+  idleTimeoutMs?: number;
 }
 
 interface FrameBoundary {
@@ -176,6 +186,43 @@ export async function streamChat(
   let hadFrame = false;
   let receivedText = false;
   let streamError = "";
+  const startedAt = Date.now();
+  let firstByteMs: number | null = null;
+  let firstDeltaMs: number | null = null;
+  const markDelta = () => {
+    if (firstDeltaMs === null) firstDeltaMs = Date.now() - startedAt;
+  };
+  const currentTiming = (): ChatTiming => ({
+    firstByteMs,
+    firstDeltaMs,
+    totalMs: Date.now() - startedAt,
+  });
+  const idleTimeoutMs =
+    typeof options.idleTimeoutMs === "number" &&
+    Number.isFinite(options.idleTimeoutMs) &&
+    options.idleTimeoutMs > 0
+      ? options.idleTimeoutMs
+      : CLIENT_CONFIG.chatIdleTimeoutMs;
+  let idleTimer: number | null = null;
+  let idleTimedOut = false;
+  const cancel = () => {
+    void LumeHttp.cancel({ requestId }).catch(() => {
+      /* The call may have already settled. */
+    });
+  };
+  const clearIdle = () => {
+    if (idleTimer !== null) {
+      window.clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+  };
+  const armIdle = () => {
+    clearIdle();
+    idleTimer = window.setTimeout(() => {
+      idleTimedOut = true;
+      cancel();
+    }, idleTimeoutMs);
+  };
 
   function processFrame(frame: string): void {
     const dataLines: string[] = [];
@@ -204,8 +251,14 @@ export async function streamChat(
       streamError = "模型服务返回错误，请稍后重试。";
       return;
     }
+    if (delta.reasoning) {
+      receivedText = true;
+      markDelta();
+      options.onReasoning?.(delta.reasoning);
+    }
     if (delta.text) {
       receivedText = true;
+      markDelta();
       options.onDelta(delta.text);
     }
   }
@@ -227,18 +280,21 @@ export async function streamChat(
   try {
     listener = await LumeHttp.addListener("streamChunk", (event) => {
       if (event.requestId !== requestId) return;
+      if (firstByteMs === null) firstByteMs = Date.now() - startedAt;
+      armIdle();
       consume(event.text);
     });
   } catch {
     return { ok: false, error: "无法开始流式连接，请重试。" };
   }
 
-  const cancel = () => {
-    void LumeHttp.cancel({ requestId }).catch(() => {
-      /* The call may have already settled. */
-    });
+  const onAbort = () => {
+    clearIdle();
+    cancel();
   };
-  options.signal?.addEventListener("abort", cancel, { once: true });
+  options.signal?.addEventListener("abort", onAbort, { once: true });
+  if (options.signal?.aborted) onAbort();
+  armIdle();
 
   let nativeResult: NativeStreamResult | null = null;
   let networkError = "";
@@ -248,11 +304,14 @@ export async function streamChat(
       headers: upstreamFetchHeaders(provider.apiKey, provider.apiStyle),
       body: JSON.stringify(body),
       requestId,
-      timeoutMs: CLIENT_CONFIG.upstreamTimeoutMs,
+      // No total-duration cap: a healthy long answer may stream for minutes.
+      // The idle watchdog above cancels only when the provider stalls.
+      timeoutMs: 0,
     });
   } catch (error) {
     networkError = mapNetworkError(error);
   }
+  clearIdle();
 
   // Let any trailing bridge events arrive before detaching the listener.
   await new Promise((resolve) => setTimeout(resolve, 30));
@@ -262,28 +321,56 @@ export async function streamChat(
       processFrame(buffer);
     }
   }
-  options.signal?.removeEventListener("abort", cancel);
+  options.signal?.removeEventListener("abort", onAbort);
   try {
     await listener.remove();
   } catch {
     /* Ignore removal failures. */
   }
 
-  if (options.signal?.aborted || nativeResult?.cancelled) {
-    return { ok: false, error: "请求已取消。", cancelled: true };
+  if (idleTimedOut) {
+    return {
+      ok: false,
+      error: `模型服务响应超时（超过 ${Math.round(idleTimeoutMs / 1000)} 秒没有收到新内容），请稍后重试。`,
+      code: "idle_timeout",
+      timing: currentTiming(),
+    };
   }
-  if (networkError) return { ok: false, error: networkError };
-  if (!nativeResult) return { ok: false, error: "网络请求失败，请稍后重试。" };
+  if (options.signal?.aborted || nativeResult?.cancelled) {
+    return {
+      ok: false,
+      error: "请求已取消。",
+      cancelled: true,
+      timing: currentTiming(),
+    };
+  }
+  if (networkError) {
+    return { ok: false, error: networkError, timing: currentTiming() };
+  }
+  if (!nativeResult) {
+    return {
+      ok: false,
+      error: "网络请求失败，请稍后重试。",
+      timing: currentTiming(),
+    };
+  }
   if (!nativeResult.ok) {
     if (nativeResult.status) {
       return {
         ok: false,
         error: publicUpstreamMessage(nativeResult.status).message,
+        timing: currentTiming(),
       };
     }
-    return { ok: false, error: "无法连接模型服务，请稍后重试。" };
+    return {
+      ok: false,
+      error: "无法连接模型服务，请稍后重试。",
+      timing: currentTiming(),
+    };
   }
-  if (streamError) return { ok: false, error: streamError };
+  if (streamError) {
+    return { ok: false, error: streamError, timing: currentTiming() };
+  }
 
   // Some relays ignore stream:true and return one JSON document.
   if (!hadFrame && !receivedText) {
@@ -292,11 +379,22 @@ export async function streamChat(
       try {
         const parsed: unknown = JSON.parse(trimmed);
         if (extractUpstreamError(parsed)) {
-          return { ok: false, error: "模型服务返回错误，请稍后重试。" };
+          return {
+            ok: false,
+            error: "模型服务返回错误，请稍后重试。",
+            timing: currentTiming(),
+          };
+        }
+        const reasoning = extractFullReasoning(parsed, provider.apiStyle);
+        if (reasoning) {
+          receivedText = true;
+          markDelta();
+          options.onReasoning?.(reasoning);
         }
         const text = extractFullText(parsed, provider.apiStyle);
         if (text) {
           receivedText = true;
+          markDelta();
           options.onDelta(text);
         }
       } catch {
@@ -305,5 +403,5 @@ export async function streamChat(
     }
   }
 
-  return { ok: true };
+  return { ok: true, timing: currentTiming() };
 }

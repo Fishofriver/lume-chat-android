@@ -14,6 +14,18 @@ import { clsx } from "clsx";
 import { Modal } from "@/components/Modal";
 import { ModelSelect } from "@/components/ModelSelect";
 import { ProviderManager } from "@/components/ProviderManager";
+import {
+  APP_AUTHOR,
+  APP_VERSION,
+  DEFAULT_UPDATE_SOURCE,
+  UPDATE_CHANNEL_OPTIONS,
+} from "@/lib/client/app-info";
+import { CLIENT_CONFIG } from "@/lib/client/config";
+import {
+  checkForUpdate,
+  isNewerVersion,
+  type UpdateInfo,
+} from "@/lib/client/update";
 import { findSelectedModel } from "@/lib/model-selection";
 import type { ModelsResponse, Settings, Theme } from "@/lib/types";
 
@@ -24,9 +36,13 @@ interface SettingsDialogProps {
   onChange: (patch: Partial<Settings>) => void;
   modelsInfo: ModelsResponse | null;
   loadingModels: boolean;
-  initialTab?: "models" | "providers";
+  initialTab?: "models" | "providers" | "about";
   onProvidersChanged: () => void | Promise<void>;
   isDesktop: boolean;
+  viewportLocked?: boolean;
+  updateInfo?: UpdateInfo | null;
+  updateAvailable?: boolean;
+  onUpdateInfo?: (info: UpdateInfo) => void;
 }
 
 const THEME_OPTIONS: Array<{
@@ -49,8 +65,14 @@ export function SettingsDialog({
   initialTab = "models",
   onProvidersChanged,
   isDesktop,
+  viewportLocked = false,
+  updateInfo = null,
+  updateAvailable = false,
+  onUpdateInfo,
 }: SettingsDialogProps) {
-  const [tab, setTab] = useState<"models" | "providers">(initialTab);
+  const [tab, setTab] = useState<"models" | "providers" | "about">(initialTab);
+  const [checking, setChecking] = useState(false);
+  const [checkMessage, setCheckMessage] = useState("");
   const providers = modelsInfo?.providers ?? [];
   const configured = modelsInfo?.configured ?? false;
   const defaultTemperature = modelsInfo?.defaults.temperature ?? 0.7;
@@ -62,6 +84,10 @@ export function SettingsDialog({
     settings.providerId,
     settings.model,
   );
+  const chatIdleTimeoutSec =
+    settings.chatIdleTimeoutSec ?? CLIENT_CONFIG.chatIdleTimeoutMs / 1000;
+  const imageTimeoutSec =
+    settings.imageTimeoutSec ?? CLIENT_CONFIG.imageTimeoutMs / 1000;
 
   useEffect(() => {
     if (open) setTab(initialTab);
@@ -102,11 +128,179 @@ export function SettingsDialog({
         >
           服务商
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "about"}
+          onClick={() => setTab("about")}
+          className={clsx(
+            "relative rounded-t-lg border-b-2 px-3 py-2 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+            tab === "about"
+              ? "border-accent text-ink"
+              : "border-transparent text-muted hover:text-ink",
+          )}
+        >
+          关于与更新
+          {updateAvailable ? (
+            <span
+              className="absolute right-1 top-1.5 h-1.5 w-1.5 rounded-full bg-danger"
+              aria-label="有新版本"
+            />
+          ) : null}
+        </button>
       </div>
 
       {tab === "providers" ? (
         <div className="px-5 py-5">
           <ProviderManager onProvidersChanged={onProvidersChanged} />
+        </div>
+      ) : tab === "about" ? (
+        <div className="space-y-6 px-5 py-5">
+          <section aria-labelledby="settings-about-title">
+            <h3
+              id="settings-about-title"
+              className="mb-2 text-xs font-semibold uppercase tracking-[0.12em] text-faint"
+            >
+              当前版本
+            </h3>
+            <div className="rounded-2xl border border-line bg-canvas px-3.5 py-3 text-sm">
+              <p className="font-medium text-ink">Lume Chat v{APP_VERSION}</p>
+              <p className="mt-1 text-[11px] leading-5 text-muted">
+                作者：{APP_AUTHOR}
+              </p>
+            </div>
+          </section>
+
+          <section aria-labelledby="settings-update-title">
+            <h3
+              id="settings-update-title"
+              className="mb-2 text-xs font-semibold uppercase tracking-[0.12em] text-faint"
+            >
+              更新源与检查更新
+            </h3>
+            <div className="mb-3">
+              <label
+                htmlFor="settings-update-channel"
+                className="mb-1 block text-[11px] font-medium text-muted"
+              >
+                版本渠道
+              </label>
+              <select
+                id="settings-update-channel"
+                value={settings.updateChannel ?? "stable"}
+                onChange={(event) =>
+                  onChange({
+                    updateChannel:
+                      event.target.value === "beta" ? "beta" : "stable",
+                  })
+                }
+                className="w-full rounded-xl border border-line bg-canvas px-3 py-2.5 text-xs leading-5 text-ink outline-none transition focus:border-accent focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                {UPDATE_CHANNEL_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}（{option.hint}）
+                  </option>
+                ))}
+              </select>
+              <p className="mt-2 text-[11px] leading-5 text-faint">
+                默认 GitHub 源会按渠道筛选：正式版只看非预发布，预览版包含预发布。自定义源可返回发布列表、带 prerelease/channel 字段的 JSON、按渠道分组的 JSON 或版本号文本。
+              </p>
+            </div>
+            <label htmlFor="settings-update-source" className="sr-only">
+              更新源地址
+            </label>
+            <input
+              id="settings-update-source"
+              type="url"
+              value={settings.updateSource ?? ""}
+              onChange={(event) => onChange({ updateSource: event.target.value })}
+              placeholder={DEFAULT_UPDATE_SOURCE}
+              className="w-full rounded-xl border border-line bg-canvas px-3 py-2.5 text-xs leading-5 text-ink outline-none transition placeholder:text-faint focus:border-accent focus-visible:ring-2 focus-visible:ring-accent"
+            />
+            <p className="mt-2 text-[11px] leading-5 text-faint">
+              支持 GitHub Release 列表/单个 Release JSON、版本信息 JSON 或纯版本号文本。留空使用默认更新源。
+            </p>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={checking}
+                onClick={async () => {
+                  setChecking(true);
+                  setCheckMessage("");
+                  const result = await checkForUpdate(
+                    settings.updateSource,
+                    settings.updateChannel ?? "stable",
+                  );
+                  setChecking(false);
+                  if (result.error) {
+                    setCheckMessage(result.error);
+                    return;
+                  }
+                  if (result.info) {
+                    onUpdateInfo?.(result.info);
+                    setCheckMessage(
+                      isNewerVersion(result.info.version, APP_VERSION)
+                        ? `发现新版本 v${result.info.version}`
+                        : `当前已是最新版本（更新源最新为 v${result.info.version}）。`,
+                    );
+                  }
+                }}
+                className="rounded-xl bg-accent px-3 py-2 text-xs font-medium text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {checking ? "正在检查…" : "检查更新"}
+              </button>
+              {updateInfo ? (
+                <span className="text-[11px] text-muted">
+                  上次检查{updateInfo.channel
+                    ? `（${updateInfo.channel === "beta" ? "预览版" : "正式版"}）`
+                    : ""}
+                  ：v{updateInfo.version}
+                  {updateAvailable ? "（有更新）" : "（已是最新）"}
+                </span>
+              ) : null}
+            </div>
+            {checkMessage ? (
+              <p className="mt-2 text-[11px] leading-5 text-muted" role="status">
+                {checkMessage}
+              </p>
+            ) : null}
+          </section>
+
+          {updateInfo && updateAvailable ? (
+            <section
+              aria-labelledby="settings-new-version-title"
+              className="rounded-2xl border border-accent/30 bg-accent-soft/60 px-3.5 py-3"
+            >
+              <h3
+                id="settings-new-version-title"
+                className="text-sm font-medium text-ink"
+              >
+                发现新版本 v{updateInfo.version}
+              </h3>
+              {updateInfo.notes ? (
+                <p className="mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-[11px] leading-5 text-muted">
+                  {updateInfo.notes}
+                </p>
+              ) : null}
+              {updateInfo.url ? (
+                <a
+                  href={updateInfo.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-3 inline-flex rounded-xl bg-accent px-3 py-2 text-xs font-medium text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  前往下载
+                </a>
+              ) : null}
+            </section>
+          ) : null}
+
+          <div className="rounded-2xl bg-canvas px-3.5 py-3 text-[11px] leading-5 text-muted">
+            <p>
+              应用不会静默下载或自动安装更新。检查到新版本后，请手动打开下载链接，下载新的
+              APK 并安装；覆盖安装通常不会清除本机会话和服务商配置。
+            </p>
+          </div>
         </div>
       ) : (
         <div className="space-y-6 px-5 py-5">
@@ -211,6 +405,70 @@ export function SettingsDialog({
             ) : null}
           </section>
 
+          <section aria-labelledby="settings-timeout-title">
+            <h3
+              id="settings-timeout-title"
+              className="mb-3 text-xs font-semibold uppercase tracking-[0.12em] text-faint"
+            >
+              响应超时
+            </h3>
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <label
+                  htmlFor="settings-chat-idle-timeout"
+                  className="text-sm font-medium text-ink"
+                >
+                  对话等待（秒）
+                </label>
+                <input
+                  id="settings-chat-idle-timeout"
+                  type="number"
+                  min={15}
+                  max={600}
+                  step={5}
+                  value={Math.round(chatIdleTimeoutSec)}
+                  onChange={(event) => {
+                    const next = Number(event.target.value);
+                    onChange({
+                      chatIdleTimeoutSec: Number.isFinite(next)
+                        ? Math.min(600, Math.max(15, Math.round(next)))
+                        : undefined,
+                    });
+                  }}
+                  className="w-24 rounded-xl border border-line bg-canvas px-3 py-2 text-right text-sm text-ink outline-none transition focus:border-accent focus-visible:ring-2 focus-visible:ring-accent"
+                />
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <label
+                  htmlFor="settings-image-timeout"
+                  className="text-sm font-medium text-ink"
+                >
+                  生图等待（秒）
+                </label>
+                <input
+                  id="settings-image-timeout"
+                  type="number"
+                  min={30}
+                  max={1800}
+                  step={30}
+                  value={Math.round(imageTimeoutSec)}
+                  onChange={(event) => {
+                    const next = Number(event.target.value);
+                    onChange({
+                      imageTimeoutSec: Number.isFinite(next)
+                        ? Math.min(1800, Math.max(30, Math.round(next)))
+                        : undefined,
+                    });
+                  }}
+                  className="w-24 rounded-xl border border-line bg-canvas px-3 py-2 text-right text-sm text-ink outline-none transition focus:border-accent focus-visible:ring-2 focus-visible:ring-accent"
+                />
+              </div>
+            </div>
+            <p className="mt-2 text-[11px] leading-5 text-faint">
+              对话超时按“连续没有收到任何数据”计算，思考过程也算活动；生图等待覆盖一次图片请求的最长时间。
+            </p>
+          </section>
+
           <section aria-labelledby="settings-prompt-title">
             <div className="mb-2 flex items-center justify-between">
               <h3
@@ -285,6 +543,7 @@ export function SettingsDialog({
                 <button
                   type="button"
                   onClick={() => onChange({ desktopMode: false })}
+                  disabled={viewportLocked}
                   aria-pressed={!settings.desktopMode}
                   className={clsx(
                     "flex items-center justify-center gap-1.5 rounded-xl border px-2 py-2 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
@@ -299,6 +558,7 @@ export function SettingsDialog({
                 <button
                   type="button"
                   onClick={() => onChange({ desktopMode: true })}
+                  disabled={viewportLocked}
                   aria-pressed={settings.desktopMode}
                   className={clsx(
                     "flex items-center justify-center gap-1.5 rounded-xl border px-2 py-2 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
@@ -313,6 +573,9 @@ export function SettingsDialog({
               </div>
               <p className="mt-2 text-[11px] leading-5 text-faint">
                 电脑界面按桌面宽度布局，并整体缩小以适配当前屏幕；可以双指放大查看。
+                {viewportLocked
+                  ? " 正在生成回复或处理媒体，暂时不能切换界面模式。"
+                  : " 切换后应用会重新载入界面。"}
               </p>
             </section>
           )}

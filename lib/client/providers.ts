@@ -357,7 +357,7 @@ export async function fetchProviderModels(
       },
       timeoutMs: Math.min(
         CLIENT_CONFIG.modelFetchTimeoutMs,
-        CLIENT_CONFIG.upstreamTimeoutMs,
+        CLIENT_CONFIG.chatIdleTimeoutMs,
       ),
     });
   } catch {

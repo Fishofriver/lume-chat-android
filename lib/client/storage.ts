@@ -3,10 +3,12 @@ import { Capacitor, registerPlugin, SystemBars, SystemBarsStyle } from "@capacit
 import type {
   ApiChatMessage,
   ChatMessage,
+  ChatTiming,
   Conversation,
   Role,
   Settings,
   Theme,
+  UpdateChannel,
 } from "@/lib/types";
 
 export const CHAT_STORAGE_KEY = "lume.chat.v1";
@@ -58,6 +60,7 @@ function sanitizeMessage(value: unknown): ChatMessage | null {
   const role = value.role;
   if (typeof role !== "string" || !ROLES.includes(role as Role)) return null;
   const content = typeof value.content === "string" ? value.content : "";
+  const reasoning = typeof value.reasoning === "string" ? value.reasoning : "";
   let status = typeof value.status === "string" ? value.status : "done";
   if (!STATUSES.includes(status as (typeof STATUSES)[number])) status = "done";
   // A tab closed mid-stream should not restore a permanently "generating"
@@ -99,19 +102,50 @@ function sanitizeMessage(value: unknown): ChatMessage | null {
           bytes: typeof item.bytes === "number" ? item.bytes : 0,
         }))
     : [];
-  if (role === "assistant" && !content.trim() && files.length === 0 && status !== "error") return null;
+  if (
+    role === "assistant" &&
+    !content.trim() &&
+    files.length === 0 &&
+    !reasoning.trim() &&
+    status !== "error"
+  ) {
+    return null;
+  }
   if (role === "user" && !content.trim() && attachments.length === 0) return null;
   const createdAt =
     typeof value.createdAt === "number" && Number.isFinite(value.createdAt)
       ? value.createdAt
       : Date.now();
+  let timing: ChatTiming | undefined;
+  if (isRecord(value.timing)) {
+    const total = value.timing.totalMs;
+    if (typeof total === "number" && Number.isFinite(total)) {
+      timing = {
+        firstByteMs:
+          typeof value.timing.firstByteMs === "number" &&
+          Number.isFinite(value.timing.firstByteMs)
+            ? value.timing.firstByteMs
+            : null,
+        firstDeltaMs:
+          typeof value.timing.firstDeltaMs === "number" &&
+          Number.isFinite(value.timing.firstDeltaMs)
+            ? value.timing.firstDeltaMs
+            : null,
+        totalMs: total,
+      };
+    }
+  }
   return {
     id: typeof value.id === "string" && value.id ? value.id : newId(),
     role: role as Role,
     content,
+    ...(reasoning ? { reasoning } : {}),
     createdAt,
     status: status as ChatMessage["status"],
     error: typeof value.error === "string" ? value.error : undefined,
+    ...(value.interrupted === true ? { interrupted: true } : {}),
+    ...(value.interjected === true ? { interjected: true } : {}),
+    ...(timing ? { timing } : {}),
     ...(files.length > 0 ? { files } : {}),
     ...(attachments.length > 0 ? { attachments } : {}),
   };
@@ -197,6 +231,30 @@ export function loadSettings(): Settings {
           settings.temperature = Math.min(2, Math.max(0, parsed.temperature));
         }
         if (typeof parsed.systemPrompt === "string") settings.systemPrompt = parsed.systemPrompt;
+        if (
+          typeof parsed.chatIdleTimeoutSec === "number" &&
+          Number.isFinite(parsed.chatIdleTimeoutSec)
+        ) {
+          settings.chatIdleTimeoutSec = Math.min(
+            600,
+            Math.max(15, Math.round(parsed.chatIdleTimeoutSec)),
+          );
+        }
+        if (
+          typeof parsed.imageTimeoutSec === "number" &&
+          Number.isFinite(parsed.imageTimeoutSec)
+        ) {
+          settings.imageTimeoutSec = Math.min(
+            1800,
+            Math.max(30, Math.round(parsed.imageTimeoutSec)),
+          );
+        }
+        if (typeof parsed.updateSource === "string") {
+          settings.updateSource = parsed.updateSource.trim().slice(0, 500);
+        }
+        if (parsed.updateChannel === "stable" || parsed.updateChannel === "beta") {
+          settings.updateChannel = parsed.updateChannel as UpdateChannel;
+        }
         if (typeof parsed.theme === "string" && THEMES.includes(parsed.theme as Theme)) {
           settings.theme = parsed.theme as Theme;
         }
