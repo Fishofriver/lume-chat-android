@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, type KeyboardEvent } from "react";
+import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
 import {
   FileSpreadsheet,
   FileText,
@@ -34,6 +34,7 @@ interface ComposerProps {
   onAddAttachments: (files: FileList | null) => void;
   onPickAttachments?: () => void;
   onRemoveAttachment: (fileId: string) => void;
+  modelSelector?: ReactNode;
 }
 
 const ATTACHMENT_ACCEPT =
@@ -70,6 +71,7 @@ export function Composer({
   onAddAttachments,
   onPickAttachments,
   onRemoveAttachment,
+  modelSelector,
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const attachmentInputRef = useRef<HTMLInputElement>(null);
@@ -271,6 +273,11 @@ export function Composer({
               )}
             </div>
           </div>
+          {modelSelector ? (
+            <div className="border-t border-line/60 px-3 py-2 sm:px-4">
+              {modelSelector}
+            </div>
+          ) : null}
         </div>
         <p className="mt-2 text-center text-[11px] leading-5 text-faint">
           Lume 可能会出错，请核对重要信息。

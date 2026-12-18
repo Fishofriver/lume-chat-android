@@ -1,0 +1,788 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import {
+  Archive,
+  Cpu,
+  Download,
+  ExternalLink,
+  Info,
+  Palette,
+  RefreshCw,
+  Share2,
+  ShieldCheck,
+  SlidersHorizontal,
+  Trash2,
+} from "lucide-react";
+import { clsx } from "clsx";
+
+import { FullScreenPage } from "@/components/FullScreenPage";
+import { ModelSelect } from "@/components/ModelSelect";
+import { ProviderManager } from "@/components/ProviderManager";
+import { findSelectedModel } from "@/lib/model-selection";
+import { APP_AUTHOR, APP_VERSION, DEFAULT_UPDATE_SOURCE, UPDATE_CHANNEL_OPTIONS } from "@/lib/client/app-info";
+import { CLIENT_CONFIG } from "@/lib/client/config";
+import { REPLY_STYLE_OPTIONS } from "@/lib/client/presets";
+import { saveMediaToDownloads } from "@/lib/client/media-service";
+import { mediaFileDisplayName, shareMediaFile } from "@/lib/client/media-library";
+import { checkForUpdate, isNewerVersion, saveUpdateInfo, type UpdateInfo } from "@/lib/client/update";
+import type {
+  Conversation,
+  MediaLibraryItem,
+  ModelsResponse,
+  PermissionPolicy,
+  Settings,
+} from "@/lib/types";
+
+export type SettingsGroup =
+  | "appearance"
+  | "models"
+  | "presets"
+  | "archive"
+  | "permissions"
+  | "about";
+
+interface SettingsPageProps {
+  onClose: () => void;
+  initialGroup?: SettingsGroup;
+  settings: Settings;
+  onChange: (patch: Partial<Settings>) => void;
+  modelsInfo: ModelsResponse | null;
+  loadingModels: boolean;
+  isDesktop: boolean;
+  viewportLocked: boolean;
+  updateInfo: UpdateInfo | null;
+  updateAvailable: boolean;
+  onUpdateInfo: (info: UpdateInfo) => void;
+  onProvidersChanged: () => void | Promise<void>;
+  conversations: Conversation[];
+  mediaLibrary: MediaLibraryItem[];
+  skillsCount: number;
+  onOpenSkills: () => void;
+  onRestoreConversation: (id: string) => void;
+  onDeleteConversation: (id: string) => void;
+  onDeleteMediaItem: (id: string) => void;
+  onClearMediaLibrary: () => void;
+}
+
+const GROUPS: Array<{ id: SettingsGroup; label: string; icon: typeof Palette }> = [
+  { id: "appearance", label: "外观与界面", icon: Palette },
+  { id: "models", label: "模型与服务商", icon: Cpu },
+  { id: "presets", label: "Lume 预设", icon: SlidersHorizontal },
+  { id: "archive", label: "归档与媒体", icon: Archive },
+  { id: "permissions", label: "权限", icon: ShieldCheck },
+  { id: "about", label: "关于与更新", icon: Info },
+];
+
+const POLICY_OPTIONS: Array<{ value: PermissionPolicy; label: string }> = [
+  { value: "ask", label: "每次询问" },
+  { value: "always", label: "始终允许" },
+  { value: "deny", label: "禁止" },
+];
+
+function Section({
+  title,
+  children,
+}: {
+  title: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <section>
+      <h3 className="mb-2 text-xs font-semibold uppercase tracking-[0.12em] text-faint">
+        {title}
+      </h3>
+      {children}
+    </section>
+  );
+}
+
+export function SettingsPage({
+  onClose,
+  initialGroup = "appearance",
+  settings,
+  onChange,
+  modelsInfo,
+  loadingModels,
+  isDesktop,
+  viewportLocked,
+  updateInfo,
+  updateAvailable,
+  onUpdateInfo,
+  onProvidersChanged,
+  conversations,
+  mediaLibrary,
+  skillsCount,
+  onOpenSkills,
+  onRestoreConversation,
+  onDeleteConversation,
+  onDeleteMediaItem,
+  onClearMediaLibrary,
+}: SettingsPageProps) {
+  const [group, setGroup] = useState<SettingsGroup>(initialGroup);
+  const [checking, setChecking] = useState(false);
+  const [checkMessage, setCheckMessage] = useState("");
+  const [mediaNotice, setMediaNotice] = useState("");
+  const [mediaFilter, setMediaFilter] = useState<"all" | "image" | "video">("all");
+  const providers = modelsInfo?.providers ?? [];
+  const configured = modelsInfo?.configured ?? false;
+  const defaultTemperature = modelsInfo?.defaults.temperature ?? 0.7;
+  const temperature = settings.temperature ?? defaultTemperature;
+  const maxTokens = modelsInfo?.defaults.maxTokens;
+  const maxPromptChars = modelsInfo?.limits.maxSystemPromptChars ?? CLIENT_CONFIG.maxSystemPromptChars;
+  const selected = findSelectedModel(providers, settings.providerId, settings.model);
+  const chatIdleTimeoutSec = settings.chatIdleTimeoutSec ?? CLIENT_CONFIG.chatIdleTimeoutMs / 1000;
+  const imageTimeoutSec = settings.imageTimeoutSec ?? CLIENT_CONFIG.imageTimeoutMs / 1000;
+  const showDesktopToggle = !isDesktop || settings.desktopMode;
+  const archivedConversations = conversations.filter((conversation) => conversation.archived);
+  const sortedLibrary = useMemo(() => {
+    const list = [...mediaLibrary];
+    list.sort((a, b) =>
+      settings.mediaLibraryOrder === "oldest" ? a.createdAt - b.createdAt : b.createdAt - a.createdAt,
+    );
+    return list;
+  }, [mediaLibrary, settings.mediaLibraryOrder]);
+  const visibleLibrary = useMemo(
+    () => sortedLibrary.filter((item) => mediaFilter === "all" || item.kind === mediaFilter),
+    [sortedLibrary, mediaFilter],
+  );
+
+  async function handleCheckUpdate() {
+    setChecking(true);
+    setCheckMessage("");
+    const result = await checkForUpdate(settings.updateSource, settings.updateChannel ?? "stable");
+    setChecking(false);
+    if (result.error) {
+      setCheckMessage(result.error);
+      return;
+    }
+    if (result.info) {
+      saveUpdateInfo(result.info);
+      onUpdateInfo(result.info);
+      setCheckMessage(
+        isNewerVersion(result.info.version, APP_VERSION)
+          ? `发现新版本 v${result.info.version}`
+          : `当前已是最新版本（更新源最新为 v${result.info.version}）。`,
+      );
+    }
+  }
+
+  async function handleDownloadMedia(item: MediaLibraryItem) {
+    setMediaNotice("");
+    try {
+      const message = await saveMediaToDownloads(item.file);
+      setMediaNotice(message);
+    } catch (error) {
+      setMediaNotice(error instanceof Error ? error.message : "下载媒体文件失败。");
+    }
+  }
+
+  async function handleShareMedia(item: MediaLibraryItem) {
+    setMediaNotice("");
+    try {
+      await shareMediaFile(item.file);
+    } catch (error) {
+      setMediaNotice(error instanceof Error ? error.message : "分享媒体文件失败。");
+    }
+  }
+
+  return (
+    <FullScreenPage title="设置" onClose={onClose}>
+      <div className="sticky top-0 z-10 border-b border-line/70 bg-canvas/95 backdrop-blur">
+        <div role="tablist" aria-label="设置分类" className="flex gap-1 overflow-x-auto px-3 py-2 sm:justify-center">
+          {GROUPS.map((item) => {
+            const Icon = item.icon;
+            const active = item.id === group;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => {
+                  setGroup(item.id);
+                  setCheckMessage("");
+                  setMediaNotice("");
+                }}
+                className={clsx(
+                  "relative inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-3 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+                  active
+                    ? "bg-accent text-white shadow-sm"
+                    : "text-muted hover:bg-black/[0.04] hover:text-ink dark:hover:bg-white/[0.06]",
+                )}
+              >
+                <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                {item.label}
+                {item.id === "about" && updateAvailable ? (
+                  <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-danger" aria-label="有新版本" />
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="mx-auto w-full max-w-2xl space-y-6 px-4 py-5">
+        {group === "appearance" ? (
+          <>
+            <Section title="主题">
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { value: "light", label: "浅色" },
+                    { value: "dark", label: "深色" },
+                    { value: "system", label: "跟随系统" },
+                  ] as const
+                ).map((option) => (
+                  <button
+                    key={option.value}
+                    type="button"
+                    aria-pressed={settings.theme === option.value}
+                    onClick={() => onChange({ theme: option.value })}
+                    className={clsx(
+                      "h-10 rounded-xl border text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+                      settings.theme === option.value
+                        ? "border-accent bg-accent-soft text-accent"
+                        : "border-line bg-surface text-muted hover:text-ink",
+                    )}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            </Section>
+            <Section title="界面模式">
+              {showDesktopToggle ? (
+                <div className="rounded-2xl border border-line bg-surface px-3.5 py-3">
+                  <button
+                    type="button"
+                    disabled={viewportLocked}
+                    onClick={() => onChange({ desktopMode: !settings.desktopMode })}
+                    aria-pressed={settings.desktopMode}
+                    className="w-full rounded-xl bg-accent px-3 py-2.5 text-xs font-medium text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {settings.desktopMode ? "退出电脑版，回到手机界面" : "切换到电脑界面"}
+                  </button>
+                  <p className="mt-2 text-[11px] leading-5 text-faint">
+                    {viewportLocked
+                      ? "正在生成回复，结束后可切换界面模式。"
+                      : "切换后会重新载入页面以应用桌面宽度布局。"}
+                  </p>
+                </div>
+              ) : (
+                <p className="text-xs leading-5 text-muted">当前屏幕已使用宽屏布局。</p>
+              )}
+            </Section>
+          </>
+        ) : null}
+
+        {group === "models" ? (
+          <>
+            {!configured && !loadingModels ? (
+              <div className="rounded-2xl border border-amber-500/25 bg-amber-500/[0.07] px-3.5 py-3 text-xs leading-5 text-amber-700 dark:text-amber-300">
+                还没有添加服务商。在下方「服务商」中填写接口地址、API Key 和模型即可开始使用。
+              </div>
+            ) : null}
+            <Section title="默认模型">
+              <ModelSelect
+                id="settings-model"
+                providers={providers}
+                providerId={settings.providerId}
+                model={settings.model}
+                onChange={(providerId, model) => onChange({ providerId, model })}
+                disabled={loadingModels}
+                placeholder={loadingModels ? "正在读取模型…" : "尚未添加服务商"}
+                ariaLabel="选择默认模型"
+                className="h-10 w-full appearance-none rounded-xl border border-line bg-surface px-3 text-sm text-ink outline-none transition focus:border-accent focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
+              />
+              {selected ? (
+                <p className="mt-2 text-[11px] leading-5 text-muted">
+                  当前：{selected.providerName} / {selected.modelLabel}
+                </p>
+              ) : null}
+            </Section>
+            <Section title="生成参数">
+              <div className="rounded-2xl border border-line bg-surface px-3.5 py-3">
+                <div className="flex items-center justify-between gap-3">
+                  <label htmlFor="settings-temperature" className="text-sm font-medium text-ink">
+                    温度
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onChange({ temperature: undefined })}
+                      className="rounded-lg px-2 py-1 text-[11px] text-muted transition hover:bg-black/5 hover:text-ink dark:hover:bg-white/10"
+                    >
+                      用默认值
+                    </button>
+                    <span className="w-9 text-right font-mono text-xs text-muted">
+                      {temperature.toFixed(1)}
+                    </span>
+                  </div>
+                </div>
+                <input
+                  id="settings-temperature"
+                  type="range"
+                  min={0}
+                  max={2}
+                  step={0.1}
+                  value={temperature}
+                  onChange={(event) => onChange({ temperature: Number(event.target.value) })}
+                  className="mt-2 h-2 w-full cursor-pointer accent-[rgb(var(--accent))]"
+                />
+                {maxTokens ? (
+                  <p className="mt-2 text-[11px] leading-5 text-muted">
+                    单次回复上限：{maxTokens.toLocaleString()} tokens（内置默认）
+                  </p>
+                ) : null}
+              </div>
+            </Section>
+            <Section title="超时设置">
+              <div className="space-y-3 rounded-2xl border border-line bg-surface px-3.5 py-3">
+                <label className="flex items-center justify-between gap-3 text-xs text-ink">
+                  <span>
+                    对话无响应超时（秒）
+                    <span className="mt-0.5 block text-[11px] text-faint">15–600</span>
+                  </span>
+                  <input
+                    type="number"
+                    min={15}
+                    max={600}
+                    value={chatIdleTimeoutSec}
+                    onChange={(event) => {
+                      const value = Number(event.target.value);
+                      if (!Number.isFinite(value)) return;
+                      onChange({ chatIdleTimeoutSec: Math.min(600, Math.max(15, Math.round(value))) });
+                    }}
+                    className="h-9 w-24 rounded-xl border border-line bg-canvas px-2 text-right text-sm text-ink outline-none focus:border-accent"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-3 text-xs text-ink">
+                  <span>
+                    图片生成超时（秒）
+                    <span className="mt-0.5 block text-[11px] text-faint">30–1800</span>
+                  </span>
+                  <input
+                    type="number"
+                    min={30}
+                    max={1800}
+                    value={imageTimeoutSec}
+                    onChange={(event) => {
+                      const value = Number(event.target.value);
+                      if (!Number.isFinite(value)) return;
+                      onChange({ imageTimeoutSec: Math.min(1800, Math.max(30, Math.round(value))) });
+                    }}
+                    className="h-9 w-24 rounded-xl border border-line bg-canvas px-2 text-right text-sm text-ink outline-none focus:border-accent"
+                  />
+                </label>
+              </div>
+            </Section>
+            <Section title="服务商">
+              <ProviderManager onProvidersChanged={onProvidersChanged} />
+            </Section>
+          </>
+        ) : null}
+
+        {group === "presets" ? (
+          <>
+            <div className="rounded-2xl border border-line/70 bg-surface/70 px-4 py-3 text-xs leading-5 text-muted">
+              系统提示词按层叠加：固定的内置安全与格式说明 → Lume 全局预设 → 回复风格 → 当前技能提示词。总长度上限 {maxPromptChars} 字符。
+            </div>
+            <Section title="Lume 全局预设">
+              <label htmlFor="settings-system-prompt" className="sr-only">
+                系统提示词
+              </label>
+              <textarea
+                id="settings-system-prompt"
+                value={settings.systemPrompt}
+                onChange={(event) => onChange({ systemPrompt: event.target.value })}
+                maxLength={maxPromptChars}
+                rows={6}
+                placeholder="留空则使用内置默认提示词。"
+                className="w-full resize-y rounded-2xl border border-line bg-surface px-3.5 py-3 text-sm leading-6 text-ink outline-none placeholder:text-faint focus:border-accent focus-visible:ring-2 focus-visible:ring-accent"
+              />
+              <p className="mt-2 text-[11px] leading-5 text-faint">
+                例如设定你的身份、语气偏好或通用工作方式。当前 {settings.systemPrompt.length}/{maxPromptChars} 字符。
+              </p>
+            </Section>
+            <Section title="回复风格">
+              <div className="grid gap-2 sm:grid-cols-2">
+                {REPLY_STYLE_OPTIONS.map((option) => (
+                  <button
+                    key={option.value}
+                    type="button"
+                    aria-pressed={(settings.replyStyle ?? "default") === option.value}
+                    onClick={() => onChange({ replyStyle: option.value })}
+                    className={clsx(
+                      "rounded-xl border px-3.5 py-3 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+                      (settings.replyStyle ?? "default") === option.value
+                        ? "border-accent bg-accent-soft text-ink"
+                        : "border-line bg-surface text-ink hover:border-accent/40",
+                    )}
+                  >
+                    <span className="block text-sm font-medium">{option.label}</span>
+                    <span className="mt-1 block text-[11px] leading-5 text-muted">
+                      {option.description}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </Section>
+            <Section title="技能">
+              <div className="flex items-center justify-between gap-3 rounded-2xl border border-line bg-surface px-3.5 py-3">
+                <div className="text-xs leading-5 text-muted">
+                  已配置 <span className="font-medium text-ink">{skillsCount}</span> 个技能。
+                  技能会在消息以 /技能名 开头或包含关键词时自动附加提示词。
+                </div>
+                <button
+                  type="button"
+                  onClick={onOpenSkills}
+                  className="shrink-0 rounded-xl bg-accent px-3 py-2 text-xs font-medium text-white transition hover:brightness-110"
+                >
+                  管理技能
+                </button>
+              </div>
+            </Section>
+          </>
+        ) : null}
+
+        {group === "archive" ? (
+          <>
+            <Section title="已归档对话">
+              {archivedConversations.length === 0 ? (
+                <p className="text-xs leading-5 text-muted">还没有归档的对话。</p>
+              ) : (
+                <ul className="space-y-1.5">
+                  {archivedConversations.map((conversation) => (
+                    <li
+                      key={conversation.id}
+                      className="flex items-center gap-2 rounded-xl border border-line bg-surface px-3 py-2.5"
+                    >
+                      <span className="min-w-0 flex-1 truncate text-sm text-ink">
+                        {conversation.title}
+                      </span>
+                      <span className="shrink-0 rounded-full bg-black/[0.05] px-2 py-0.5 text-[10px] text-muted dark:bg-white/[0.08]">
+                        {conversation.kind === "image" ? "生图" : conversation.kind === "video" ? "生视频" : "对话"}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onRestoreConversation(conversation.id)}
+                        className="shrink-0 rounded-lg border border-line px-2.5 py-1.5 text-[11px] font-medium text-ink transition hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                      >
+                        恢复
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (window.confirm(`永久删除归档对话「${conversation.title}」？`)) {
+                            onDeleteConversation(conversation.id);
+                          }
+                        }}
+                        aria-label={`删除归档对话：${conversation.title}`}
+                        className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-muted transition hover:bg-danger/10 hover:text-danger"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Section>
+            <Section title="全局媒体库">
+              <div className="rounded-2xl border border-line bg-surface px-3.5 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-xs leading-5 text-muted">
+                    图片与视频保存在独立媒体库中，删除对话不会删除这里的媒体。共 {mediaLibrary.length} 项
+                    {mediaFilter !== "all"
+                      ? `（${mediaFilter === "image" ? "图片" : "视频"} ${visibleLibrary.length} 项）`
+                      : ""}
+                    。
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <select
+                      aria-label="媒体库排序"
+                      value={settings.mediaLibraryOrder ?? "newest"}
+                      onChange={(event) =>
+                        onChange({
+                          mediaLibraryOrder: event.target.value === "oldest" ? "oldest" : "newest",
+                        })
+                      }
+                      className="h-8 rounded-lg border border-line bg-canvas px-2 text-[11px] text-ink outline-none focus:border-accent"
+                    >
+                      <option value="newest">最新优先</option>
+                      <option value="oldest">最早优先</option>
+                    </select>
+                    {mediaLibrary.length > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (window.confirm("清空全局媒体库？对话里的媒体文件不会被删除。")) {
+                            onClearMediaLibrary();
+                          }
+                        }}
+                        className="h-8 rounded-lg border border-line px-2.5 text-[11px] font-medium text-danger transition hover:bg-danger/10"
+                      >
+                        清空媒体库
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+                <div className="mt-2.5 flex items-center gap-1.5">
+                  {(
+                    [
+                      ["all", `全部 ${mediaLibrary.length}`],
+                      [
+                        "image",
+                        `图片 ${mediaLibrary.filter((item) => item.kind === "image").length}`,
+                      ],
+                      [
+                        "video",
+                        `视频 ${mediaLibrary.filter((item) => item.kind === "video").length}`,
+                      ],
+                    ] as const
+                  ).map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      onClick={() => setMediaFilter(value)}
+                      className={`h-7 rounded-lg border px-2.5 text-[11px] font-medium transition ${
+                        mediaFilter === value
+                          ? "border-accent/50 bg-accent/10 text-accent"
+                          : "border-line text-muted hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {mediaNotice ? (
+                  <p role="status" className="mt-2 text-[11px] leading-5 text-muted">
+                    {mediaNotice}
+                  </p>
+                ) : null}
+                {visibleLibrary.length === 0 ? (
+                  <p className="mt-3 text-xs leading-5 text-faint">
+                    {mediaLibrary.length === 0
+                      ? "还没有保存的图片或视频。"
+                      : "该分类下还没有保存的媒体。"}
+                  </p>
+                ) : (
+                  <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                    {visibleLibrary.map((item) => (
+                      <div
+                        key={item.id}
+                        className="overflow-hidden rounded-xl border border-line bg-canvas"
+                      >
+                        <div className="aspect-square bg-black/5 dark:bg-white/5">
+                          {item.kind === "video" ? (
+                            <video
+                              src={item.file.url}
+                              controls
+                              playsInline
+                              preload="metadata"
+                              className="h-full w-full object-cover"
+                            />
+                          ) : (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={item.file.url}
+                              alt={item.prompt ?? "Lume 生成的图片"}
+                              className="h-full w-full object-cover"
+                              loading="lazy"
+                            />
+                          )}
+                        </div>
+                        <div className="space-y-1.5 p-2">
+                          <p className="line-clamp-2 text-[11px] leading-4 text-muted" title={item.prompt}>
+                            {item.prompt || mediaFileDisplayName(item.file)}
+                          </p>
+                          <div className="flex items-center justify-between gap-1">
+                            <div className="flex items-center gap-0.5">
+                              <button
+                                type="button"
+                                onClick={() => void handleDownloadMedia(item)}
+                                aria-label="下载媒体文件"
+                                title="下载"
+                                className="grid h-7 w-7 place-items-center rounded-lg text-muted transition hover:bg-black/5 hover:text-ink dark:hover:bg-white/10"
+                              >
+                                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleShareMedia(item)}
+                                aria-label="分享媒体文件"
+                                title="分享"
+                                className="grid h-7 w-7 place-items-center rounded-lg text-muted transition hover:bg-black/5 hover:text-ink dark:hover:bg-white/10"
+                              >
+                                <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteMediaItem(item.id)}
+                              aria-label="从媒体库删除"
+                              title="从媒体库删除"
+                              className="grid h-7 w-7 place-items-center rounded-lg text-muted transition hover:bg-danger/10 hover:text-danger"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </Section>
+          </>
+        ) : null}
+
+        {group === "permissions" ? (
+          <Section title="高级权限">
+            <div className="space-y-3 rounded-2xl border border-line bg-surface px-3.5 py-3">
+              <p className="text-xs leading-5 text-muted">
+                文件调用与修改权限用于后续的本地文件操作能力。当前先保存你的偏好，权限确认面板会在功能接入后生效。
+              </p>
+              <label className="flex items-center justify-between gap-3 text-xs text-ink">
+                读取本地文件
+                <select
+                  value={settings.fileReadPolicy ?? "ask"}
+                  onChange={(event) =>
+                    onChange({ fileReadPolicy: event.target.value as PermissionPolicy })
+                  }
+                  className="h-9 rounded-xl border border-line bg-canvas px-2 text-xs text-ink outline-none focus:border-accent"
+                >
+                  {POLICY_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="flex items-center justify-between gap-3 text-xs text-ink">
+                修改与保存文件
+                <select
+                  value={settings.fileWritePolicy ?? "ask"}
+                  onChange={(event) =>
+                    onChange({ fileWritePolicy: event.target.value as PermissionPolicy })
+                  }
+                  className="h-9 rounded-xl border border-line bg-canvas px-2 text-xs text-ink outline-none focus:border-accent"
+                >
+                  {POLICY_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <p className="text-[11px] leading-5 text-faint">
+                应用目前仅通过系统文件选择器（SAF）读取你主动选择的附件，并保存到系统下载目录；不需要申请所有文件访问权限。
+              </p>
+            </div>
+          </Section>
+        ) : null}
+
+        {group === "about" ? (
+          <>
+            <Section title="当前版本">
+              <div className="rounded-2xl border border-line bg-surface px-3.5 py-3 text-sm">
+                <p className="font-medium text-ink">Lume Chat v{APP_VERSION}</p>
+                <p className="mt-1 text-[11px] leading-5 text-muted">作者：{APP_AUTHOR}</p>
+              </div>
+            </Section>
+            <Section title="更新源与检查更新">
+              <div className="mb-3">
+                <label
+                  htmlFor="settings-update-channel"
+                  className="mb-1 block text-[11px] font-medium text-muted"
+                >
+                  版本渠道
+                </label>
+                <select
+                  id="settings-update-channel"
+                  value={settings.updateChannel ?? "stable"}
+                  onChange={(event) =>
+                    onChange({ updateChannel: event.target.value === "beta" ? "beta" : "stable" })
+                  }
+                  className="w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-xs leading-5 text-ink outline-none transition focus:border-accent focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  {UPDATE_CHANNEL_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}（{option.hint}）
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-2 text-[11px] leading-5 text-faint">
+                  默认 GitHub 源会按渠道筛选：正式版只看非预发布，预览版包含预发布。
+                </p>
+              </div>
+              <label htmlFor="settings-update-source" className="sr-only">
+                更新源地址
+              </label>
+              <input
+                id="settings-update-source"
+                type="url"
+                value={settings.updateSource ?? ""}
+                onChange={(event) => onChange({ updateSource: event.target.value })}
+                placeholder={DEFAULT_UPDATE_SOURCE}
+                className="w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-xs leading-5 text-ink outline-none transition placeholder:text-faint focus:border-accent focus-visible:ring-2 focus-visible:ring-accent"
+              />
+              <p className="mt-2 text-[11px] leading-5 text-faint">
+                支持 GitHub Release 列表/单个 Release JSON、版本信息 JSON 或纯版本号文本。留空使用默认更新源。
+              </p>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={checking}
+                  onClick={() => void handleCheckUpdate()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3 py-2 text-xs font-medium text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <RefreshCw className={clsx("h-3.5 w-3.5", checking && "animate-spin")} aria-hidden="true" />
+                  {checking ? "正在检查…" : "检查更新"}
+                </button>
+                {updateInfo ? (
+                  <span className="text-[11px] text-muted">
+                    上次检查{updateInfo.channel
+                      ? `（${updateInfo.channel === "beta" ? "预览版" : "正式版"}）`
+                      : ""}
+                    ：v{updateInfo.version}
+                    {updateAvailable ? "（有更新）" : "（已是最新）"}
+                  </span>
+                ) : null}
+              </div>
+              {checkMessage ? (
+                <p className="mt-2 text-[11px] leading-5 text-muted" role="status">
+                  {checkMessage}
+                </p>
+              ) : null}
+            </Section>
+            {updateInfo && updateAvailable ? (
+              <section className="rounded-2xl border border-accent/30 bg-accent-soft/60 px-3.5 py-3">
+                <h3 className="text-sm font-medium text-ink">发现新版本 v{updateInfo.version}</h3>
+                {updateInfo.notes ? (
+                  <p className="mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-[11px] leading-5 text-muted">
+                    {updateInfo.notes}
+                  </p>
+                ) : null}
+                {updateInfo.url ? (
+                  <a
+                    href={updateInfo.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-accent px-3 py-2 text-xs font-medium text-white transition hover:brightness-110"
+                  >
+                    前往下载
+                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  </a>
+                ) : null}
+              </section>
+            ) : null}
+            <div className="rounded-2xl bg-surface px-3.5 py-3 text-[11px] leading-5 text-muted">
+              应用不会静默下载或自动安装更新。检查到新版本后，请手动打开下载链接下载新的 APK 并安装；覆盖安装通常不会清除本机会话和服务商配置。
+            </div>
+          </>
+        ) : null}
+      </div>
+    </FullScreenPage>
+  );
+}

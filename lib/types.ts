@@ -29,6 +29,8 @@ export interface ChatMessage {
   interrupted?: boolean;
   /** A user message sent while the previous reply was still streaming. */
   interjected?: boolean;
+  /** Skill used for this user message, if any. */
+  skillId?: string;
   timing?: ChatTiming;
   files?: ChatFile[];
   attachments?: ChatFile[];
@@ -36,11 +38,72 @@ export interface ChatMessage {
 
 export interface Conversation {
   id: string;
+  kind: ConversationKind;
   title: string;
   createdAt: number;
   updatedAt: number;
+  archived?: boolean;
   messages: ChatMessage[];
+  /** Image/video generation turns (empty for chat conversations). */
+  turns: MediaTurn[];
 }
+
+export type ConversationKind = "chat" | "image" | "video";
+
+export interface MediaTurnReference {
+  id?: string;
+  url: string;
+  fullUrl?: string;
+  name?: string;
+  label?: string;
+}
+
+export interface MediaTurn {
+  id: string;
+  role: Role;
+  createdAt: number;
+  text?: string;
+  prompt?: string;
+  files?: MediaFile[];
+  providerName?: string;
+  modelId?: string;
+  error?: string;
+  note?: string;
+  refCount?: number;
+  referenceImages?: MediaTurnReference[];
+}
+
+export interface MediaLibraryItem {
+  id: string;
+  kind: "image" | "video";
+  file: MediaFile;
+  prompt?: string;
+  note?: string;
+  providerName?: string;
+  modelId?: string;
+  conversationId?: string;
+  createdAt: number;
+}
+
+export interface Skill {
+  id: string;
+  name: string;
+  description: string;
+  prompt: string;
+  keywords: string[];
+  defaultProviderId?: string;
+  defaultModel?: string;
+  /** Plugins this skill depends on (for example virtual runtime / LibreOffice). */
+  requiredPlugins?: string[];
+  builtin?: boolean;
+  enabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type ReplyStyle = "default" | "concise" | "detailed" | "friendly";
+
+export type PermissionPolicy = "ask" | "always" | "deny";
 
 export type Theme = "light" | "dark" | "system";
 
@@ -63,6 +126,13 @@ export interface Settings {
   updateSource?: string;
   /** Which release channel to check for updates. */
   updateChannel?: UpdateChannel;
+  /** Reply style preset layered into the system prompt. */
+  replyStyle?: ReplyStyle;
+  /** How file read/modify capabilities ask for permission (Stage 3). */
+  fileReadPolicy?: PermissionPolicy;
+  fileWritePolicy?: PermissionPolicy;
+  /** Sort order of the global media library. */
+  mediaLibraryOrder?: "newest" | "oldest";
   systemPrompt: string;
   theme: Theme;
   /** Force a desktop-width layout and fit it to the current screen. */

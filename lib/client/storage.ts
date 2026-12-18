@@ -5,6 +5,9 @@ import type {
   ChatMessage,
   ChatTiming,
   Conversation,
+  ConversationKind,
+  PermissionPolicy,
+  ReplyStyle,
   Role,
   Settings,
   Theme,
@@ -44,14 +47,20 @@ export function titleFromText(text: string): string {
   return characters.length > 32 ? `${characters.slice(0, 32).join("")}…` : value;
 }
 
-export function createConversation(title = "新对话"): Conversation {
+export function createConversation(
+  title = "新对话",
+  kind: ConversationKind = "chat",
+): Conversation {
   const now = Date.now();
   return {
     id: newId(),
+    kind,
     title,
     createdAt: now,
     updatedAt: now,
+    archived: false,
     messages: [],
+    turns: [],
   };
 }
 
@@ -145,6 +154,9 @@ function sanitizeMessage(value: unknown): ChatMessage | null {
     error: typeof value.error === "string" ? value.error : undefined,
     ...(value.interrupted === true ? { interrupted: true } : {}),
     ...(value.interjected === true ? { interjected: true } : {}),
+    ...(typeof value.skillId === "string" && value.skillId
+      ? { skillId: value.skillId }
+      : {}),
     ...(timing ? { timing } : {}),
     ...(files.length > 0 ? { files } : {}),
     ...(attachments.length > 0 ? { attachments } : {}),
@@ -170,7 +182,16 @@ function sanitizeConversation(value: unknown): Conversation | null {
     typeof value.updatedAt === "number" && Number.isFinite(value.updatedAt)
       ? value.updatedAt
       : now;
-  return { id: value.id, title, createdAt, updatedAt, messages };
+  return {
+    id: value.id,
+    kind: "chat",
+    title,
+    createdAt,
+    updatedAt,
+    archived: value.archived === true,
+    messages,
+    turns: [],
+  };
 }
 
 export function loadChatState(): { conversations: Conversation[]; activeId: string } {
@@ -187,7 +208,7 @@ export function loadChatState(): { conversations: Conversation[]; activeId: stri
           conversations.some((conversation) => conversation.id === parsed.activeId)
             ? parsed.activeId
             : conversations[0].id;
-        return { conversations, activeId };
+  return { conversations, activeId };
       }
     }
   } catch {
@@ -254,6 +275,21 @@ export function loadSettings(): Settings {
         }
         if (parsed.updateChannel === "stable" || parsed.updateChannel === "beta") {
           settings.updateChannel = parsed.updateChannel as UpdateChannel;
+        }
+        if (
+          parsed.replyStyle === "default" ||
+          parsed.replyStyle === "concise" ||
+          parsed.replyStyle === "detailed" ||
+          parsed.replyStyle === "friendly"
+        ) {
+          settings.replyStyle = parsed.replyStyle as ReplyStyle;
+        }
+        const isPolicy = (value: unknown): value is PermissionPolicy =>
+          value === "ask" || value === "always" || value === "deny";
+        if (isPolicy(parsed.fileReadPolicy)) settings.fileReadPolicy = parsed.fileReadPolicy;
+        if (isPolicy(parsed.fileWritePolicy)) settings.fileWritePolicy = parsed.fileWritePolicy;
+        if (parsed.mediaLibraryOrder === "newest" || parsed.mediaLibraryOrder === "oldest") {
+          settings.mediaLibraryOrder = parsed.mediaLibraryOrder;
         }
         if (typeof parsed.theme === "string" && THEMES.includes(parsed.theme as Theme)) {
           settings.theme = parsed.theme as Theme;

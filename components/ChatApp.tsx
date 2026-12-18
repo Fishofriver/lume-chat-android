@@ -18,16 +18,28 @@ import { MediaStudio } from "@/components/MediaStudio";
 import { MessageList } from "@/components/MessageList";
 import { ModeTabs } from "@/components/ModeTabs";
 import { Modal } from "@/components/Modal";
-import { SettingsDialog } from "@/components/SettingsDialog";
+import { ModelSelect } from "@/components/ModelSelect";
+import { PluginsPage } from "@/components/PluginsPage";
+import { SettingsPage, type SettingsGroup } from "@/components/SettingsPage";
 import { Sidebar } from "@/components/Sidebar";
+import { SkillsPage } from "@/components/SkillsPage";
 import { TopBar } from "@/components/TopBar";
 import { APP_VERSION } from "@/lib/client/app-info";
 import { streamChat } from "@/lib/client/chat";
 import { CLIENT_CONFIG } from "@/lib/client/config";
 import { registerEphemeralAttachment, unregisterEphemeralAttachment } from "@/lib/client/attachments";
+import {
+  createConversationOfKind,
+  loadUnifiedConversations,
+  saveUnifiedConversations,
+  type ActiveByKind,
+} from "@/lib/client/conversations";
 import { LumeFiles, toChatAttachment } from "@/lib/client/files";
+import { loadMediaLibrary, saveMediaLibrary } from "@/lib/client/media-library";
 import { getMediaModelsResponse } from "@/lib/client/media-models";
+import { buildSystemPrompt } from "@/lib/client/presets";
 import { getModelsResponse } from "@/lib/client/providers";
+import { loadSkills, matchSkillTrigger, saveSkills } from "@/lib/client/skills";
 import {
   checkForUpdate,
   isNewerVersion,
@@ -40,12 +52,9 @@ import { findSelectedModel, firstSelection } from "@/lib/model-selection";
 import {
   applyTheme,
   applyViewportMode,
-  createConversation,
   getOrCreateSessionId,
-  loadChatState,
   loadSettings,
   newId,
-  saveChatState,
   saveSettings,
   titleFromText,
   toApiMessages,
@@ -57,9 +66,13 @@ import type {
   ChatFile,
   ChatMessage,
   Conversation,
+  MediaFile,
+  MediaLibraryItem,
+  MediaTurn,
   MediaModelsResponse,
   ModelsResponse,
   Settings,
+  Skill,
 } from "@/lib/types";
 
 interface GenerationState {
@@ -70,7 +83,11 @@ interface GenerationState {
 export default function ChatApp() {
   const [hydrated, setHydrated] = useState(false);
   const [conversations, setConversations] = useState<Conversation[]>([]);
-  const [activeId, setActiveId] = useState("");
+  const [activeByKind, setActiveByKind] = useState<ActiveByKind>({
+    chat: "",
+    image: "",
+    video: "",
+  });
   const [settings, setSettings] = useState<Settings>({
     providerId: "",
     model: "",
@@ -94,8 +111,10 @@ export default function ChatApp() {
   const [generating, setGenerating] = useState<GenerationState | null>(null);
   const [nearBottom, setNearBottom] = useState(true);
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<"models" | "providers">("models");
+  const [page, setPage] = useState<"settings" | "plugins" | "skills" | null>(null);
+  const [settingsGroup, setSettingsGroup] = useState<SettingsGroup>("appearance");
+  const [mediaLibrary, setMediaLibrary] = useState<MediaLibraryItem[]>([]);
+  const [skills, setSkills] = useState<Skill[]>([]);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [liveStatus, setLiveStatus] = useState("");
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
@@ -106,20 +125,28 @@ export default function ChatApp() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const nearBottomRef = useRef(true);
-  const chatSnapshotRef = useRef<{ conversations: Conversation[]; activeId: string }>({
+  const chatSnapshotRef = useRef<{
+    conversations: Conversation[];
+    activeByKind: ActiveByKind;
+  }>({
     conversations: [],
-    activeId: "",
+    activeByKind: { chat: "", image: "", video: "" },
   });
 
   const sortedConversations = useMemo(
-    () => [...conversations].sort((a, b) => b.updatedAt - a.updatedAt),
+    () =>
+      conversations
+        .filter((conversation) => !conversation.archived)
+        .sort((a, b) => b.updatedAt - a.updatedAt),
     [conversations],
   );
+  const activeId = activeByKind[mode] ?? "";
   const activeConversation = useMemo(
     () => conversations.find((conversation) => conversation.id === activeId) ?? null,
     [conversations, activeId],
   );
   const activeMessages = activeConversation?.messages ?? [];
+  const activeTurns = activeConversation?.turns ?? [];
   const activeDraft = drafts[activeId] ?? "";
   const activeAttachments = pendingAttachments[activeId] ?? [];
   const activeAttachmentUploads = uploadingAttachments[activeId] ?? 0;
@@ -142,10 +169,14 @@ export default function ChatApp() {
 
   // --- local persistence ---------------------------------------------------
   useEffect(() => {
-    const chat = loadChatState();
+    const chat = loadUnifiedConversations();
     const stored = loadSettings();
+    const storedSkills = loadSkills();
+    const library = loadMediaLibrary(chat.conversations);
     setConversations(chat.conversations);
-    setActiveId(chat.activeId);
+    setActiveByKind(chat.activeByKind);
+    setSkills(storedSkills);
+    setMediaLibrary(library.items);
     setSettings(stored);
     setSessionId(getOrCreateSessionId());
     applyTheme(stored.theme);
@@ -169,20 +200,6 @@ export default function ChatApp() {
       /* Navigation mode persistence is optional. */
     }
   }, [hydrated, mode]);
-
-  useEffect(() => {
-    if (!hydrated) return;
-    if (conversations.length === 0) {
-      const conversation = createConversation();
-      setConversations([conversation]);
-      setActiveId(conversation.id);
-      return;
-    }
-    if (!conversations.some((conversation) => conversation.id === activeId)) {
-      const next = [...conversations].sort((a, b) => b.updatedAt - a.updatedAt)[0];
-      setActiveId(next.id);
-    }
-  }, [hydrated, conversations, activeId]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -227,31 +244,41 @@ export default function ChatApp() {
   }, [settings, hydrated]);
 
   useEffect(() => {
-    chatSnapshotRef.current = { conversations, activeId };
-  }, [conversations, activeId]);
+    chatSnapshotRef.current = { conversations, activeByKind };
+  }, [conversations, activeByKind]);
 
   useEffect(() => {
     if (!hydrated) return;
     const timer = window.setTimeout(() => {
-      saveChatState(
+      saveUnifiedConversations(
         chatSnapshotRef.current.conversations,
-        chatSnapshotRef.current.activeId,
+        chatSnapshotRef.current.activeByKind,
       );
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [conversations, activeId, hydrated]);
+  }, [conversations, activeByKind, hydrated]);
 
   useEffect(() => {
     if (!hydrated) return;
     const flush = () => {
-      saveChatState(
+      saveUnifiedConversations(
         chatSnapshotRef.current.conversations,
-        chatSnapshotRef.current.activeId,
+        chatSnapshotRef.current.activeByKind,
       );
     };
     window.addEventListener("pagehide", flush);
     return () => window.removeEventListener("pagehide", flush);
   }, [hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    saveMediaLibrary(mediaLibrary);
+  }, [mediaLibrary, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    saveSkills(skills);
+  }, [skills, hydrated]);
 
   // --- models / server config --------------------------------------------
   const refreshModels = useCallback(async () => {
@@ -382,13 +409,46 @@ export default function ChatApp() {
     [],
   );
 
+  function prepareGeneration(text: string, explicitSkillId?: string | null) {
+    const triggered = explicitSkillId
+      ? (() => {
+          const skill = skills.find((item) => item.id === explicitSkillId);
+          return skill ? { skill, content: text } : matchSkillTrigger(text, skills);
+        })()
+      : matchSkillTrigger(text, skills);
+    let providerId = selectedModel?.providerId ?? "";
+    let model = selectedModel?.model ?? "";
+    if (
+      triggered?.skill.defaultProviderId &&
+      triggered.skill.defaultModel &&
+      modelsInfo
+    ) {
+      const found = findSelectedModel(
+        modelsInfo.providers,
+        triggered.skill.defaultProviderId,
+        triggered.skill.defaultModel,
+      );
+      if (found) {
+        providerId = found.providerId;
+        model = found.model;
+      }
+    }
+    const systemPrompt = buildSystemPrompt({
+      globalPrompt: settings.systemPrompt,
+      replyStyle: settings.replyStyle,
+      skill: triggered?.skill ?? null,
+    });
+    return { providerId, model, systemPrompt, skill: triggered?.skill ?? null };
+  }
+
   async function runGeneration(
     conversationId: string,
     assistantId: string,
     apiMessages: ApiChatMessage[],
+    overrides?: { providerId: string; model: string; systemPrompt: string },
   ) {
-    const providerId = selectedModel?.providerId ?? "";
-    const model = selectedModel?.model ?? "";
+    const providerId = overrides?.providerId || (selectedModel?.providerId ?? "");
+    const model = overrides?.model || (selectedModel?.model ?? "");
     if (!sessionId || !modelsInfo?.configured || !providerId || !model) {
       patchMessage(conversationId, assistantId, (message) => ({
         ...message,
@@ -421,7 +481,7 @@ export default function ChatApp() {
           model,
           temperature:
             settings.temperature ?? modelsInfo.defaults.temperature,
-          systemPrompt: settings.systemPrompt,
+          systemPrompt: overrides?.systemPrompt ?? settings.systemPrompt,
         },
         {
           signal: controller.signal,
@@ -669,6 +729,9 @@ export default function ChatApp() {
     const text = activeDraft.trim();
     const attachments = activeAttachments;
     if (!text && attachments.length === 0) return;
+    const triggered = text ? matchSkillTrigger(text, skills) : null;
+    const userContent = triggered ? triggered.content : text;
+    const triggeredSkill = triggered?.skill ?? null;
     const interjecting = activeGenerating && generating !== null;
     if (interjecting) abortRef.current?.abort();
 
@@ -684,10 +747,11 @@ export default function ChatApp() {
     const userMessage: ChatMessage = {
       id: newId(),
       role: "user",
-      content: text,
+      content: userContent,
       createdAt: now,
       status: "done",
       ...(interjecting ? { interjected: true } : {}),
+      ...(triggeredSkill ? { skillId: triggeredSkill.id } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
     };
     const assistantMessage: ChatMessage = {
@@ -712,7 +776,7 @@ export default function ChatApp() {
           ? {
               ...conversation,
               title: shouldTitle
-                ? titleFromText(text || attachments[0]?.name || "附件对话")
+                ? titleFromText(userContent || attachments[0]?.name || "附件对话")
                 : conversation.title,
               messages: updatedMessages,
               updatedAt: now,
@@ -732,7 +796,13 @@ export default function ChatApp() {
     nearBottomRef.current = true;
     setNearBottom(true);
     const apiMessages = toApiMessages(updatedMessages);
-    void runGeneration(activeConversation.id, assistantMessage.id, apiMessages);
+    const generation = prepareGeneration(userContent, triggeredSkill?.id ?? null);
+    void runGeneration(
+      activeConversation.id,
+      assistantMessage.id,
+      apiMessages,
+      generation,
+    );
   }
 
   function handleStop() {
@@ -753,6 +823,9 @@ export default function ChatApp() {
     const prior = messages.slice(0, -1);
     const lastUser = prior[prior.length - 1];
     if (!lastUser || lastUser.role !== "user") return;
+    const triggeredSkill = lastUser.skillId
+      ? skills.find((skill) => skill.id === lastUser.skillId) ?? null
+      : matchSkillTrigger(lastUser.content, skills)?.skill ?? null;
 
     const assistantMessage: ChatMessage = {
       id: newId(),
@@ -771,7 +844,13 @@ export default function ChatApp() {
     );
     setNearBottom(true);
     const apiMessages = toApiMessages(prior);
-    void runGeneration(activeConversation.id, assistantMessage.id, apiMessages);
+    const generation = prepareGeneration(lastUser.content, triggeredSkill?.id ?? null);
+    void runGeneration(
+      activeConversation.id,
+      assistantMessage.id,
+      apiMessages,
+      generation,
+    );
   }
 
   function handleEditSubmit(messageId: string, content: string) {
@@ -782,14 +861,18 @@ export default function ChatApp() {
     if (index === -1) return;
     const target = activeConversation.messages[index];
     if (target.role !== "user") return;
+    const triggered = matchSkillTrigger(content, skills);
+    const editedContent = triggered ? triggered.content : content;
+    const editedSkillId = triggered?.skill.id;
 
     const before = activeConversation.messages.slice(0, index);
     const editedUser: ChatMessage = {
       ...target,
-      content,
+      content: editedContent,
       createdAt: Date.now(),
       status: "done",
       error: undefined,
+      skillId: editedSkillId,
     };
     const assistantMessage: ChatMessage = {
       id: newId(),
@@ -810,7 +893,7 @@ export default function ChatApp() {
         conversation.id === activeConversation.id
           ? {
               ...conversation,
-              title: shouldRetitle ? titleFromText(content) : conversation.title,
+              title: shouldRetitle ? titleFromText(editedContent) : conversation.title,
               messages: updatedMessages,
               updatedAt: Date.now(),
             }
@@ -820,7 +903,13 @@ export default function ChatApp() {
     setDrafts((previous) => ({ ...previous, [activeConversation.id]: "" }));
     setNearBottom(true);
     const apiMessages = toApiMessages(updatedMessages);
-    void runGeneration(activeConversation.id, assistantMessage.id, apiMessages);
+    const generation = prepareGeneration(editedContent, editedSkillId ?? null);
+    void runGeneration(
+      activeConversation.id,
+      assistantMessage.id,
+      apiMessages,
+      generation,
+    );
   }
 
   // --- conversations -------------------------------------------------------
@@ -829,22 +918,31 @@ export default function ChatApp() {
   }
 
   function handleNewChat() {
-    if (busy) return;
-    if (activeConversation && activeConversation.messages.length === 0) {
+    if (busy || mediaBusy) return;
+    const emptyActive =
+      activeConversation &&
+      (mode === "chat"
+        ? activeConversation.messages.length === 0
+        : activeConversation.turns.length === 0);
+    if (emptyActive) {
       setSidebarOpen(false);
-      focusComposer();
+      if (mode === "chat") focusComposer();
       return;
     }
-    const conversation = createConversation();
+    const conversation = createConversationOfKind(mode);
     setConversations((previous) => [conversation, ...previous]);
-    setActiveId(conversation.id);
+    setActiveByKind((previous) => ({ ...previous, [mode]: conversation.id }));
     setNearBottom(true);
     setSidebarOpen(false);
-    focusComposer();
+    if (mode === "chat") focusComposer();
   }
 
   function handleSelectConversation(id: string) {
-    setActiveId(id);
+    if (mediaBusy) return;
+    const target = conversations.find((conversation) => conversation.id === id);
+    if (!target) return;
+    setActiveByKind((previous) => ({ ...previous, [target.kind]: id }));
+    if (target.kind !== mode) setMode(target.kind);
     setSidebarOpen(false);
     setNearBottom(true);
   }
@@ -859,28 +957,110 @@ export default function ChatApp() {
     );
   }
 
-  function handleDeleteConfirm() {
-    if (!deleteId) return;
-    const targetId = deleteId;
+  function removeConversation(targetId: string) {
+    const target = conversations.find((conversation) => conversation.id === targetId);
+    if (!target) return;
     if (generating?.conversationId === targetId) abortRef.current?.abort();
     const remaining = conversations.filter(
       (conversation) => conversation.id !== targetId,
     );
-
-    if (remaining.length === 0) {
-      const conversation = createConversation();
-      setConversations([conversation]);
-      setActiveId(conversation.id);
-      setNearBottom(true);
-    } else {
-      setConversations(remaining);
-      if (activeId === targetId) {
-        const next = [...remaining].sort((a, b) => b.updatedAt - a.updatedAt)[0];
-        setActiveId(next.id);
-        setNearBottom(true);
-      }
+    const sameKind = remaining
+      .filter((conversation) => conversation.kind === target.kind && !conversation.archived)
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+    let nextConversations = remaining;
+    let nextActive = activeByKind[target.kind];
+    if (sameKind.length === 0) {
+      const conversation = createConversationOfKind(target.kind);
+      nextConversations = [conversation, ...remaining];
+      nextActive = conversation.id;
+    } else if (activeId === targetId || !sameKind.some((c) => c.id === nextActive)) {
+      nextActive = sameKind[0].id;
     }
+    setConversations(nextConversations);
+    setActiveByKind((previous) => ({ ...previous, [target.kind]: nextActive }));
+    if (activeId === targetId) {
+      setMode(target.kind);
+      setNearBottom(true);
+    }
+  }
+
+  function handleDeleteConfirm() {
+    if (!deleteId) return;
+    removeConversation(deleteId);
     setDeleteId(null);
+  }
+
+  function handleArchiveConversation(id: string) {
+    const target = conversations.find((conversation) => conversation.id === id);
+    if (!target) return;
+    if (generating?.conversationId === id) abortRef.current?.abort();
+    const remaining = conversations
+      .filter(
+        (conversation) =>
+          conversation.kind === target.kind &&
+          !conversation.archived &&
+          conversation.id !== id,
+      )
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+    let nextConversations = conversations.map((conversation) =>
+      conversation.id === id ? { ...conversation, archived: true } : conversation,
+    );
+    let nextActive = activeByKind[target.kind];
+    if (activeId === id) {
+      if (remaining.length === 0) {
+        const conversation = createConversationOfKind(target.kind);
+        nextConversations = [conversation, ...nextConversations];
+        nextActive = conversation.id;
+      } else {
+        nextActive = remaining[0].id;
+      }
+      setActiveByKind((previous) => ({ ...previous, [target.kind]: nextActive }));
+      setMode(target.kind);
+      setNearBottom(true);
+    }
+    setConversations(nextConversations);
+  }
+
+  function handleRestoreConversation(id: string) {
+    const target = conversations.find((conversation) => conversation.id === id);
+    if (!target) return;
+    setConversations((previous) =>
+      previous.map((conversation) =>
+        conversation.id === id ? { ...conversation, archived: false } : conversation,
+      ),
+    );
+    setActiveByKind((previous) => ({ ...previous, [target.kind]: id }));
+    setMode(target.kind);
+    setPage(null);
+    setNearBottom(true);
+  }
+
+  function handleDeleteMediaItem(id: string) {
+    setMediaLibrary((previous) => previous.filter((item) => item.id !== id));
+  }
+
+  function handleClearMediaLibrary() {
+    setMediaLibrary([]);
+  }
+
+  function handleMediaCreated(item: {
+    kind: "image" | "video";
+    file: MediaFile;
+    prompt?: string;
+    note?: string;
+    providerName?: string;
+    modelId?: string;
+    conversationId?: string;
+    createdAt: number;
+  }) {
+    setMediaLibrary((previous) => {
+      if (previous.some((entry) => entry.file.id === item.file.id)) return previous;
+      const entry: MediaLibraryItem = {
+        id: newId(),
+        ...item,
+      };
+      return [entry, ...previous];
+    });
   }
 
   function handlePickSuggestion(prompt: string) {
@@ -893,9 +1073,9 @@ export default function ChatApp() {
     setSettings((previous) => ({ ...previous, providerId, model }));
   }
 
-  function openSettings(tab: "models" | "providers" = "models") {
-    setSettingsTab(tab);
-    setSettingsOpen(true);
+  function openSettings(group: SettingsGroup = "appearance") {
+    setSettingsGroup(group);
+    setPage("settings");
   }
 
   function handleModeChange(nextMode: AppMode) {
@@ -946,8 +1126,50 @@ export default function ChatApp() {
 
   function handleViewGenerating() {
     if (!generating) return;
-    setActiveId(generating.conversationId);
+    const target = conversations.find(
+      (conversation) => conversation.id === generating.conversationId,
+    );
+    if (!target) return;
+    setActiveByKind((previous) => ({ ...previous, [target.kind]: target.id }));
+    if (target.kind !== mode) setMode(target.kind);
     setNearBottom(true);
+  }
+
+  function handleMediaNewConversation() {
+    if (mediaBusy) return;
+    const emptyActive =
+      activeConversation &&
+      activeConversation.kind === mode &&
+      activeConversation.turns.length === 0;
+    if (emptyActive) return;
+    const conversation = createConversationOfKind(mode);
+    setConversations((previous) => [conversation, ...previous]);
+    setActiveByKind((previous) => ({ ...previous, [mode]: conversation.id }));
+  }
+
+  function updateConversationTurns(
+    targetId: string,
+    updater: (previous: MediaTurn[]) => MediaTurn[],
+  ) {
+    setConversations((previous) =>
+      previous.map((conversation) => {
+        if (conversation.id !== targetId) return conversation;
+        const turns = updater(conversation.turns ?? []);
+        let title = conversation.title;
+        if (
+          !title ||
+          title === "新对话" ||
+          title === "新的生图对话" ||
+          title === "新的生视频对话"
+        ) {
+          const firstUser = turns.find(
+            (turn) => turn.role === "user" && turn.text?.trim(),
+          );
+          if (firstUser?.text) title = titleFromText(firstUser.text);
+        }
+        return { ...conversation, turns, title, updatedAt: Date.now() };
+      }),
+    );
   }
 
   // --- render --------------------------------------------------------------
@@ -979,21 +1201,28 @@ export default function ChatApp() {
 
   return (
     <div className="flex h-dvh w-full overflow-hidden bg-canvas text-ink antialiased">
-      {mode === "chat" ? (
-        <Sidebar
-          conversations={sortedConversations}
-          activeId={activeId}
-          open={sidebarOpen}
-          isDesktop={isDesktop}
-          busy={busy}
-          generatingConversationId={generating?.conversationId ?? null}
-          onClose={() => setSidebarOpen(false)}
-          onSelect={handleSelectConversation}
-          onNewChat={handleNewChat}
-          onRename={handleRename}
-          onRequestDelete={setDeleteId}
-        />
-      ) : null}
+      <Sidebar
+        conversations={conversations}
+        activeId={activeId}
+        open={sidebarOpen}
+        isDesktop={isDesktop}
+        busy={busy || mediaBusy}
+        generatingConversationId={generating?.conversationId ?? null}
+        theme={settings.theme}
+        desktopMode={settings.desktopMode}
+        desktopDisabled={viewportLocked}
+        updateAvailable={updateAvailable}
+        onClose={() => setSidebarOpen(false)}
+        onSelect={handleSelectConversation}
+        onNewChat={handleNewChat}
+        onRename={handleRename}
+        onRequestDelete={setDeleteId}
+        onArchive={handleArchiveConversation}
+        onOpenPage={(target) => setPage(target)}
+        onOpenSettings={(group) => openSettings(group ?? "appearance")}
+        onToggleTheme={handleToggleTheme}
+        onToggleDesktopMode={handleToggleDesktopMode}
+      />
 
       <main
         className="relative flex min-w-0 flex-1 flex-col"
@@ -1007,21 +1236,8 @@ export default function ChatApp() {
                 ? "生图"
                 : "生视频"
           }
-          showMenu={mode === "chat"}
-          providers={modelsInfo?.providers ?? []}
-          providerId={selectedModel?.providerId ?? ""}
-          model={selectedModel?.model ?? ""}
-          onModelChange={handleModelChange}
-          modelsDisabled={modelsLoading || busy || mediaBusy}
+          showMenu
           onOpenSidebar={() => setSidebarOpen(true)}
-          onOpenSettings={() => openSettings("models")}
-          theme={settings.theme}
-          onToggleTheme={handleToggleTheme}
-          isDesktop={isDesktop}
-          desktopMode={settings.desktopMode}
-          onToggleDesktopMode={handleToggleDesktopMode}
-          desktopDisabled={viewportLocked}
-          updateAvailable={updateAvailable}
         />
 
         <ModeTabs
@@ -1058,7 +1274,7 @@ export default function ChatApp() {
             </span>
             <button
               type="button"
-              onClick={() => openSettings("providers")}
+              onClick={() => openSettings("models")}
               className="shrink-0 rounded-lg px-2.5 py-1 font-medium text-amber-800 underline underline-offset-2 transition hover:bg-amber-500/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 dark:text-amber-200"
             >
               添加服务商
@@ -1121,6 +1337,19 @@ export default function ChatApp() {
               Capacitor.isNativePlatform() ? handlePickAttachments : undefined
             }
             onRemoveAttachment={handleRemoveAttachment}
+          modelSelector={
+            <ModelSelect
+              id="lume-model"
+              providers={modelsInfo?.providers ?? []}
+              providerId={selectedModel?.providerId ?? ""}
+              model={selectedModel?.model ?? ""}
+              onChange={handleModelChange}
+              disabled={modelsLoading || busy || mediaBusy}
+              placeholder={modelsLoading ? "加载模型中…" : "未配置模型"}
+              ariaLabel="选择模型"
+              className="h-8 w-full appearance-none truncate rounded-lg border border-line bg-canvas px-2.5 pr-7 text-xs font-medium text-ink outline-none transition focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
+            />
+          }
         />
           </>
         ) : (
@@ -1133,11 +1362,24 @@ export default function ChatApp() {
             onRetryModels={() => {
               void refreshMediaModels();
             }}
-            onOpenSettings={() => openSettings("providers")}
+            onOpenSettings={() => openSettings("models")}
             chatModel={selectedModel}
             chatTemperature={settings.temperature}
             onBusyChange={setMediaBusy}
             imageTimeoutSec={settings.imageTimeoutSec}
+            conversationId={activeConversation.id}
+            turns={activeTurns}
+            onTurnsChange={(updater) =>
+              updateConversationTurns(activeConversation.id, updater)
+            }
+            onNewConversation={handleMediaNewConversation}
+            onOpenHistory={() => setSidebarOpen(true)}
+            conversationCount={
+              conversations.filter(
+                (conversation) => conversation.kind === mode && !conversation.archived,
+              ).length
+            }
+            onMediaCreated={handleMediaCreated}
           />
         )}
       </main>
@@ -1146,24 +1388,47 @@ export default function ChatApp() {
         {liveStatus}
       </div>
 
-      <SettingsDialog
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        settings={settings}
-        onChange={handleSettingsChange}
-        modelsInfo={modelsInfo}
-        loadingModels={modelsLoading}
-        isDesktop={isDesktop}
-        initialTab={settingsTab}
-        viewportLocked={viewportLocked}
-        updateInfo={updateInfo}
-        updateAvailable={updateAvailable}
-        onUpdateInfo={handleUpdateInfo}
-        onProvidersChanged={() => {
-          void refreshModels();
-          void refreshMediaModels();
-        }}
-      />
+      {page === "settings" ? (
+        <SettingsPage
+          key={settingsGroup}
+          onClose={() => setPage(null)}
+          initialGroup={settingsGroup}
+          settings={settings}
+          onChange={handleSettingsChange}
+          modelsInfo={modelsInfo}
+          loadingModels={modelsLoading}
+          isDesktop={isDesktop}
+          viewportLocked={viewportLocked}
+          updateInfo={updateInfo}
+          updateAvailable={updateAvailable}
+          onUpdateInfo={handleUpdateInfo}
+          onProvidersChanged={() => {
+            void refreshModels();
+            void refreshMediaModels();
+          }}
+          conversations={conversations}
+          mediaLibrary={mediaLibrary}
+          skillsCount={skills.length}
+          onOpenSkills={() => setPage("skills")}
+          onRestoreConversation={handleRestoreConversation}
+          onDeleteConversation={removeConversation}
+          onDeleteMediaItem={handleDeleteMediaItem}
+          onClearMediaLibrary={handleClearMediaLibrary}
+        />
+      ) : null}
+
+      {page === "plugins" ? (
+        <PluginsPage onClose={() => setPage(null)} />
+      ) : null}
+
+      {page === "skills" ? (
+        <SkillsPage
+          skills={skills}
+          modelsInfo={modelsInfo}
+          onChange={setSkills}
+          onClose={() => setPage(null)}
+        />
+      ) : null}
 
       <Modal
         open={deleteId !== null}

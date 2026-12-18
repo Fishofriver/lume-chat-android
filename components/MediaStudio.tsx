@@ -21,13 +21,11 @@ import {
   RefreshCw,
   Sparkles,
   Square,
-  Trash2,
   Upload,
   X,
 } from "lucide-react";
 import { clsx } from "clsx";
 
-import { Modal } from "@/components/Modal";
 import { ModelSelect } from "@/components/ModelSelect";
 import { useBackHandler } from "@/lib/client/back";
 import { streamChat } from "@/lib/client/chat";
@@ -65,6 +63,22 @@ interface MediaStudioProps {
   chatTemperature?: number;
   imageTimeoutSec?: number;
   onBusyChange: (busy: boolean) => void;
+  conversationId: string;
+  turns: MediaTurn[];
+  onTurnsChange: (updater: (previous: MediaTurn[]) => MediaTurn[]) => void;
+  onNewConversation: () => void;
+  onOpenHistory: () => void;
+  conversationCount?: number;
+  onMediaCreated: (item: {
+    kind: "image" | "video";
+    file: MediaFile;
+    prompt?: string;
+    note?: string;
+    providerName?: string;
+    modelId?: string;
+    conversationId?: string;
+    createdAt: number;
+  }) => void;
 }
 
 interface UploadedImage {
@@ -114,10 +128,7 @@ interface MediaConversation {
   turns: MediaTurn[];
 }
 
-interface StoredStudioState {
-  version: 2;
-  conversations: MediaConversation[];
-  activeConversationId: string;
+interface StoredStudioPrefs {
   selection: MediaSelection | null;
   params: Partial<MediaParams>;
   assist: boolean;
@@ -371,7 +382,7 @@ function parseStoredTurn(value: unknown): MediaTurn | null {
   };
 }
 
-function readStoredState(key: string): StoredStudioState | null {
+function readStoredPrefs(key: string): StoredStudioPrefs | null {
   try {
     const raw = window.localStorage.getItem(key);
     if (!raw) return null;
@@ -383,7 +394,7 @@ function readStoredState(key: string): StoredStudioState | null {
       ? { providerId: parsed.selection.providerId, model: parsed.selection.model }
       : null;
     const params = isRecord(parsed.params) ? (parsed.params as Partial<MediaParams>) : {};
-    const common = {
+    return {
       selection,
       params,
       assist: typeof parsed.assist === "boolean" ? parsed.assist : true,
@@ -395,31 +406,6 @@ function readStoredState(key: string): StoredStudioState | null {
           : "text",
       paramsCollapsed:
         typeof parsed.paramsCollapsed === "boolean" ? parsed.paramsCollapsed : true,
-    } as const;
-    if (parsed.version === 2 && Array.isArray(parsed.conversations)) {
-      const conversations = parsed.conversations
-        .map(parseStoredConversation)
-        .filter((item): item is MediaConversation => Boolean(item))
-        .slice(0, 50);
-      if (conversations.length > 0) {
-        const active = conversations.find((item) => item.id === parsed.activeConversationId);
-        return {
-          version: 2,
-          conversations,
-          activeConversationId: active?.id ?? conversations[0].id,
-          ...common,
-        };
-      }
-    }
-    const legacyTurns = Array.isArray(parsed.turns)
-      ? (parsed.turns.map(parseStoredTurn).filter(Boolean) as MediaTurn[]).slice(-60)
-      : [];
-    const conversation = createMediaConversation(legacyTurns);
-    return {
-      version: 2,
-      conversations: [conversation],
-      activeConversationId: conversation.id,
-      ...common,
     };
   } catch {
     return null;
@@ -531,13 +517,17 @@ export function MediaStudio({
   chatTemperature,
   imageTimeoutSec,
   onBusyChange,
+  conversationId,
+  turns,
+  onTurnsChange,
+  onNewConversation,
+  onOpenHistory,
+  conversationCount = 0,
+  onMediaCreated,
 }: MediaStudioProps) {
-  const storageKey = mode === "image" ? "lume.media.image.v1" : "lume.media.video.v1";
-  const [loaded, setLoaded] = useState(false);
-  const [turns, setTurns] = useState<MediaTurn[]>([]);
-  const [conversations, setConversations] = useState<MediaConversation[]>([]);
-  const [activeConversationId, setActiveConversationId] = useState("");
-  const [historyOpen, setHistoryOpen] = useState(false);
+  const prefsKey = mode === "image" ? "lume.media.prefs.image" : "lume.media.prefs.video";
+  const legacyKey = mode === "image" ? "lume.media.image.v1" : "lume.media.video.v1";
+  const setTurns = onTurnsChange;
   const [selection, setSelection] = useState<MediaSelection | null>(null);
   const [params, setParams] = useState<MediaParams>(emptyParams());
   const [assist, setAssist] = useState(true);
@@ -560,7 +550,7 @@ export function MediaStudio({
   const [lastFrame, setLastFrame] = useState<UploadedImage | null>(null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
-  const activeConversationIdRef = useRef("");
+  const activeConversationIdRef = useRef(conversationId);
   const promptInputRef = useRef<HTMLTextAreaElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
@@ -574,10 +564,6 @@ export function MediaStudio({
   const effectiveParams = selectedSpec ? normalizeParams(selectedSpec, params) : emptyParams();
   const previousImage = useMemo(() => lastGeneratedImage(turns), [turns]);
   const previousVideo = useMemo(() => lastGeneratedVideo(turns), [turns]);
-  const sortedConversations = useMemo(
-    () => [...conversations].sort((a, b) => b.updatedAt - a.updatedAt),
-    [conversations],
-  );
   const canAssist = Boolean(chatModel);
   const hasVideoFrames = Boolean(firstFrame || lastFrame);
   const hasVideoReferences = videoRefs.length > 0;
@@ -616,32 +602,19 @@ export function MediaStudio({
   );
 
   useEffect(() => {
-    activeConversationIdRef.current = activeConversationId;
-  }, [activeConversationId]);
+    activeConversationIdRef.current = conversationId;
+  }, [conversationId]);
 
   useEffect(() => {
-    const stored = readStoredState(storageKey);
-    if (stored) {
-      setSelection(stored.selection);
-      setParams({ ...emptyParams(), ...stored.params });
-      setAssist(stored.assist);
-      setContinuePrevious(stored.continuePrevious);
-      setVideoSource(stored.videoSource);
-      setParamsCollapsed(stored.paramsCollapsed);
-      setConversations(stored.conversations);
-      setActiveConversationId(stored.activeConversationId);
-      const active =
-        stored.conversations.find((conversation) => conversation.id === stored.activeConversationId) ??
-        stored.conversations[0];
-      setTurns(active?.turns ?? []);
-    } else {
-      const conversation = createMediaConversation();
-      setConversations([conversation]);
-      setActiveConversationId(conversation.id);
-      setTurns(conversation.turns);
-    }
-    setLoaded(true);
-  }, [storageKey]);
+    const stored = readStoredPrefs(prefsKey) ?? readStoredPrefs(legacyKey);
+    if (!stored) return;
+    setSelection(stored.selection);
+    setParams({ ...emptyParams(), ...stored.params });
+    setAssist(stored.assist);
+    setContinuePrevious(stored.continuePrevious);
+    setVideoSource(stored.videoSource);
+    setParamsCollapsed(stored.paramsCollapsed);
+  }, [prefsKey, legacyKey]);
 
   useEffect(() => {
     const element = promptInputRef.current;
@@ -651,99 +624,25 @@ export function MediaStudio({
   }, [draft, mode, isEditingVideo]);
 
   useEffect(() => {
-    if (!loaded || conversations.length === 0 || !activeConversationId) return;
-    const conversationsForSave = conversations.map((conversation) =>
-      conversation.id === activeConversationId ? { ...conversation, turns } : conversation,
-    );
-    const storedConversations = conversationsForSave.map((conversation) => ({
-      ...conversation,
-      turns: conversation.turns.slice(-60).map((turn) => {
-        if (!turn.referenceImages) return turn;
-        return {
-          ...turn,
-          referenceImages: turn.referenceImages.map((reference) => {
-            if (
-              reference.fullUrl?.startsWith("data:") ||
-              reference.fullUrl?.startsWith("blob:")
-            ) {
-              const { fullUrl: _volatile, ...durable } = reference;
-              return durable;
-            }
-            return reference;
-          }),
-        };
-      }),
-    }));
-    const base = {
-      version: 2 as const,
-      activeConversationId,
-      selection,
-      params,
-      assist,
-      continuePrevious,
-      videoSource,
-      paramsCollapsed,
-    };
-    const write = (conversationsToStore: MediaConversation[]) => {
-      window.localStorage.setItem(
-        storageKey,
-        JSON.stringify({ ...base, conversations: conversationsToStore } satisfies StoredStudioState),
-      );
-    };
     try {
-      write(storedConversations);
-      return;
+      window.localStorage.setItem(
+        prefsKey,
+        JSON.stringify({
+          selection,
+          params,
+          assist,
+          continuePrevious,
+          videoSource,
+          paramsCollapsed,
+        } satisfies StoredStudioPrefs),
+      );
     } catch {
-      /* Fall through and free space by dropping reference thumbnails. */
+      /* Preference persistence is best-effort. */
     }
-    const trimmed = storedConversations.map((conversation) => ({
-      ...conversation,
-      turns: conversation.turns.map((turn) => ({ ...turn })),
-    }));
-    const ordered = [...trimmed].sort((a, b) => a.updatedAt - b.updatedAt);
-    for (const conversation of ordered) {
-      for (let index = 0; index < conversation.turns.length; index += 1) {
-        if (!conversation.turns[index].referenceImages?.length) continue;
-        conversation.turns[index] = {
-          ...conversation.turns[index],
-          referenceImages: undefined,
-        };
-        try {
-          write(trimmed);
-          return;
-        } catch {
-          /* Try dropping the next-oldest reference images. */
-        }
-      }
-    }
-  }, [
-    loaded,
-    storageKey,
-    selection,
-    params,
-    assist,
-    continuePrevious,
-    videoSource,
-    paramsCollapsed,
-    turns,
-    conversations,
-    activeConversationId,
-  ]);
+  }, [prefsKey, selection, params, assist, continuePrevious, videoSource, paramsCollapsed]);
 
   useEffect(() => {
-    if (!loaded || !activeConversationId) return;
-    setConversations((previous) => {
-      const index = previous.findIndex((conversation) => conversation.id === activeConversationId);
-      if (index < 0) return previous;
-      if (previous[index].turns === turns) return previous;
-      const next = [...previous];
-      next[index] = { ...previous[index], turns, updatedAt: Date.now() };
-      return next;
-    });
-  }, [turns, activeConversationId, loaded]);
-
-  useEffect(() => {
-    if (!loaded || !models) return;
+    if (!models) return;
     if (selectedSpec) {
       setParams((previous) => normalizeParams(selectedSpec, previous));
       return;
@@ -759,7 +658,7 @@ export function MediaStudio({
       setSelection(fallback);
       setParams(defaultParams(fallbackSpec));
     }
-  }, [loaded, models, mode, selectedSpec, selection]);
+  }, [models, mode, selectedSpec, selection]);
 
   useEffect(() => {
     if (mode !== "video" || !selectedSpec) return;
@@ -834,7 +733,6 @@ export function MediaStudio({
     setActionError("");
     setLivePrompt("");
     setReferencePreview(null);
-    setHistoryOpen(false);
   }
 
   function startNewConversation(): void {
@@ -843,73 +741,8 @@ export function MediaStudio({
       resetMediaInputs();
       return;
     }
-    const now = Date.now();
-    const previousConversations = conversations.map((conversation) =>
-      conversation.id === activeConversationId
-        ? { ...conversation, turns, updatedAt: now }
-        : conversation,
-    );
-    const conversation = createMediaConversation();
-    setConversations([...previousConversations, conversation]);
-    setActiveConversationId(conversation.id);
-    activeConversationIdRef.current = conversation.id;
-    setTurns(conversation.turns);
     resetMediaInputs();
-  }
-
-  function switchConversation(conversationId: string): void {
-    if (busy) return;
-    if (conversationId === activeConversationId) {
-      setHistoryOpen(false);
-      return;
-    }
-    const target = conversations.find((conversation) => conversation.id === conversationId);
-    if (!target) return;
-    const updated = conversations.map((conversation) =>
-      conversation.id === activeConversationId ? { ...conversation, turns } : conversation,
-    );
-    setConversations(updated);
-    setActiveConversationId(target.id);
-    activeConversationIdRef.current = target.id;
-    setTurns(target.turns);
-    resetMediaInputs();
-  }
-
-  function deleteConversation(conversationId: string): void {
-    if (busy) return;
-    const target = conversations.find((conversation) => conversation.id === conversationId);
-    if (!target) return;
-    if (
-      target.turns.length > 0 &&
-      !window.confirm(
-        `删除这段${mode === "image" ? "生图" : "生视频"}对话？删除后无法恢复。`,
-      )
-    ) {
-      return;
-    }
-    const updated = conversations.map((conversation) =>
-      conversation.id === activeConversationId ? { ...conversation, turns } : conversation,
-    );
-    const remaining = updated.filter((conversation) => conversation.id !== conversationId);
-    if (remaining.length === 0) {
-      const conversation = createMediaConversation();
-      setConversations([conversation]);
-      setActiveConversationId(conversation.id);
-      activeConversationIdRef.current = conversation.id;
-      setTurns(conversation.turns);
-      resetMediaInputs();
-      return;
-    }
-    if (conversationId === activeConversationId) {
-      const next = [...remaining].sort((a, b) => b.updatedAt - a.updatedAt)[0];
-      setConversations(remaining);
-      setActiveConversationId(next.id);
-      activeConversationIdRef.current = next.id;
-      setTurns(next.turns);
-      resetMediaInputs();
-      return;
-    }
-    setConversations(remaining);
+    onNewConversation();
   }
 
   async function readUploaded(file: File): Promise<UploadedImage> {
@@ -1290,7 +1123,7 @@ export function MediaStudio({
           : "准备提交视频任务…",
     );
     setDraft("");
-    const conversationId = activeConversationId;
+    const generationConversationId = conversationId;
     const userTurnId = makeTurnId();
     const userTurn: MediaTurn = {
       id: userTurnId,
@@ -1301,17 +1134,6 @@ export function MediaStudio({
       ...(sentReferences.length > 0 ? { referenceImages: sentReferences } : {}),
     };
     setTurns((previous) => [...previous, userTurn]);
-    setConversations((previous) =>
-      previous.map((conversation) =>
-        conversation.id === conversationId
-          ? {
-              ...conversation,
-              turns: [...turns, userTurn],
-              updatedAt: Date.now(),
-            }
-          : conversation,
-      ),
-    );
     if (referenceUploads.size > 0) {
       void Promise.all(
         Array.from(referenceUploads.entries()).map(async ([referenceId, image]) => {
@@ -1326,19 +1148,7 @@ export function MediaStudio({
               ),
             };
           };
-          setConversations((previous) =>
-            previous.map((conversation) =>
-              conversation.id === conversationId
-                ? {
-                    ...conversation,
-                    turns: conversation.turns.map(updateReference),
-                  }
-                : conversation,
-            ),
-          );
-          if (activeConversationIdRef.current === conversationId) {
-            setTurns((previous) => previous.map(updateReference));
-          }
+          setTurns((previous) => previous.map(updateReference));
         }),
       );
     }
@@ -1413,6 +1223,18 @@ export function MediaStudio({
           modelId: data.model,
           note: warning,
         });
+        for (const file of data.files) {
+          onMediaCreated({
+            kind: "image",
+            file,
+            prompt: mediaPrompt,
+            note: warning,
+            providerName: data.providerName,
+            modelId: data.model,
+            conversationId: generationConversationId,
+            createdAt: Date.now(),
+          });
+        }
         setImageRefs([]);
       } else {
         setStatus(editingVideo ? "正在提交视频编辑任务…" : "正在提交视频任务…");
@@ -1446,6 +1268,20 @@ export function MediaStudio({
               ? `基于上一段视频修改。${warning}`
               : "基于上一段视频修改。"
             : warning,
+        });
+        onMediaCreated({
+          kind: "video",
+          file,
+          prompt: mediaPrompt,
+          note: editingVideo
+            ? warning
+              ? `基于上一段视频修改。${warning}`
+              : "基于上一段视频修改。"
+            : warning,
+          providerName: data.providerName,
+          modelId: data.model,
+          conversationId: generationConversationId,
+          createdAt: Date.now(),
         });
         setFirstFrame(null);
         setLastFrame(null);
@@ -1495,14 +1331,6 @@ export function MediaStudio({
       event.preventDefault();
       if (!busy) void handleGenerate();
     }
-  }
-
-  if (!loaded) {
-    return (
-      <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-sm text-muted">
-        正在准备媒体工作区…
-      </div>
-    );
   }
 
   if (modelsError) {
@@ -1678,79 +1506,6 @@ export function MediaStudio({
           </div>
         </div>
       ) : null}
-      <Modal
-        open={historyOpen}
-        onClose={() => setHistoryOpen(false)}
-        title={mode === "image" ? "生图历史对话" : "生视频历史对话"}
-      >
-        <div className="space-y-2 px-5 py-4">
-          <p className="text-[11px] leading-5 text-muted">
-            每次新建对话都会保留在这里，可以随时切换或删除。
-          </p>
-          {sortedConversations.map((conversation) => {
-            const conversationTurns =
-              conversation.id === activeConversationId ? turns : conversation.turns;
-            const active = conversation.id === activeConversationId;
-            const title = mediaConversationTitle(
-              conversationTurns,
-              mode === "image" ? "新的生图对话" : "新的生视频对话",
-            );
-            const generationCount = conversationTurns.filter(
-              (turn) => turn.role === "assistant" && Boolean(turn.files?.length),
-            ).length;
-            return (
-              <div
-                key={conversation.id}
-                className={clsx(
-                  "flex items-center gap-1 rounded-xl border",
-                  active
-                    ? "border-accent/50 bg-accent-soft/50"
-                    : "border-line/70 bg-canvas/50",
-                )}
-              >
-                <button
-                  type="button"
-                  onClick={() => switchConversation(conversation.id)}
-                  disabled={busy}
-                  className="min-w-0 flex-1 px-3 py-2.5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <span className="flex items-center gap-2">
-                    <span className="truncate text-sm font-medium text-ink">{title}</span>
-                    {active ? (
-                      <span className="shrink-0 rounded-full bg-accent/10 px-1.5 py-0.5 text-[9px] font-medium text-accent">
-                        当前
-                      </span>
-                    ) : null}
-                  </span>
-                  <span className="mt-1 block text-[10px] text-muted">
-                    {generationCount > 0 ? `${generationCount} 次生成` : "暂无生成"} ·{" "}
-                    {mediaConversationTime(conversation.updatedAt)}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => deleteConversation(conversation.id)}
-                  disabled={busy}
-                  aria-label={`删除对话：${title}`}
-                  title="删除对话"
-                  className="mr-2 grid h-8 w-8 shrink-0 place-items-center rounded-lg text-muted transition hover:bg-danger/10 hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-              </div>
-            );
-          })}
-          <button
-            type="button"
-            onClick={startNewConversation}
-            disabled={busy}
-            className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-line bg-canvas px-3 text-xs font-medium text-ink transition hover:border-accent/40 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            新建对话
-          </button>
-        </div>
-      </Modal>
       <div className="shrink-0 border-b border-line/70 bg-canvas/70 px-4 py-2 sm:px-6">
         <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center gap-2">
           <div className="relative min-w-[10rem] flex-1 sm:flex-none">
@@ -1784,17 +1539,17 @@ export function MediaStudio({
 
           <button
             type="button"
-            onClick={() => setHistoryOpen(true)}
-            disabled={busy || conversations.length === 0}
+            onClick={onOpenHistory}
+            disabled={busy}
             aria-label="历史对话"
             title="历史对话"
             className="inline-flex h-9 items-center gap-1.5 rounded-xl px-2.5 text-[11px] font-medium text-muted transition hover:bg-black/5 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-white/[0.06]"
           >
             <HistoryIcon className="h-3.5 w-3.5" aria-hidden="true" />
             历史
-            {conversations.length > 1 ? (
+            {conversationCount > 1 ? (
               <span className="rounded-full bg-canvas px-1.5 py-0.5 text-[9px] leading-none text-muted">
-                {conversations.length}
+                {conversationCount}
               </span>
             ) : null}
           </button>
@@ -1812,8 +1567,8 @@ export function MediaStudio({
         <p className="mx-auto mt-1 w-full max-w-4xl text-[11px] leading-5 text-faint">
           {chatModel
             ? `协助对话模型：${chatModel.providerName} / ${chatModel.modelLabel}`
-            : "顶部没有可用的对话模型；本次会直接使用原始提示词。"}
-          {assist && !chatModel ? " 可在顶部选择对话模型。" : ""}
+            : "没有可用的对话模型；本次会直接使用原始提示词。"}
+          {assist && !chatModel ? " 可在设置里配置默认对话模型。" : ""}
         </p>
       </div>
 
@@ -1837,7 +1592,7 @@ export function MediaStudio({
                   : "描述镜头、动作和氛围；部分模型支持首帧、尾帧或首尾帧，生成后还可以继续修改上一段视频。"}
               </p>
               <p className="mt-3 text-[11px] leading-5 text-faint">
-                生图/生视频使用你在 Lume 中配置的媒体模型；如果开启了提示词优化，会先用顶部选中的对话模型改写要求。
+                生图/生视频使用你在 Lume 中配置的媒体模型；如果开启了提示词优化，会先用输入栏下方选中的对话模型改写要求。
               </p>
             </div>
           ) : null}
