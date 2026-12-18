@@ -683,6 +683,58 @@ function resolveFormat(input: ExportInput): ExportFormat {
   throw new Error("请选择要导出的文件格式。");
 }
 
+function base64ToBytes(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return bytes;
+}
+
+/**
+ * High-fidelity PDF export: convert the document to an Office format first,
+ * then let the LibreOffice plugin (when installed) render the PDF. Returns
+ * null when the plugin is unavailable or the conversion fails so the caller
+ * can fall back to the built-in PDF renderer.
+ */
+async function renderPdfWithOfficePlugin(
+  input: ExportInput,
+  title: string,
+  content: string,
+): Promise<Uint8Array | null> {
+  try {
+    const { LumeExtensions, OFFICE_PLUGIN_ID } = await import("@/lib/client/extensions");
+    const { plugins } = await LumeExtensions.listInstalled();
+    if (!plugins.some((plugin) => plugin.id === OFFICE_PLUGIN_ID)) return null;
+
+    let source: Uint8Array;
+    let inputName: string;
+    if (content.trim()) {
+      source = await markdownToDocx(content);
+      inputName = "lume-export.docx";
+    } else if (input.sheets && input.sheets.length > 0) {
+      source = workbookFromTables(sheetsFromMarkdown(content, title, input.sheets));
+      inputName = "lume-export.xlsx";
+    } else if (input.slides && input.slides.length > 0) {
+      source = await markdownToPptx({ ...input, format: "pptx", title, content });
+      inputName = "lume-export.pptx";
+    } else {
+      return null;
+    }
+
+    const converted = await LumeExtensions.convertWithOffice({
+      inputName,
+      inputBase64: await bytesToBase64(source),
+      target: "pdf",
+    });
+    if (!converted.ok || !converted.base64) return null;
+    return base64ToBytes(converted.base64);
+  } catch {
+    return null;
+  }
+}
+
 export async function renderExport(input: ExportInput): Promise<RenderedExport> {
   const format = resolveFormat(input);
   const title = input.title?.trim() || "";
@@ -708,15 +760,21 @@ export async function renderExport(input: ExportInput): Promise<RenderedExport> 
     if (!Capacitor.isNativePlatform()) {
       throw new Error("PDF 导出需要在 Lume App 内使用（由本机排版生成）。");
     }
-    const { LumeFiles } = await import("@/lib/client/files");
-    const rendered = await LumeFiles.renderPdfBase64({
-      title,
-      content: markdownToPlainText(content),
-    });
-    const binary = atob(rendered.base64);
-    bytes = new Uint8Array(binary.length);
-    for (let index = 0; index < binary.length; index += 1) {
-      bytes[index] = binary.charCodeAt(index);
+    let officeBytes: Uint8Array | null = null;
+    try {
+      officeBytes = await renderPdfWithOfficePlugin(input, title, content);
+    } catch {
+      officeBytes = null;
+    }
+    if (officeBytes) {
+      bytes = officeBytes;
+    } else {
+      const { LumeFiles } = await import("@/lib/client/files");
+      const rendered = await LumeFiles.renderPdfBase64({
+        title,
+        content: markdownToPlainText(content),
+      });
+      bytes = base64ToBytes(rendered.base64);
     }
   } else {
     throw new Error("不支持的文件格式。");

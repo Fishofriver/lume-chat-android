@@ -29,6 +29,9 @@ import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.LinkOption;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -67,6 +70,7 @@ public class LumeExtensionsPlugin extends Plugin {
     private static final String APP_VERSION = "1.0.0";
     private static final String PUBLIC_KEY_B64 = "Kq5liwoM/Z050Tyt7hVmzWpXkO/oQ5k2ynjThV+Bp/4=";
     private static final String RUNTIME_PLUGIN_ID = "lume.runtime.linux";
+    private static final String OFFICE_PLUGIN_ID = "lume.office.libreoffice";
     private static final String RUNTIME_BINARY = "libproot.so";
     private static final String RUNTIME_LOADER = "libproot_loader.so";
     private static final long MAX_INDEX_BYTES = 4L * 1024L * 1024L;
@@ -75,8 +79,16 @@ public class LumeExtensionsPlugin extends Plugin {
     private static final long MIN_FREE_BYTES = 96L * 1024L * 1024L;
     private static final long MAX_PLUGIN_JSON_BYTES = 1024L * 1024L;
     private static final Pattern VERSION_PATTERN = Pattern.compile("(\\d+)(?:\\.(\\d+))?(?:\\.(\\d+))?");
+    private static final Pattern DEPENDENCY_PATTERN = Pattern.compile("^\\s*([A-Za-z0-9._-]+)(?:\\s*>=\\s*([0-9]+(?:\\.[0-9]+)*))?\\s*$");
+    private static final Set<String> OFFICE_TARGETS = new HashSet<>(
+        Arrays.asList("pdf", "docx", "xlsx", "pptx", "odt", "ods", "odp", "rtf", "txt", "csv", "html")
+    );
+    private static final Set<String> OFFICE_INPUT_EXTENSIONS = new HashSet<>(
+        Arrays.asList("pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "odt", "ods", "odp", "rtf", "txt", "csv", "html", "htm")
+    );
 
     private static final Object STATE_LOCK = new Object();
+    private static final Object OFFICE_LOCK = new Object();
 
     private final OkHttpClient http = new OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -231,6 +243,19 @@ public class LumeExtensionsPlugin extends Plugin {
         if (msg == null || msg.trim().isEmpty()) msg = t.getClass().getSimpleName();
         if (msg.length() > 300) msg = msg.substring(0, 300);
         return msg;
+    }
+
+    private static String dependencyId(String spec) {
+        if (spec == null) return "";
+        Matcher m = DEPENDENCY_PATTERN.matcher(spec);
+        return m.matches() ? m.group(1) : spec.trim();
+    }
+
+    private static String dependencyMinVersion(String spec) {
+        if (spec == null) return "";
+        Matcher m = DEPENDENCY_PATTERN.matcher(spec);
+        if (m.matches() && m.group(2) != null) return m.group(2);
+        return "";
     }
 
     private static String safeFileName(String input) {
@@ -759,8 +784,19 @@ public class LumeExtensionsPlugin extends Plugin {
             for (int i = 0; i < dependencies.length(); i++) {
                 String dep = dependencies.optString(i, "");
                 if (dep.isEmpty() || dep.equals(id)) continue;
-                if (findEntry(state, dep) == null) {
-                    throw new IOException("需要先安装依赖插件「" + dep + "」");
+                String depId = dependencyId(dep);
+                String minVersion = dependencyMinVersion(dep);
+                if (depId.isEmpty() || depId.equals(id)) continue;
+                JSONObject depEntry = findEntry(state, depId);
+                if (depEntry == null) {
+                    throw new IOException("需要先安装依赖插件「" + depId + "」");
+                }
+                if (!minVersion.isEmpty()) {
+                    JSONObject depManifest = depEntry.optJSONObject("manifest");
+                    String installedVersion = depManifest != null ? depManifest.optString("version", "") : "";
+                    if (compareVersions(installedVersion, minVersion) < 0) {
+                        throw new IOException("需要先更新依赖插件「" + depId + "」（要求 " + minVersion + " 及以上）");
+                    }
                 }
             }
         }
@@ -847,6 +883,15 @@ public class LumeExtensionsPlugin extends Plugin {
             startTaskNotification("正在安装插件", entry.optString("name", id) + " · 解压中");
             emitProgress(id, "extracting", 0, 0);
             ExtractedPackage extracted = extractPackage(part, staging, entry, id);
+            if (OFFICE_PLUGIN_ID.equals(id)) {
+                JSONObject runtimeEntry = findEntry(loadState(), RUNTIME_PLUGIN_ID);
+                if (runtimeEntry == null) throw new IOException("需要先安装虚拟运行环境");
+                File baseRootfs = new File(pluginDir(RUNTIME_PLUGIN_ID), "current");
+                if (!baseRootfs.isDirectory()) throw new IOException("虚拟运行环境文件不完整，请重新安装");
+                startTaskNotification("正在安装插件", entry.optString("name", id) + " · 合并运行环境");
+                emitProgress(id, "extracting", 0, 0);
+                mergeRuntimeBase(extracted.rootfsDir, baseRootfs, id);
+            }
 
             synchronized (STATE_LOCK) {
                 JSONObject freshState = loadState();
@@ -989,7 +1034,7 @@ public class LumeExtensionsPlugin extends Plugin {
                         JSONArray deps = manifest.optJSONArray("dependencies");
                         if (deps == null) continue;
                         for (int j = 0; j < deps.length(); j++) {
-                            if (id.equals(deps.optString(j))) {
+                            if (id.equals(dependencyId(deps.optString(j, "")))) {
                                 dependents.add(manifest.optString("name", manifest.optString("id")));
                                 break;
                             }
@@ -1063,7 +1108,44 @@ public class LumeExtensionsPlugin extends Plugin {
 
     // -------------------------------------------------------------- runtime
 
+    /**
+     * Copies the runtime base rootfs underneath the office overlay. Files
+     * shipped by the office package always win; missing base entries are
+     * copied with attributes and symlinks preserved.
+     */
+    private void mergeRuntimeBase(File overlayRoot, File baseRoot, String pluginId) throws IOException {
+        File[] children = baseRoot.listFiles();
+        if (children == null) return;
+        for (File child : children) {
+            checkCancelled(pluginId);
+            Path source = child.toPath();
+            Path target = new File(overlayRoot, child.getName()).toPath();
+            if (Files.isSymbolicLink(source)) {
+                if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) continue;
+                Files.createSymbolicLink(target, Files.readSymbolicLink(source));
+            } else if (child.isDirectory()) {
+                if (Files.isSymbolicLink(target)) continue;
+                if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+                    if (!Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)) continue;
+                } else {
+                    Files.createDirectories(target);
+                }
+                mergeRuntimeBase(target.toFile(), child, pluginId);
+            } else if (child.isFile()) {
+                if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) continue;
+                Files.copy(source, target, StandardCopyOption.COPY_ATTRIBUTES);
+            }
+        }
+    }
+
     private ProcessResult runProot(File rootfs, long timeoutMs) throws IOException {
+        return runProot(rootfs, timeoutMs, Collections.emptyList(),
+            "uname -a; . /etc/os-release; echo \"$PRETTY_NAME\"; echo lume-runtime-ok",
+            Collections.emptyMap());
+    }
+
+    private ProcessResult runProot(File rootfs, long timeoutMs, List<String> binds, String script,
+                                   Map<String, String> extraEnv) throws IOException {
         File nativeDir = new File(getContext().getApplicationInfo().nativeLibraryDir);
         File proot = new File(nativeDir, RUNTIME_BINARY);
         File loader = new File(nativeDir, RUNTIME_LOADER);
@@ -1073,6 +1155,14 @@ public class LumeExtensionsPlugin extends Plugin {
         if (!loader.isFile()) throw new IOException("运行环境加载器缺失（请重新安装应用）");
         File tmpDir = new File(getContext().getCacheDir(), "proot-tmp");
         if (!tmpDir.exists()) tmpDir.mkdirs();
+        // Android's app sandbox denies reading /proc/version, which the
+        // LibreOffice splash launcher stats before starting. Provide a tiny
+        // fake kernel version file and bind it over /proc/version below.
+        File procVersion = new File(tmpDir, "proc-version");
+        if (!procVersion.isFile()) {
+            Files.write(procVersion.toPath(),
+                "Linux version 6.6.66-android15-8 (lume@proot) #1 SMP\n".getBytes(StandardCharsets.UTF_8));
+        }
 
         List<String> command = new ArrayList<>();
         command.add(proot.getAbsolutePath());
@@ -1085,16 +1175,32 @@ public class LumeExtensionsPlugin extends Plugin {
         command.add("/proc");
         command.add("-b");
         command.add("/sys");
+        command.add("-b");
+        command.add(procVersion.getAbsolutePath() + ":/proc/version");
+        if (binds != null) {
+            for (String bind : binds) {
+                if (bind == null || bind.isEmpty()) continue;
+                command.add("-b");
+                command.add(bind);
+            }
+        }
         command.add("-w");
         command.add("/root");
         command.add("/usr/bin/env");
         command.add("-i");
         command.add("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
-        command.add("HOME=/root");
+        String home = extraEnv != null && extraEnv.containsKey("HOME") ? extraEnv.get("HOME") : "/root";
+        command.add("HOME=" + home);
         command.add("LANG=C.UTF-8");
+        if (extraEnv != null) {
+            for (Map.Entry<String, String> e : extraEnv.entrySet()) {
+                if ("HOME".equals(e.getKey())) continue;
+                command.add(e.getKey() + "=" + e.getValue());
+            }
+        }
         command.add("/bin/bash");
         command.add("-c");
-        command.add("uname -a; . /etc/os-release; echo \"$PRETTY_NAME\"; echo lume-runtime-ok");
+        command.add(script);
 
         ProcessBuilder builder = new ProcessBuilder(command);
         MapBuilderHelper.applyEnvironment(builder, nativeDir, loader, tmpDir, getContext().getCacheDir());
@@ -1181,6 +1287,213 @@ public class LumeExtensionsPlugin extends Plugin {
                 call.resolve(probeRuntimeInternal());
             } catch (Exception e) {
                 call.reject(messageOf(e));
+            }
+        });
+    }
+
+    private JSONObject requireInstalled(String id, String message) throws Exception {
+        JSONObject entry;
+        synchronized (STATE_LOCK) {
+            entry = findEntry(loadState(), id);
+        }
+        if (entry == null) throw new IOException(message);
+        return entry;
+    }
+
+    private void checkOfficeRuntimeRequirement(JSONObject officeManifest) throws Exception {
+        JSONArray deps = officeManifest.optJSONArray("dependencies");
+        if (deps == null) return;
+        for (int i = 0; i < deps.length(); i++) {
+            String spec = deps.optString(i, "");
+            if (!RUNTIME_PLUGIN_ID.equals(dependencyId(spec))) continue;
+            String minVersion = dependencyMinVersion(spec);
+            if (minVersion.isEmpty()) return;
+            JSONObject runtimeEntry = findEntry(loadState(), RUNTIME_PLUGIN_ID);
+            JSONObject runtimeManifest = runtimeEntry != null ? runtimeEntry.optJSONObject("manifest") : null;
+            String runtimeVersion = runtimeManifest != null ? runtimeManifest.optString("version", "") : "";
+            if (compareVersions(runtimeVersion, minVersion) < 0) {
+                throw new IOException("虚拟运行环境版本过低（需要 " + minVersion + " 及以上），请先更新");
+            }
+            return;
+        }
+    }
+
+    private File requireOfficeRootfs() throws Exception {
+        JSONObject officeEntry = requireInstalled(OFFICE_PLUGIN_ID, "办公文件插件尚未安装");
+        JSONObject officeManifest = officeEntry.optJSONObject("manifest");
+        if (officeManifest == null) throw new IOException("办公文件插件信息无效");
+        requireInstalled(RUNTIME_PLUGIN_ID, "需要先安装虚拟运行环境");
+        checkOfficeRuntimeRequirement(officeManifest);
+        File rootfs = new File(pluginDir(OFFICE_PLUGIN_ID), "current");
+        if (!rootfs.isDirectory()) throw new IOException("办公文件插件文件不完整，请重新安装");
+        return rootfs;
+    }
+
+    private static String mimeForOfficeTarget(String target) {
+        switch (target) {
+            case "pdf":
+                return "application/pdf";
+            case "docx":
+                return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+            case "xlsx":
+                return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+            case "pptx":
+                return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+            case "odt":
+                return "application/vnd.oasis.opendocument.text";
+            case "ods":
+                return "application/vnd.oasis.opendocument.spreadsheet";
+            case "odp":
+                return "application/vnd.oasis.opendocument.presentation";
+            case "rtf":
+                return "application/rtf";
+            case "txt":
+                return "text/plain";
+            case "csv":
+                return "text/csv";
+            case "html":
+                return "text/html";
+            default:
+                return "application/octet-stream";
+        }
+    }
+
+    private JSObject probeOfficeInternal() throws Exception {
+        File rootfs = requireOfficeRootfs();
+        String script =
+            "/usr/lib/libreoffice/program/soffice --headless --norestore --nolockcheck --nodefault " +
+            "--nofirststartwizard -env:UserInstallation=file:///tmp/lo-probe --version 2>&1; echo lume-office-ok";
+        Map<String, String> env = Collections.singletonMap("SAL_USE_VCLPLUGIN", "svp");
+        synchronized (OFFICE_LOCK) {
+            ProcessResult result = runProot(rootfs, 120000, Collections.emptyList(), script, env);
+            if (result.timedOut) throw new IOException("办公文件插件测试超时");
+            String output = result.output == null ? "" : result.output;
+            JSObject out = new JSObject();
+            out.put("ok", result.exitCode == 0
+                && output.contains("lume-office-ok")
+                && Pattern.compile("LibreOffice\\s+\\d").matcher(output).find());
+            out.put("exitCode", result.exitCode);
+            out.put("durationMs", result.durationMs);
+            out.put("output", output.length() > 8000 ? output.substring(0, 8000) : output);
+            out.put("abi", deviceAbi());
+            return out;
+        }
+    }
+
+    @PluginMethod
+    public void probeOffice(PluginCall call) {
+        executor.execute(() -> {
+            try {
+                call.resolve(probeOfficeInternal());
+            } catch (Exception e) {
+                call.reject(messageOf(e));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void convertWithOffice(PluginCall call) {
+        String inputName = call.getString("inputName", "");
+        String inputBase64 = call.getString("inputBase64", "");
+        String target = call.getString("target", "pdf");
+        if (target == null) target = "pdf";
+        target = target.trim().toLowerCase(Locale.US);
+        if (!OFFICE_TARGETS.contains(target)) {
+            call.reject("不支持的输出格式");
+            return;
+        }
+        if (inputBase64 == null || inputBase64.isEmpty()) {
+            call.reject("缺少输入文件");
+            return;
+        }
+        String lowerName = inputName == null ? "" : inputName.toLowerCase(Locale.US);
+        int dot = lowerName.lastIndexOf('.');
+        if (dot < 0 || dot == lowerName.length() - 1) {
+            call.reject("无法识别输入文件格式");
+            return;
+        }
+        String inputExt = lowerName.substring(dot + 1);
+        if (!OFFICE_INPUT_EXTENSIONS.contains(inputExt)) {
+            call.reject("不支持转换此类型的输入文件");
+            return;
+        }
+        if (inputExt.equals(target)) {
+            call.reject("输入与输出格式相同");
+            return;
+        }
+        final String sourceExt = inputExt;
+        final String outputTarget = target;
+        final String displayBase = inputName.substring(0, inputName.lastIndexOf('.'));
+        call.setKeepAlive(true);
+        executor.execute(() -> {
+            File work = new File(getContext().getCacheDir(), "office-" + UUID.randomUUID());
+            try {
+                byte[] inputBytes;
+                try {
+                    inputBytes = Base64.decode(inputBase64, Base64.DEFAULT);
+                } catch (IllegalArgumentException e) {
+                    throw new IOException("输入文件解码失败");
+                }
+                if (inputBytes.length > 80L * 1024L * 1024L) throw new IOException("输入文件过大");
+                if (!work.mkdirs()) throw new IOException("无法创建转换临时目录");
+                String inputFileName = "input." + sourceExt;
+                File inputFile = new File(work, inputFileName);
+                Files.write(inputFile.toPath(), inputBytes);
+                File rootfs = requireOfficeRootfs();
+                String script =
+                    "/usr/lib/libreoffice/program/soffice --headless --norestore --nolockcheck --nodefault " +
+                    "--nofirststartwizard -env:UserInstallation=file:///tmp/lo-profile " +
+                    "--convert-to " + outputTarget + " --outdir /tmp /tmp/" + inputFileName + " 2>&1";
+                Map<String, String> env = Collections.singletonMap("SAL_USE_VCLPLUGIN", "svp");
+                JSONObject officeEntry = requireInstalled(OFFICE_PLUGIN_ID, "办公文件插件尚未安装");
+                String officeName = officeEntry.optJSONObject("manifest") != null
+                    ? officeEntry.optJSONObject("manifest").optString("name", OFFICE_PLUGIN_ID) : OFFICE_PLUGIN_ID;
+                startTaskNotification("正在转换文档", officeName + " · " + displayBase + " → " + outputTarget);
+                ProcessResult result;
+                synchronized (OFFICE_LOCK) {
+                    result = runProot(rootfs, 180000,
+                        Collections.singletonList(work.getAbsolutePath() + ":/tmp"), script, env);
+                }
+                if (result.timedOut) throw new IOException("文档转换超时");
+                File outputFile = new File(work, "input." + outputTarget);
+                if (!outputFile.isFile()) {
+                    File[] files = work.listFiles();
+                    if (files != null) {
+                        for (File f : files) {
+                            if (f.isFile() && f.getName().toLowerCase(Locale.US).endsWith("." + outputTarget)) {
+                                outputFile = f;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (result.exitCode != 0 || !outputFile.isFile()) {
+                    String out = result.output == null ? "" : result.output;
+                    if (out.length() > 1200) out = out.substring(0, 1200);
+                    throw new IOException("文档转换失败" + (out.trim().isEmpty() ? "" : "：" + out.trim()));
+                }
+                if (outputFile.length() > 100L * 1024L * 1024L) throw new IOException("转换结果过大");
+                byte[] outBytes = Files.readAllBytes(outputFile.toPath());
+                String resultName = (displayBase.trim().isEmpty() ? "converted" : displayBase) + "." + outputTarget;
+                JSObject out = new JSObject();
+                out.put("ok", true);
+                out.put("fileName", resultName);
+                out.put("mime", mimeForOfficeTarget(outputTarget));
+                out.put("base64", Base64.encodeToString(outBytes, Base64.NO_WRAP));
+                out.put("exitCode", result.exitCode);
+                out.put("durationMs", result.durationMs);
+                String log = result.output == null ? "" : result.output;
+                out.put("output", log.length() > 2000 ? log.substring(0, 2000) : log);
+                call.resolve(out);
+            } catch (Exception e) {
+                call.reject(messageOf(e));
+            } finally {
+                deleteRecursive(work);
+                stopTaskNotification();
+                try {
+                    call.setKeepAlive(false);
+                } catch (Exception ignored) {
+                }
             }
         });
     }

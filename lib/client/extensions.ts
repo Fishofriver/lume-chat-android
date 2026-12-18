@@ -58,6 +58,24 @@ export interface RuntimeProbeResult {
   appVersion: string;
 }
 
+export interface OfficeProbeResult {
+  ok: boolean;
+  exitCode: number;
+  durationMs: number;
+  output: string;
+  abi: string;
+}
+
+export interface OfficeConvertResult {
+  ok: boolean;
+  fileName: string;
+  mime: string;
+  base64: string;
+  exitCode: number;
+  durationMs: number;
+  output: string;
+}
+
 interface LumeExtensionsPlugin {
   fetchIndex(options: { url: string; token?: string }): Promise<{
     plugins: PluginIndexEntry[];
@@ -77,6 +95,12 @@ interface LumeExtensionsPlugin {
   getStorageInfo(): Promise<PluginStorageInfo>;
   deviceAbi(): Promise<{ abi: string; abis: string[] }>;
   probeRuntime(): Promise<RuntimeProbeResult>;
+  probeOffice(): Promise<OfficeProbeResult>;
+  convertWithOffice(options: {
+    inputName: string;
+    inputBase64: string;
+    target: string;
+  }): Promise<OfficeConvertResult>;
   addListener(
     eventName: "downloadProgress",
     listener: (data: PluginDownloadProgress) => void,

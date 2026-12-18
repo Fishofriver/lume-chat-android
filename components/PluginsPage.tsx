@@ -32,6 +32,7 @@ import {
   savePluginSource,
   setPluginIndexToken,
   type InstalledPlugin,
+  type OfficeProbeResult,
   type PluginDownloadProgress,
   type PluginIndexEntry,
   type PluginStorageInfo,
@@ -70,6 +71,8 @@ export function PluginsPage({ onClose }: PluginsPageProps) {
   const [actionError, setActionError] = useState("");
   const [probeBusy, setProbeBusy] = useState(false);
   const [probeResult, setProbeResult] = useState<RuntimeProbeResult | null>(null);
+  const [officeProbeBusy, setOfficeProbeBusy] = useState(false);
+  const [officeProbeResult, setOfficeProbeResult] = useState<OfficeProbeResult | null>(null);
   const aliveRef = useRef(true);
 
   const refreshLocal = useCallback(async () => {
@@ -161,7 +164,36 @@ export function PluginsPage({ onClose }: PluginsPageProps) {
       runtimeAvailable &&
       comparePluginVersions(runtimeAvailable.version, runtimeInstalled.version) > 0,
   );
-  const officeInstalled = installed.some((plugin) => plugin.id === OFFICE_PLUGIN_ID);
+  const officeInstalledPlugin = useMemo(
+    () => installed.find((plugin) => plugin.id === OFFICE_PLUGIN_ID) ?? null,
+    [installed],
+  );
+  const officeInstalled = Boolean(officeInstalledPlugin);
+  const officeEntries = useMemo(
+    () => indexPlugins.filter((plugin) => plugin.id === OFFICE_PLUGIN_ID),
+    [indexPlugins],
+  );
+  const officeAvailable = useMemo(
+    () => officeEntries.find((plugin) => plugin.abi === deviceAbi) ?? null,
+    [officeEntries, deviceAbi],
+  );
+  const officeHasUpdate = Boolean(
+    officeInstalledPlugin &&
+      officeAvailable &&
+      comparePluginVersions(officeAvailable.version, officeInstalledPlugin.version) > 0,
+  );
+  const officeRequiredRuntime = useMemo(() => {
+    const dep = (officeAvailable?.dependencies ?? []).find((item) =>
+      item.startsWith(RUNTIME_PLUGIN_ID),
+    );
+    const match = dep?.match(/>=\s*([0-9][0-9.]*)/);
+    return match ? match[1] : "";
+  }, [officeAvailable]);
+  const officeRuntimeCompatible = Boolean(
+    runtimeInstalled &&
+      (!officeRequiredRuntime ||
+        comparePluginVersions(runtimeInstalled.version, officeRequiredRuntime) >= 0),
+  );
 
   async function handleSaveSource() {
     const url = sourceUrl.trim();
@@ -191,6 +223,7 @@ export function PluginsPage({ onClose }: PluginsPageProps) {
     setActionError("");
     setNotice("");
     setProbeResult(null);
+    setOfficeProbeResult(null);
     try {
       const result = await LumeExtensions.installPlugin({
         id,
@@ -222,6 +255,7 @@ export function PluginsPage({ onClose }: PluginsPageProps) {
     setActionError("");
     setNotice("");
     setProbeResult(null);
+    setOfficeProbeResult(null);
     try {
       await LumeExtensions.uninstallPlugin({ id: plugin.id });
       if (!aliveRef.current) return;
@@ -237,6 +271,7 @@ export function PluginsPage({ onClose }: PluginsPageProps) {
     setActionError("");
     setNotice("");
     setProbeResult(null);
+    setOfficeProbeResult(null);
     try {
       const result = await LumeExtensions.rollbackPlugin({ id: plugin.id });
       if (!aliveRef.current) return;
@@ -261,8 +296,24 @@ export function PluginsPage({ onClose }: PluginsPageProps) {
     }
   }
 
+  async function handleProbeOffice() {
+    setOfficeProbeBusy(true);
+    setActionError("");
+    setOfficeProbeResult(null);
+    try {
+      const result = await LumeExtensions.probeOffice();
+      if (aliveRef.current) setOfficeProbeResult(result);
+    } catch (error) {
+      if (aliveRef.current) setActionError(describeExtensionError(error));
+    } finally {
+      if (aliveRef.current) setOfficeProbeBusy(false);
+    }
+  }
+
   const runtimeProgress = progressMap[RUNTIME_PLUGIN_ID];
   const runtimeBusy = busyId === RUNTIME_PLUGIN_ID;
+  const officeProgress = progressMap[OFFICE_PLUGIN_ID];
+  const officeBusy = busyId === OFFICE_PLUGIN_ID;
 
   return (
     <FullScreenPage
@@ -552,35 +603,207 @@ export function PluginsPage({ onClose }: PluginsPageProps) {
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="text-sm font-semibold text-ink">办公文件（LibreOffice）</h2>
-                  <span className="rounded-full bg-black/[0.05] px-2 py-0.5 text-[10px] text-muted dark:bg-white/[0.08]">
-                    阶段5 提供
-                  </span>
+                  {officeInstalledPlugin ? (
+                    <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                      已安装 v{officeInstalledPlugin.version}
+                    </span>
+                  ) : (
+                    <span className="rounded-full bg-black/[0.05] px-2 py-0.5 text-[10px] text-muted dark:bg-white/[0.08]">
+                      未安装
+                    </span>
+                  )}
+                  {officeHasUpdate ? (
+                    <span className="rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-medium text-accent">
+                      可更新到 v{officeAvailable?.version}
+                    </span>
+                  ) : null}
                   <span
                     className={`rounded-full px-2 py-0.5 text-[10px] ${
-                      runtimeInstalled
+                      officeRuntimeCompatible
                         ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
                         : "bg-amber-500/10 text-amber-700 dark:text-amber-300"
                     }`}
                   >
-                    依赖：虚拟运行环境{runtimeInstalled ? "已安装" : "未安装"}
+                    依赖：虚拟运行环境
+                    {!runtimeInstalled
+                      ? "未安装"
+                      : officeRuntimeCompatible
+                        ? `已安装 v${runtimeInstalled.version}`
+                        : `需要 >= ${officeRequiredRuntime}`}
                   </span>
                 </div>
                 <p className="mt-1.5 text-xs leading-5 text-muted">
                   使用 LibreOffice headless 进行复杂 Office 文档的读取与格式转换（例如 .doc/.docx/.xls/.xlsx/.ppt/.pptx 转 PDF，或生成复杂排版文档）。它只包含 LibreOffice 及脚本、字体、配置，不重复内置 Ubuntu。
                 </p>
                 <p className="mt-1 text-[11px] leading-4 text-faint">
-                  插件 ID：{OFFICE_PLUGIN_ID} · 将在此安装，安装前检查虚拟运行环境依赖与版本兼容性。
+                  插件 ID：{OFFICE_PLUGIN_ID}
+                  {officeAvailable
+                    ? ` · 当前设备安装包 ${formatByteSize(officeAvailable.size)}（v${officeAvailable.version}，${officeAvailable.abi}）`
+                    : ""}
                 </p>
-                <button
-                  type="button"
-                  disabled
-                  className="mt-3 inline-flex items-center gap-1.5 rounded-xl border border-line px-3 py-1.5 text-xs font-medium text-muted opacity-60"
-                >
-                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                  阶段5 开放安装
-                </button>
+                {officeAvailable?.changelog?.length ? (
+                  <ul className="mt-2 list-disc space-y-0.5 pl-4 text-[11px] leading-4 text-muted">
+                    {officeAvailable.changelog.slice(0, 4).map((item, index) => (
+                      <li key={index}>{item}</li>
+                    ))}
+                  </ul>
+                ) : null}
+                {officeProgress ? (
+                  <div className="mt-3">
+                    <div className="flex items-center justify-between text-[11px] text-muted">
+                      <span>{phaseLabel(officeProgress)}</span>
+                      <span>{officeProgress.phase === "downloading" ? `${officeProgress.percent ?? 0}%` : ""}</span>
+                    </div>
+                    <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-black/[0.07] dark:bg-white/[0.1]">
+                      {officeProgress.phase === "downloading" ? (
+                        <div
+                          className="h-full rounded-full bg-accent transition-[width] duration-200"
+                          style={{ width: `${Math.max(2, officeProgress.percent ?? 0)}%` }}
+                        />
+                      ) : (
+                        <div className="h-full w-1/3 animate-pulse rounded-full bg-accent" />
+                      )}
+                    </div>
+                  </div>
+                ) : null}
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {!runtimeInstalled ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleInstall(RUNTIME_PLUGIN_ID)}
+                      disabled={Boolean(busyId) || !runtimeAvailable || indexLoading}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3 py-1.5 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-50"
+                    >
+                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                      先安装虚拟运行环境
+                    </button>
+                  ) : null}
+                  {runtimeInstalled && !officeRuntimeCompatible && officeRequiredRuntime ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleInstall(RUNTIME_PLUGIN_ID)}
+                      disabled={Boolean(busyId) || !runtimeAvailable || indexLoading}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3 py-1.5 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-50"
+                    >
+                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                      更新虚拟运行环境
+                    </button>
+                  ) : null}
+                  {officeRuntimeCompatible ? (
+                    <>
+                      {!officeInstalled || officeHasUpdate ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleInstall(OFFICE_PLUGIN_ID)}
+                          disabled={Boolean(busyId) || !officeAvailable || indexLoading}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3 py-1.5 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-50"
+                        >
+                          {officeBusy ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                          {officeInstalled ? "更新" : "安装"}
+                          {officeAvailable ? `（${formatByteSize(officeAvailable.size)}）` : ""}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void handleInstall(OFFICE_PLUGIN_ID)}
+                          disabled={Boolean(busyId) || !officeAvailable || indexLoading}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-line px-3 py-1.5 text-xs font-medium text-ink transition hover:bg-black/5 disabled:opacity-50 dark:hover:bg-white/[0.07]"
+                        >
+                          <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                          重新安装
+                        </button>
+                      )}
+                      {officeBusy ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleCancel(OFFICE_PLUGIN_ID)}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-line px-3 py-1.5 text-xs font-medium text-ink transition hover:bg-black/5 dark:hover:bg-white/[0.07]"
+                        >
+                          <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                          取消
+                        </button>
+                      ) : null}
+                      {officeInstalledPlugin ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleProbeOffice()}
+                            disabled={officeProbeBusy || Boolean(busyId)}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-line px-3 py-1.5 text-xs font-medium text-ink transition hover:bg-black/5 disabled:opacity-50 dark:hover:bg-white/[0.07]"
+                          >
+                            {officeProbeBusy ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                            测试办公插件
+                          </button>
+                          {officeInstalledPlugin.previousVersion ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleRollback(officeInstalledPlugin)}
+                              disabled={Boolean(busyId)}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-line px-3 py-1.5 text-xs font-medium text-ink transition hover:bg-black/5 disabled:opacity-50 dark:hover:bg-white/[0.07]"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                              切换到 v{officeInstalledPlugin.previousVersion}
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            onClick={() => void handleUninstall(officeInstalledPlugin)}
+                            disabled={Boolean(busyId)}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-red-500/30 px-3 py-1.5 text-xs font-medium text-red-600 transition hover:bg-red-500/10 disabled:opacity-50 dark:text-red-300"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            卸载
+                          </button>
+                        </>
+                      ) : null}
+                    </>
+                  ) : null}
+                </div>
+                {!officeAvailable && indexPlugins.length > 0 ? (
+                  <p className="mt-2 text-[11px] leading-4 text-faint">
+                    当前索引中没有适配本机架构（{deviceAbi || "未知"}）的办公文件插件安装包。
+                  </p>
+                ) : null}
+                {officeInstalledPlugin && storage ? (
+                  <p className="mt-2 text-[11px] text-faint">
+                    已安装占用 {formatByteSize(officeInstalledPlugin.sizeOnDisk)}
+                    {officeInstalledPlugin.installedAt
+                      ? ` · 安装于 ${new Date(officeInstalledPlugin.installedAt).toLocaleString()}`
+                      : ""}
+                  </p>
+                ) : null}
               </div>
             </div>
+            {officeProbeResult ? (
+              <div
+                className={`mt-3 rounded-xl border px-3 py-2.5 ${
+                  officeProbeResult.ok
+                    ? "border-emerald-500/30 bg-emerald-500/10"
+                    : "border-red-500/30 bg-red-500/10"
+                }`}
+              >
+                <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-ink">
+                  {officeProbeResult.ok ? (
+                    <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-300" aria-hidden="true" />
+                  ) : (
+                    <XCircle className="h-4 w-4 text-red-600 dark:text-red-300" aria-hidden="true" />
+                  )}
+                  {officeProbeResult.ok ? "办公插件正常" : `办公插件测试失败（退出码 ${officeProbeResult.exitCode}）`}
+                  <span className="font-normal text-muted">耗时 {officeProbeResult.durationMs} ms</span>
+                </div>
+                <pre className="mt-2 max-h-44 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-black/[0.04] px-2.5 py-2 font-mono text-[10px] leading-4 text-muted dark:bg-white/[0.06]">
+                  {officeProbeResult.output.trim()}
+                </pre>
+              </div>
+            ) : null}
           </section>
 
           <div className="flex items-start gap-2 rounded-2xl border border-dashed border-line bg-transparent px-4 py-3 text-[11px] leading-5 text-faint">
