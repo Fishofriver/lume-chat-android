@@ -18,7 +18,7 @@ Lume 是一个 **本地优先、支持多服务商的大模型聊天、生图和
 - 大小：6,820,104 字节（约 6.5 MB）
 - SHA-256：`5DF4B474187C45B97EF6B42FDF14C8E98DAA12FD5EB9DAFE67A714F67191201F`
 - 适用：Android 8.0 及以上；**release 构建，release 自签名（非 debug 签名，无 `debuggable`）**，仅供本地侧载测试，正式上架前需替换为你的正式发布签名。
-- 说明：本仓库为私有存档仓库，APK 下载链接需要登录有权限的 GitHub 账号；本仓库与公开的 `Fishofriver/lume-chat` 相互独立。v1.0.1 及更早版本为 debug 签名，无法覆盖安装 release 签名的 v1.0.2，请先卸载旧版再安装（卸载会清除应用本地数据）。
+- 说明：本仓库为公开的 Android 独立版仓库，APK 可直接匿名下载；本仓库与原 Lume Chat 网页版项目（`Fishofriver/lume-chat`，现为私有仓库）相互独立。v1.0.1 及更早版本为 debug 签名，无法覆盖安装 release 签名的 v1.0.2，请先卸载旧版再安装（卸载会清除应用本地数据）。
 - 版本信息：v1.0.2 将安装包切换为 release 构建并使用独立的 release keystore 签名，修复插件框架内原生版本信息并同步应用版本号（versionCode 4 / versionName 1.0.2）。功能同 v1.0.1：内置公开的默认插件源（`Fishofriver/lume-chat-plugins` 的 Release，插件按子仓库 `lume-plugin-runtime` / `lume-plugin-office` 分别发布），进入插件页即可自动加载 4 个安装包并安装「虚拟运行环境」与「LibreOffice 办公文件能力」，也仍可填写自定义索引地址覆盖默认源；包含阶段 1 界面体验修复、阶段 2 统一会话仓库/全局媒体库/侧栏与全屏页面/设置分组/技能页、阶段 3 本机工具调用与权限/本地文件操作/对话内生成图片、视频、Word/Excel/PPT/PDF/CSV 文档、阶段 4 插件框架与“虚拟运行环境”插件、阶段 5 LibreOffice 办公文件能力插件，以及阶段 6 的自动化单测与发布准备。已在 Android 模拟器（x86_64）完成启动、默认插件源加载与验证，尚未在真实手机型号上完成系统级兼容测试。
 
 <details>
@@ -123,7 +123,7 @@ cd android
 
 生成的 APK 位于：`android/app/build/outputs/apk/release/app-release.apk`
 
-release 签名配置：在 `android/keystore.properties`（已加入 `.gitignore`，不提交）中提供 `storeFile`、`storePassword`、`keyAlias`、`keyPassword`；`android/app/build.gradle` 会读取该文件配置 `signingConfigs.release`。本机当前签名文件位于 `E:/DSH的Lume工作区/.keys/lume-release.jks`（仓库外，请自行备份；丢失后无法覆盖升级已安装的 release 版）。缺少 `keystore.properties` 时只能构建 debug 包；debug 包路径为 `android/app/build/outputs/apk/debug/app-debug.apk`。
+release 签名配置：在 `android/keystore.properties`（已加入 `.gitignore`，不提交）中提供 `storeFile`、`storePassword`、`keyAlias`、`keyPassword`；`android/app/build.gradle` 会读取该文件配置 `signingConfigs.release`。签名文件与 `keystore.properties` 只保存在仓库外，不提交到仓库（请自行备份；丢失后无法覆盖升级已安装的 release 版）。缺少 `keystore.properties` 时只能构建 debug 包；debug 包路径为 `android/app/build/outputs/apk/debug/app-debug.apk`。
 
 - 如只需要同步已构建的静态资源：`npx cap copy android`
 - 本地缺少 `ANDROID_HOME` 时，在 `android/local.properties` 中写入 `sdk.dir=你的 Android SDK 路径`
