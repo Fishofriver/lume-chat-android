@@ -11,18 +11,23 @@ Lume 是一个 **本地优先、支持多服务商的大模型聊天、生图和
 
 ---
 
-## 下载 APK（v1.0.0）
+## 下载 APK（v1.0.1）
 
-- 直接下载：[Lume-Chat-v1.0.0-debug.apk](https://github.com/Fishofriver/lume-chat-android/releases/download/v1.0.0/Lume-Chat-v1.0.0-debug.apk)
-- 发布页面：[v1.0.0 Release](https://github.com/Fishofriver/lume-chat-android/releases/tag/v1.0.0)
-- 大小：8,462,092 字节（约 8.1 MB）
-- SHA-256：`C4452F5433E476F7F26C5CCEC2F379EAE47F5462BC2E17D20E75878C325EB1BA`
+- 直接下载：[Lume-Chat-v1.0.1-debug.apk](https://github.com/Fishofriver/lume-chat-android/releases/download/v1.0.1/Lume-Chat-v1.0.1-debug.apk)
+- 发布页面：[v1.0.1 Release](https://github.com/Fishofriver/lume-chat-android/releases/tag/v1.0.1)
+- 大小：8,550,750 字节（约 8.2 MB）
+- SHA-256：`8E49BE9B7334DADDF67B362EC7AC142D33B0C38024DA2974DBAB2EF53141BA88`
 - 适用：Android 8.0 及以上；**debug 签名**，仅供本地安装测试与存档，正式发布前需替换为 release 签名。
 - 说明：本仓库为私有存档仓库，APK 下载链接需要登录有权限的 GitHub 账号；本仓库与公开的 `Fishofriver/lume-chat` 相互独立。
-- 版本信息：v1.0.0 包含阶段 1 界面体验修复（电脑界面布局、滚动位置、公式渲染、可调超时、思考过程、版本更新检查、对话中插话）、阶段 2 统一会话仓库/全局媒体库/侧栏与全屏页面/设置分组/技能页、阶段 3 本机工具调用与权限/本地文件操作/对话内生成图片、视频、Word/Excel/PPT/PDF/CSV 文档、阶段 4 插件框架与“虚拟运行环境”插件、阶段 5 LibreOffice 办公文件能力插件，以及阶段 6 的自动化单测与发布准备。已在 Android 模拟器（x86_64）完成回归，尚未在真实手机型号上完成系统级兼容测试。
+- 版本信息：v1.0.1 内置公开的默认插件源（`Fishofriver/lume-chat-plugins` 的 Release，插件按子仓库 `lume-plugin-runtime` / `lume-plugin-office` 分别发布），重装后进入插件页即可自动加载 4 个安装包并安装「虚拟运行环境」与「LibreOffice 办公文件能力」，也仍可填写自定义索引地址覆盖默认源。其余功能同 v1.0.0：阶段 1 界面体验修复（电脑界面布局、滚动位置、公式渲染、可调超时、思考过程、版本更新检查、对话中插话）、阶段 2 统一会话仓库/全局媒体库/侧栏与全屏页面/设置分组/技能页、阶段 3 本机工具调用与权限/本地文件操作/对话内生成图片、视频、Word/Excel/PPT/PDF/CSV 文档、阶段 4 插件框架与“虚拟运行环境”插件、阶段 5 LibreOffice 办公文件能力插件，以及阶段 6 的自动化单测与发布准备。已在 Android 模拟器（x86_64）完成回归，尚未在真实手机型号上完成系统级兼容测试。
 
 <details>
-<summary>旧版本 v0.1.0 存档</summary>
+<summary>旧版本 v1.0.0 / v0.1.0 存档</summary>
+
+- v1.0.0 直接下载：[Lume-Chat-v1.0.0-debug.apk](https://github.com/Fishofriver/lume-chat-android/releases/download/v1.0.0/Lume-Chat-v1.0.0-debug.apk)
+- v1.0.0 发布页面：[v1.0.0 Release](https://github.com/Fishofriver/lume-chat-android/releases/tag/v1.0.0)
+- v1.0.0 大小：8,462,092 字节（约 8.1 MB）
+- v1.0.0 SHA-256：`C4452F5433E476F7F26C5CCEC2F379EAE47F5462BC2E17D20E75878C325EB1BA`
 
 - 直接下载：[Lume-Chat-v0.1.0-debug.apk](https://github.com/Fishofriver/lume-chat-android/releases/download/v0.1.0/Lume-Chat-v0.1.0-debug.apk)
 - 发布页面：[v0.1.0 Release](https://github.com/Fishofriver/lume-chat-android/releases/tag/v0.1.0)
@@ -43,7 +48,7 @@ Lume 是一个 **本地优先、支持多服务商的大模型聊天、生图和
 - **核心聊天**：流式回复（SSE 原生逐行转发）、停止生成、重新生成、编辑用户消息后重发、复制消息/代码、重试错误
 - **本机工具调用与文件访问**：支持原生工具调用的模型可按需调用本机工具（查看/读取/搜索文本文件，写入/创建文件夹/删除/重命名/复制/移动，生成图片/视频/Word/Excel/PPT/PDF/CSV/TXT/MD 文档）；只在用户通过系统文件选择器（SAF）授权的目录内操作，按“每次询问 / 始终允许 / 禁止”的读写策略授权；模型不支持原生 tools 协议时自动降级为文本工具标记重试；工具卡片、权限弹窗、停止生成与结果预览都在对话中展示
 - **对话内生成文件与媒体**：生成结果直接以图片/视频/文档卡片出现在对话里；生成的图片/视频进入全局媒体库；文档用纯 JS 在设备端生成，可选保存到已授权的目录
-- **插件与虚拟运行环境**：侧栏「插件」页支持配置自托管插件索引（Ed25519 签名）、查看设备架构/存储、安装/更新/回滚/卸载插件；「虚拟运行环境」插件（PRoot + Ubuntu 24.04.5 LTS arm64/x86_64 最小 rootfs，不含 LibreOffice）可独立安装并测试；「LibreOffice / 办公文件能力」插件依赖虚拟运行环境，提供 headless Writer/Calc/Impress 文档转换与高保真 PDF 导出（两个插件可分别安装、更新、卸载）
+- **插件与虚拟运行环境**：侧栏「插件」页内置 Lume 官方插件源（`lume-chat-plugins` Release，Ed25519 签名），也支持填写自定义插件索引（自托管/局域网），可查看设备架构/存储、安装/更新/回滚/卸载插件；「虚拟运行环境」插件（PRoot + Ubuntu 24.04.5 LTS arm64/x86_64 最小 rootfs，不含 LibreOffice）可独立安装并测试；「LibreOffice / 办公文件能力」插件依赖虚拟运行环境，提供 headless Writer/Calc/Impress 文档转换与高保真 PDF 导出（两个插件可分别安装、更新、卸载）
 - **对话 / 生图 / 生视频三分区**：按模型能力显示比例、尺寸、质量、清晰度、时长、张数、参考图与首尾帧参数；支持连续修改上一张图片 / 上一段视频（Grok Imagine Video）
 - **聊天附件**：图片、PDF、DOCX、XLSX、PPTX、TXT/Markdown/CSV/JSON、音频、视频；全部在手机本地解析，不经过自建服务器
 - **图片理解兜底**：当前对话模型不支持视觉时，自动调用已配置的视觉模型生成图片描述

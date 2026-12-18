@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  DEFAULT_PLUGIN_SOURCE_URL,
   RUNTIME_PLUGIN_ID,
   OFFICE_PLUGIN_ID,
   cachePluginIndex,
@@ -41,9 +42,11 @@ describe("extension version and size helpers", () => {
 
 describe("plugin index cache and source", () => {
   it("stores the index source URL", () => {
-    expect(loadPluginSource()).toEqual({ url: "" });
+    expect(loadPluginSource()).toEqual({ url: DEFAULT_PLUGIN_SOURCE_URL });
     savePluginSource("  https://example.com/index.json  ");
     expect(loadPluginSource()).toEqual({ url: "https://example.com/index.json" });
+    savePluginSource("");
+    expect(loadPluginSource()).toEqual({ url: DEFAULT_PLUGIN_SOURCE_URL });
   });
 
   it("caches an index per URL and rejects mismatched or malformed cache", () => {

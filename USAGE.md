@@ -8,11 +8,11 @@ Lume 是一个本地优先的 AI 工作台：支持多服务商的聊天、生�
 
 ## 1. 安装
 
-1. 获取 v1.0.0 构建好的 APK：从 [README 下载区](./README.md#下载-apk-v100) 获取 Release 附件，或本地构建 `android/app/build/outputs/apk/debug/app-debug.apk`
+1. 获取 v1.0.1 构建好的 APK：从 [README 下载区](./README.md#下载-apk-v101) 获取 Release 附件，或本地构建 `android/app/build/outputs/apk/debug/app-debug.apk`
 2. 手机上开启“允许安装未知来源应用”，点击 APK 安装
 3. 首次打开会看到 Lume 主界面；如果尚未配置服务商，会提示“还没有添加服务商”
 
-系统要求：Android 8.0 及以上，手机可访问你选择的服务商 API。当前版本 v1.0.0（versionCode 2）。
+系统要求：Android 8.0 及以上，手机可访问你选择的服务商 API。当前版本 v1.0.1（versionCode 3）。
 
 ---
 
@@ -77,9 +77,9 @@ Lume 是一个本地优先的 AI 工作台：支持多服务商的聊天、生�
 
 ### 插件、虚拟运行环境与 LibreOffice
 
-侧栏「插件」页用于管理本机能力扩展（应用本身不内置公共插件源，索引地址需要你自行配置）：
+侧栏「插件」页用于管理本机能力扩展（应用内置 Lume 官方插件源，也可以覆盖为自定义索引地址）：
 
-1. 打开「插件」页，填写插件索引地址（由插件服务器或自托管脚本生成的 `index.json` 地址）；可选填写访问令牌（保存在 Android Keystore）
+1. 打开「插件」页，索引地址默认使用 Lume 官方插件源 `https://github.com/Fishofriver/lume-chat-plugins/releases/latest/download/index.json`；也可以填写自托管脚本生成的 `index.json` 地址覆盖（留空并保存会回到默认源）；可选填写访问令牌（保存在 Android Keystore）
 2. 点「保存并加载索引」；成功后页面显示已加载的安装包数量、可用存储、插件占用、设备架构和应用版本
 3. 在「虚拟运行环境」卡片上点「安装」（显示安装包大小）；安装中会显示下载/校验/解压进度，也可取消
 4. 安装完成后会校验索引签名（Ed25519）、安装包 SHA-256 与 Ed25519 签名、设备 ABI、应用版本和依赖，再解压到应用私有目录
@@ -93,7 +93,7 @@ Lume 是一个本地优先的 AI 工作台：支持多服务商的聊天、生�
 - **虚拟运行环境**（`lume.runtime.linux`）包含 PRoot + Ubuntu 24.04.5 LTS 最小 rootfs，不含 LibreOffice；它只向其他插件提供受控 Linux 运行时，应用内不提供终端或任意命令入口
 - **LibreOffice / 办公文件能力**（`lume.office.libreoffice`）只包含 LibreOffice headless（Writer/Calc/Impress）、字体与配置的 overlay；安装时与虚拟运行环境 Base 合并，通过受控 PRoot 进程执行 `soffice --headless --convert-to`，支持 doc/docx/xls/xlsx/ppt/pptx 等与 PDF 等格式互转；两个插件可分别安装、更新、卸载，卸载虚拟运行环境前必须先卸载 LibreOffice 插件
 - 安装 LibreOffice 插件后，对话导出与工具生成的 PDF 会优先使用 LibreOffice 转换；未安装或转换失败时自动回退内置导出/Android 原生 PDF 绘制，不会阻塞聊天
-- 插件包与索引均须经过 Ed25519 签名校验；索引地址与状态存在本机，插件包由你配置的服务器提供；不支持任意第三方未签名包
+- 插件包与索引均须经过 Ed25519 签名校验；默认源由 `Fishofriver/lume-chat-plugins` 管理仓库发布，每个插件由独立子仓库（`lume-plugin-runtime`、`lume-plugin-office`）的 Release 托管安装包；索引地址与状态存在本机；不支持任意第三方未签名包
 - 插件安装包与解压后的 rootfs 会占用手机存储（例如 x86_64 模拟器包约 28.6 MB，安装后约 78 MB），安装前会检查剩余空间
 
 ---

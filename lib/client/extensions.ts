@@ -4,6 +4,8 @@ import { getSecret, removeSecret, setSecret } from "@/lib/client/secure-storage"
 
 export const RUNTIME_PLUGIN_ID = "lume.runtime.linux";
 export const OFFICE_PLUGIN_ID = "lume.office.libreoffice";
+export const DEFAULT_PLUGIN_SOURCE_URL =
+  "https://github.com/Fishofriver/lume-chat-plugins/releases/latest/download/index.json";
 
 export interface PluginIndexEntry {
   id: string;
@@ -122,15 +124,16 @@ interface CachedIndex {
 export function loadPluginSource(): { url: string } {
   try {
     const raw = window.localStorage.getItem(SOURCE_KEY);
-    if (!raw) return { url: "" };
+    if (!raw) return { url: DEFAULT_PLUGIN_SOURCE_URL };
     const parsed: unknown = JSON.parse(raw);
     if (parsed && typeof parsed === "object" && typeof (parsed as { url?: unknown }).url === "string") {
-      return { url: (parsed as { url: string }).url };
+      const url = (parsed as { url: string }).url.trim();
+      return { url: url || DEFAULT_PLUGIN_SOURCE_URL };
     }
   } catch {
     /* fall through */
   }
-  return { url: "" };
+  return { url: DEFAULT_PLUGIN_SOURCE_URL };
 }
 
 export function savePluginSource(url: string): void {

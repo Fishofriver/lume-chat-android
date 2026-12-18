@@ -19,6 +19,7 @@ import {
 
 import { FullScreenPage } from "@/components/FullScreenPage";
 import {
+  DEFAULT_PLUGIN_SOURCE_URL,
   OFFICE_PLUGIN_ID,
   RUNTIME_PLUGIN_ID,
   LumeExtensions,
@@ -196,11 +197,8 @@ export function PluginsPage({ onClose }: PluginsPageProps) {
   );
 
   async function handleSaveSource() {
-    const url = sourceUrl.trim();
-    if (!url) {
-      setIndexError("请先填写插件索引地址");
-      return;
-    }
+    const url = sourceUrl.trim() || DEFAULT_PLUGIN_SOURCE_URL;
+    setSourceUrl(url);
     setActionError("");
     setNotice("");
     savePluginSource(url);
@@ -214,11 +212,7 @@ export function PluginsPage({ onClose }: PluginsPageProps) {
   }
 
   async function handleInstall(id: string) {
-    const url = sourceUrl.trim();
-    if (!url) {
-      setActionError("请先填写插件索引地址并加载索引");
-      return;
-    }
+    const url = sourceUrl.trim() || DEFAULT_PLUGIN_SOURCE_URL;
     setBusyId(id);
     setActionError("");
     setNotice("");
@@ -333,7 +327,7 @@ export function PluginsPage({ onClose }: PluginsPageProps) {
     >
       <div className="mx-auto w-full max-w-2xl px-4 py-5">
         <div className="mb-4 rounded-2xl border border-line/70 bg-surface/70 px-4 py-3 text-xs leading-5 text-muted">
-          Lume 的插件用于扩展本机能力。插件包从你配置的索引地址下载，安装前会校验 Ed25519 签名、SHA-256、设备架构与应用版本。
+          Lume 的插件用于扩展本机能力。插件包从插件源下载，安装前会校验 Ed25519 签名、SHA-256、设备架构与应用版本；默认使用 Lume 官方插件源，也可以填写自定义索引地址。
         </div>
 
         <section className="mb-4 rounded-2xl border border-line/70 bg-surface px-4 py-4 shadow-sm">
@@ -348,12 +342,15 @@ export function PluginsPage({ onClose }: PluginsPageProps) {
             id="lume-plugin-index-url"
             value={sourceUrl}
             onChange={(event) => setSourceUrl(event.target.value)}
-            placeholder="https://你的服务器/plugins/index.json"
+            placeholder={DEFAULT_PLUGIN_SOURCE_URL}
             autoCapitalize="none"
             autoCorrect="off"
             spellCheck={false}
             className="mt-1 w-full rounded-xl border border-line bg-canvas px-3 py-2 text-sm text-ink outline-none focus:border-accent focus:ring-2 focus:ring-accent/25"
           />
+          <p className="mt-1.5 text-[11px] leading-4 text-faint">
+            留空使用默认插件源；填写自定义地址后会覆盖默认源，保存在本机。
+          </p>
           <label className="mt-3 block text-[11px] text-faint" htmlFor="lume-plugin-index-token">
             访问令牌（可选，保存在本机安全存储中）
           </label>
