@@ -11,25 +11,29 @@ Lume 是一个 **本地优先、支持多服务商的大模型聊天、生图和
 
 ---
 
-## 下载 APK（v1.0.1）
+## 下载 APK（v1.0.2）
 
-- 直接下载：[Lume-Chat-v1.0.1-debug.apk](https://github.com/Fishofriver/lume-chat-android/releases/download/v1.0.1/Lume-Chat-v1.0.1-debug.apk)
-- 发布页面：[v1.0.1 Release](https://github.com/Fishofriver/lume-chat-android/releases/tag/v1.0.1)
-- 大小：8,550,750 字节（约 8.2 MB）
-- SHA-256：`8E49BE9B7334DADDF67B362EC7AC142D33B0C38024DA2974DBAB2EF53141BA88`
-- 适用：Android 8.0 及以上；**debug 签名**，仅供本地安装测试与存档，正式发布前需替换为 release 签名。
-- 说明：本仓库为私有存档仓库，APK 下载链接需要登录有权限的 GitHub 账号；本仓库与公开的 `Fishofriver/lume-chat` 相互独立。
-- 版本信息：v1.0.1 内置公开的默认插件源（`Fishofriver/lume-chat-plugins` 的 Release，插件按子仓库 `lume-plugin-runtime` / `lume-plugin-office` 分别发布），重装后进入插件页即可自动加载 4 个安装包并安装「虚拟运行环境」与「LibreOffice 办公文件能力」，也仍可填写自定义索引地址覆盖默认源。其余功能同 v1.0.0：阶段 1 界面体验修复（电脑界面布局、滚动位置、公式渲染、可调超时、思考过程、版本更新检查、对话中插话）、阶段 2 统一会话仓库/全局媒体库/侧栏与全屏页面/设置分组/技能页、阶段 3 本机工具调用与权限/本地文件操作/对话内生成图片、视频、Word/Excel/PPT/PDF/CSV 文档、阶段 4 插件框架与“虚拟运行环境”插件、阶段 5 LibreOffice 办公文件能力插件，以及阶段 6 的自动化单测与发布准备。已在 Android 模拟器（x86_64）完成回归，尚未在真实手机型号上完成系统级兼容测试。
+- 直接下载：[Lume-Chat-v1.0.2.apk](https://github.com/Fishofriver/lume-chat-android/releases/download/v1.0.2/Lume-Chat-v1.0.2.apk)
+- 发布页面：[v1.0.2 Release](https://github.com/Fishofriver/lume-chat-android/releases/tag/v1.0.2)
+- 大小：6,820,104 字节（约 6.5 MB）
+- SHA-256：`5DF4B474187C45B97EF6B42FDF14C8E98DAA12FD5EB9DAFE67A714F67191201F`
+- 适用：Android 8.0 及以上；**release 构建，release 自签名（非 debug 签名，无 `debuggable`）**，仅供本地侧载测试，正式上架前需替换为你的正式发布签名。
+- 说明：本仓库为私有存档仓库，APK 下载链接需要登录有权限的 GitHub 账号；本仓库与公开的 `Fishofriver/lume-chat` 相互独立。v1.0.1 及更早版本为 debug 签名，无法覆盖安装 release 签名的 v1.0.2，请先卸载旧版再安装（卸载会清除应用本地数据）。
+- 版本信息：v1.0.2 将安装包切换为 release 构建并使用独立的 release keystore 签名，修复插件框架内原生版本信息并同步应用版本号（versionCode 4 / versionName 1.0.2）。功能同 v1.0.1：内置公开的默认插件源（`Fishofriver/lume-chat-plugins` 的 Release，插件按子仓库 `lume-plugin-runtime` / `lume-plugin-office` 分别发布），进入插件页即可自动加载 4 个安装包并安装「虚拟运行环境」与「LibreOffice 办公文件能力」，也仍可填写自定义索引地址覆盖默认源；包含阶段 1 界面体验修复、阶段 2 统一会话仓库/全局媒体库/侧栏与全屏页面/设置分组/技能页、阶段 3 本机工具调用与权限/本地文件操作/对话内生成图片、视频、Word/Excel/PPT/PDF/CSV 文档、阶段 4 插件框架与“虚拟运行环境”插件、阶段 5 LibreOffice 办公文件能力插件，以及阶段 6 的自动化单测与发布准备。已在 Android 模拟器（x86_64）完成启动、默认插件源加载与验证，尚未在真实手机型号上完成系统级兼容测试。
 
 <details>
-<summary>旧版本 v1.0.0 / v0.1.0 存档</summary>
+<summary>旧版本 v1.0.1 / v1.0.0 / v0.1.0 存档</summary>
 
-- v1.0.0 直接下载：[Lume-Chat-v1.0.0-debug.apk](https://github.com/Fishofriver/lume-chat-android/releases/download/v1.0.0/Lume-Chat-v1.0.0-debug.apk)
+- v1.0.1（**debug 签名**）直接下载：[Lume-Chat-v1.0.1-debug.apk](https://github.com/Fishofriver/lume-chat-android/releases/download/v1.0.1/Lume-Chat-v1.0.1-debug.apk)
+- v1.0.1 发布页面：[v1.0.1 Release](https://github.com/Fishofriver/lume-chat-android/releases/tag/v1.0.1)
+- v1.0.1 说明：debug 签名测试版；如需正式签名版请安装 v1.0.2（两个版本签名不同，无法直接覆盖）。
+
+- v1.0.0（**debug 签名**）直接下载：[Lume-Chat-v1.0.0-debug.apk](https://github.com/Fishofriver/lume-chat-android/releases/download/v1.0.0/Lume-Chat-v1.0.0-debug.apk)
 - v1.0.0 发布页面：[v1.0.0 Release](https://github.com/Fishofriver/lume-chat-android/releases/tag/v1.0.0)
 - v1.0.0 大小：8,462,092 字节（约 8.1 MB）
 - v1.0.0 SHA-256：`C4452F5433E476F7F26C5CCEC2F379EAE47F5462BC2E17D20E75878C325EB1BA`
 
-- 直接下载：[Lume-Chat-v0.1.0-debug.apk](https://github.com/Fishofriver/lume-chat-android/releases/download/v0.1.0/Lume-Chat-v0.1.0-debug.apk)
+- v0.1.0（**debug 签名**）直接下载：[Lume-Chat-v0.1.0-debug.apk](https://github.com/Fishofriver/lume-chat-android/releases/download/v0.1.0/Lume-Chat-v0.1.0-debug.apk)
 - 发布页面：[v0.1.0 Release](https://github.com/Fishofriver/lume-chat-android/releases/tag/v0.1.0)
 - 大小：8,463,275 字节（约 8.1 MB）
 - SHA-256：`245DE15520AC29D4BD2D47C30AC4F2A2A4FD6E82773B42F162268245E7F52052`
@@ -63,7 +67,7 @@ Lume 是一个 **本地优先、支持多服务商的大模型聊天、生图和
 - 已删除 Next.js API 路由、`lib/server`、服务端 `data/` 存储、PWA / Service Worker 与匿名会话限流/来源校验
 - **不需要** Node 服务端、`ffmpeg`、Python/PyMuPDF；附件解析与导出均在设备端完成（pdf.js、mammoth、xlsx、jszip、Android MediaCodec / MediaMetadataRetriever）
 - 仅支持 **Android 8.0 及以上**（`minSdk 26`）；不支持 iOS，不提供网页版/服务端版部署
-- 当前交付为 **debug 签名 APK**；正式发布前需要配置你自己的 release keystore
+- 当前交付为 **release 构建 + release 自签名 APK**（`minifyEnabled=false`，非 `debuggable`）；签名 keystore 与 `keystore.properties` 保存在仓库外/本地且不提交，正式发布前请替换为你自己的 release keystore，并妥善备份
 - 限制：本机文件读写仅限用户在「设置 → 权限」中通过 SAF 授权的目录，不申请“所有文件访问权限”；内置文档生成覆盖 txt / md / docx / xlsx / pptx / pdf / csv 的基础结构，复杂 Office 排版与格式转换由可选的 LibreOffice 插件处理（未安装或失败时回退内置生成）；优先使用原生工具调用（function calling / tool use），被服务商拒绝时降级为文本工具标记重试，但模型仍可能不遵循标记格式
 
 ## 技术栈
@@ -113,11 +117,13 @@ npm test               # Vitest 单元测试（10 个文件 / 77 个用例）
 npm run build          # 生成静态站点到 out/
 npx cap sync android   # 同步静态资源、配置到 android/
 cd android
-./gradlew assembleDebug
-# Windows: gradlew.bat assembleDebug
+./gradlew assembleRelease
+# Windows: gradlew.bat assembleRelease
 ```
 
-生成的 APK 位于：`android/app/build/outputs/apk/debug/app-debug.apk`
+生成的 APK 位于：`android/app/build/outputs/apk/release/app-release.apk`
+
+release 签名配置：在 `android/keystore.properties`（已加入 `.gitignore`，不提交）中提供 `storeFile`、`storePassword`、`keyAlias`、`keyPassword`；`android/app/build.gradle` 会读取该文件配置 `signingConfigs.release`。本机当前签名文件位于 `E:/DSH的Lume工作区/.keys/lume-release.jks`（仓库外，请自行备份；丢失后无法覆盖升级已安装的 release 版）。缺少 `keystore.properties` 时只能构建 debug 包；debug 包路径为 `android/app/build/outputs/apk/debug/app-debug.apk`。
 
 - 如只需要同步已构建的静态资源：`npx cap copy android`
 - 本地缺少 `ANDROID_HOME` 时，在 `android/local.properties` 中写入 `sdk.dir=你的 Android SDK 路径`
@@ -128,7 +134,7 @@ cd android
 
 ## 插件包构建与托管（阶段4/5）
 
-应用不内置公共插件源；插件页默认需要你填写一个自建的插件索引地址。索引与安装包使用 Ed25519 签名，公钥已嵌入 `LumeExtensionsPlugin.java`：
+应用内置默认公开插件源 `https://github.com/Fishofriver/lume-chat-plugins/releases/latest/download/index.json`；插件页留空即使用默认源，填写自定义地址可覆盖。索引与安装包使用 Ed25519 签名，公钥已嵌入 `LumeExtensionsPlugin.java`：
 
 `Kq5liwoM/Z050Tyt7hVmzWpXkO/oQ5k2ynjThV+Bp/4=`
 
@@ -149,9 +155,9 @@ node scripts/serve-plugins.mjs   # 本地测试：http://127.0.0.1:8766/index.js
 
 ## 安装与签名
 
-- 安装 debug APK：`adb install -r android/app/build/outputs/apk/debug/app-debug.apk`，或把 APK 传送到手机后允许“安装未知应用”再安装
-- Debug APK 使用本机自动生成的 debug keystore 签名，适合自用测试，不适合直接上架
-- 正式发布流程：生成自己的 keystore → 在 `android/app/build.gradle` 配置 `signingConfigs` → `./gradlew assembleRelease`（当前仓库未包含 release 签名配置）
+- 安装 release APK：`adb install -r android/app/build/outputs/apk/release/app-release.apk`，或把 APK 传送到手机后允许“安装未知应用”再安装
+- 若手机上装有旧的 debug 签名版本（v1.0.1 及更早），需先卸载再安装 release 版；两个签名不同，无法覆盖安装
+- Release APK 使用 `android/keystore.properties` 指向的 release keystore 签名（本机为仓库外 `.keys/lume-release.jks`）；仓库内不保存 keystore 或密码
 
 ## 安全与数据
 

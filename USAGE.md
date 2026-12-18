@@ -8,11 +8,11 @@ Lume 是一个本地优先的 AI 工作台：支持多服务商的聊天、生�
 
 ## 1. 安装
 
-1. 获取 v1.0.1 构建好的 APK：从 [README 下载区](./README.md#下载-apk-v101) 获取 Release 附件，或本地构建 `android/app/build/outputs/apk/debug/app-debug.apk`
+1. 获取 v1.0.2 构建好的 APK：从 [README 下载区](./README.md#下载-apk-v102) 获取 Release 附件，或本地构建 `android/app/build/outputs/apk/release/app-release.apk`
 2. 手机上开启“允许安装未知来源应用”，点击 APK 安装
 3. 首次打开会看到 Lume 主界面；如果尚未配置服务商，会提示“还没有添加服务商”
 
-系统要求：Android 8.0 及以上，手机可访问你选择的服务商 API。当前版本 v1.0.1（versionCode 3）。
+系统要求：Android 8.0 及以上，手机可访问你选择的服务商 API。当前版本 v1.0.2（versionCode 4，release 签名）。如果之前安装过 v1.0.1 或更早的 debug 签名版本，需要先卸载旧版再安装（签名不同无法覆盖）。
 
 ---
 
@@ -220,4 +220,4 @@ Android 10+：系统文件管理器 → Download/Lume/；旧版 Android：界面
 - API Key 使用 Android Keystore 加密；应用关闭了 Capacitor 桥接日志输出，避免 Key 写入系统日志
 - 聊天记录和服务商元数据存于本机应用数据目录；应用关闭了 Android 备份（allowBackup=false）
 - 允许 HTTP 明文请求以支持本机/局域网服务商（例如 Ollama 或开发 mock）；公网服务请使用 HTTPS
-- Debug APK 使用 debug 签名，仅适合自用测试；请勿公开分发同一签名的自用版本
+- Release APK 使用本地 release keystore 自签名；请妥善备份该 keystore，丢失后已安装的用户将无法覆盖升级
