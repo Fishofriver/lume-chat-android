@@ -79,6 +79,24 @@ describe("parseUpdatePayload", () => {
     expect(parseUpdatePayload("1.5.0-beta.1", source, checkedAt, "stable")).toBeNull();
   });
 
+  it("reads APK size and sha256 digest from GitHub Release assets", () => {
+    const digest = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+    const text = JSON.stringify({
+      tag_name: "v1.2.0",
+      body: "release notes",
+      assets: [
+        { name: "Lume-Chat.apk", size: 123456, digest: `sha256:${digest}`, browser_download_url: "https://example.com/Lume-Chat.apk" },
+      ],
+    });
+    const parsed = parseUpdatePayload(text, source, checkedAt, "stable");
+    expect(parsed).toMatchObject({
+      version: "1.2.0",
+      fileName: "Lume-Chat.apk",
+      size: 123456,
+      sha256: digest,
+    });
+  });
+
   it("persists and restores update info", () => {
     saveUpdateInfo({
       version: "1.1.0",

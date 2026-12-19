@@ -71,7 +71,6 @@ interface SidebarProps {
   onSetTags?: (id: string, tags: string[]) => void;
   onBatchArchive?: (ids: string[]) => void;
   onBatchDelete?: (ids: string[]) => void;
-  skillsCount?: number;
   onOpenPage: (page: "plugins" | "skills" | "files") => void;
   onOpenSettings: (group?: "appearance" | "models" | "presets" | "archive" | "permissions" | "about") => void;
   onToggleTheme: () => void;
@@ -121,7 +120,6 @@ export function Sidebar({
   onSetTags,
   onBatchArchive,
   onBatchDelete,
-  skillsCount,
   onOpenPage,
   onOpenSettings,
   onToggleTheme,
@@ -429,19 +427,10 @@ export function Sidebar({
             <button
               type="button"
               onClick={() => onOpenPage("skills")}
-              aria-label={
-                skillsCount ? `打开技能（已启用 ${skillsCount} 个）` : "打开技能"
-              }
+              aria-label="打开技能"
               className="flex flex-col items-center gap-1 rounded-xl px-1 py-2 text-[11px] text-muted transition hover:bg-black/[0.04] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/[0.05]"
             >
-              <span className="relative">
-                <Sparkles className="h-4 w-4" aria-hidden="true" />
-                {skillsCount ? (
-                  <span className="absolute -right-2.5 -top-1.5 min-w-[14px] rounded-full bg-accent px-1 text-center text-[9px] font-semibold leading-[14px] text-white">
-                    {skillsCount > 99 ? "99+" : skillsCount}
-                  </span>
-                ) : null}
-              </span>
+              <Sparkles className="h-4 w-4" aria-hidden="true" />
               技能
             </button>
             <button

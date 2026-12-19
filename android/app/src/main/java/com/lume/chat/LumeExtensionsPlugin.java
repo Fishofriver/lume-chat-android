@@ -91,6 +91,7 @@ public class LumeExtensionsPlugin extends Plugin {
 
     private static final Object STATE_LOCK = new Object();
     private static final Object OFFICE_LOCK = new Object();
+    private final Object officeRootLock = new Object();
 
     private final OkHttpClient http = new OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -1512,7 +1513,38 @@ public class LumeExtensionsPlugin extends Plugin {
         checkOfficeRuntimeRequirement(officeManifest);
         File rootfs = new File(pluginDir(OFFICE_PLUGIN_ID), "current");
         if (!rootfs.isDirectory()) throw new IOException("办公文件插件文件不完整，请重新安装");
+        File runtimeRootfs = new File(pluginDir(RUNTIME_PLUGIN_ID), "current");
+        if (!runtimeRootfs.isDirectory()) throw new IOException("虚拟运行环境文件不完整，请重新安装");
+        synchronized (officeRootLock) {
+            ensureOfficeRuntimeBase(rootfs, runtimeRootfs);
+        }
         return rootfs;
+    }
+
+    /**
+     * Repairs an office rootfs that was installed against an older runtime
+     * (or before the runtime base was complete). The office package is only an
+     * overlay and relies on the runtime for /usr/bin/env, bash and the loader.
+     */
+    private void ensureOfficeRuntimeBase(File officeRootfs, File runtimeRootfs) throws IOException {
+        List<String> missing = missingOfficeRuntimeEntries(officeRootfs);
+        if (missing.isEmpty()) return;
+        mergeRuntimeBase(officeRootfs, runtimeRootfs, OFFICE_PLUGIN_ID);
+        missing = missingOfficeRuntimeEntries(officeRootfs);
+        if (!missing.isEmpty()) {
+            throw new IOException("办公文件插件运行环境不完整（缺少 " + String.join("、", missing)
+                + "），请重新安装办公文件插件或虚拟运行环境");
+        }
+    }
+
+    private List<String> missingOfficeRuntimeEntries(File officeRootfs) {
+        List<String> missing = new ArrayList<>();
+        for (String relative : new String[]{"usr/bin/env", "usr/bin/bash", "bin"}) {
+            if (!Files.exists(new File(officeRootfs, relative).toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                missing.add(relative);
+            }
+        }
+        return missing;
     }
 
     private static String mimeForOfficeTarget(String target) {

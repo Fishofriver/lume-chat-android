@@ -48,6 +48,18 @@ export function useBackHandler(handler: () => void, enabled = true): void {
   }, [enabled]);
 }
 
+// Bind the existing content back-handler stack to the native system back
+// dispatcher as early as possible and re-sync whenever the page becomes
+// active again (the WebView may outlive an Activity recreation).
+if (typeof window !== "undefined") {
+  installBridge();
+  window.addEventListener("pageshow", notifyNativeBackState);
+  window.addEventListener("focus", notifyNativeBackState);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) notifyNativeBackState();
+  });
+}
+
 declare global {
   interface Window {
     __lumeHandleBack?: () => boolean;

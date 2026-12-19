@@ -11,6 +11,7 @@ import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
     private volatile boolean jsBackAvailable = false;
+    private OnBackPressedCallback backCallback;
 
     /**
      * JS calls this synchronously whenever its back-handler stack changes.
@@ -21,6 +22,11 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void setBackAvailable(boolean available) {
             jsBackAvailable = available;
+            runOnUiThread(() -> {
+                if (backCallback != null) {
+                    backCallback.setEnabled(available);
+                }
+            });
         }
     }
 
@@ -61,17 +67,16 @@ public class MainActivity extends BridgeActivity {
             webSettings.setDisplayZoomControls(false);
             bridge.getWebView().addJavascriptInterface(new LumeBackBridge(), "LumeBackBridge");
         }
-        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+        backCallback = new OnBackPressedCallback(false) {
             @Override
             public void handleOnBackPressed() {
                 if (bridge == null || bridge.getWebView() == null) {
                     finish();
                     return;
                 }
-                // Always let the WebView's own back-handler stack decide first.
-                // The stack (sidebar, dialogs, full-screen pages) lives in JS and
-                // can change without a native notification, so skipping it based
-                // on a stale flag made the system gesture exit the app directly.
+                // This callback is enabled only while the current app content
+                // (sidebar, dialogs, full-screen pages...) has registered a back
+                // handler. The handler itself is the existing JS stack.
                 bridge.getWebView().evaluateJavascript(
                     "(function(){try{return !!(window.__lumeHandleBack && window.__lumeHandleBack());}catch(e){return false;}})()",
                     value -> {
@@ -80,7 +85,9 @@ public class MainActivity extends BridgeActivity {
                     }
                 );
             }
-        });
+        };
+        getOnBackPressedDispatcher().addCallback(this, backCallback);
+        backCallback.setEnabled(jsBackAvailable);
     }
 
     @Override

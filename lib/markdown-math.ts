@@ -162,11 +162,75 @@ export function normalizeMarkdownContent(content: string): string {
     MATH_TOKEN_START,
     MATH_TOKEN_END,
   );
-  text = text.replace(
-    /([：；，。！？、）】》」』…—-])(\*\*|__)(?=[^\s，。！？；：、）】》」』…—,.!?;:])/g,
-    "$1$2 ",
-  );
+  text = text.split("\n").map(fixEmphasisLine).join("\n");
   text = restore(text, mathStore, MATH_TOKEN_START, MATH_TOKEN_END);
   text = restore(text, store);
   return text;
+}
+
+const PUNCTUATION_BEFORE_CLOSE = /[：；，。！？、）】》」』…—,.!?;:\-]/;
+const PUNCTUATION_AFTER_CLOSE = /[：；，。！？、）】》」』…—,.!?;:\-]/;
+
+/**
+ * Repair paired emphasis markers on one line:
+ * - trim inside whitespace (`** 晚归.docx**` -> `**晚归.docx**`);
+ * - only insert the CJK separator after a *closing* `**`/`__`, never after an
+ *   opening one (`：**重点` must stay intact unless the block is a closing
+ *   marker).
+ * Unpaired markers, code/math tokens and identifier underscores are left
+ * untouched.
+ */
+function fixEmphasisLine(line: string): string {
+  let result = "";
+  let index = 0;
+
+  while (index < line.length) {
+    const boldStart = line.indexOf("**", index);
+    const underscoreStart = line.indexOf("__", index);
+    const starts = [boldStart, underscoreStart].filter((value) => value >= 0);
+    if (starts.length === 0) {
+      result += line.slice(index);
+      break;
+    }
+    const start = Math.min(...starts);
+    const delimiter = line.startsWith("**", start) ? "**" : "__";
+    const end = line.indexOf(delimiter, start + 2);
+    if (end < 0) {
+      result += line.slice(index, start + 2);
+      index = start + 2;
+      continue;
+    }
+
+    if (delimiter === "__") {
+      const before = line[start - 1] ?? "";
+      const after = line[end + 2] ?? "";
+      if (/[A-Za-z0-9_]/.test(before) || /[A-Za-z0-9_]/.test(after)) {
+        result += line.slice(index, start + 2);
+        index = start + 2;
+        continue;
+      }
+    }
+
+    const content = line.slice(start + 2, end).trim();
+    if (!content) {
+      result += line.slice(index, start + 2);
+      index = start + 2;
+      continue;
+    }
+
+    result += line.slice(index, start) + delimiter + content + delimiter;
+    const closeBefore = line[end - 1] ?? "";
+    const closeAfter = line[end + 2] ?? "";
+    if (
+      PUNCTUATION_BEFORE_CLOSE.test(closeBefore) &&
+      closeAfter.length > 0 &&
+      !/\s/.test(closeAfter) &&
+      !PUNCTUATION_AFTER_CLOSE.test(closeAfter)
+    ) {
+      result += " ";
+    }
+    index = end + 2;
+  }
+
+  return result;
 }

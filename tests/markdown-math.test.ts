@@ -89,4 +89,20 @@ describe("normalizeMarkdownContent", () => {
     expect(normalizeMarkdownContent("`**答案：**金属`")).toBe("`**答案：**金属`");
     expect(normalizeMarkdownContent("$**答案：**金属$")).toBe("$**答案：**金属$");
   });
+
+  it("trims spaces inside paired bold markers produced by models", () => {
+    expect(
+      normalizeMarkdownContent(
+        "Word 文档已生成：** 晚归.docx**（对话中有文件卡片，可预览、下载）。",
+      ),
+    ).toBe("Word 文档已生成：**晚归.docx**（对话中有文件卡片，可预览、下载）。");
+    expect(normalizeMarkdownContent("** 重点 **内容")).toBe("**重点**内容");
+    expect(normalizeMarkdownContent("**重点 **内容")).toBe("**重点**内容");
+    expect(normalizeMarkdownContent("__ 重点 __")).toBe("__重点__");
+  });
+
+  it("keeps identifier underscores and unmatched markers untouched", () => {
+    expect(normalizeMarkdownContent("foo__ bar__baz")).toBe("foo__ bar__baz");
+    expect(normalizeMarkdownContent("金额 ** 100 元")).toBe("金额 ** 100 元");
+  });
 });

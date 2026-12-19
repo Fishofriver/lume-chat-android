@@ -3281,7 +3281,6 @@ export default function ChatApp() {
         onOpenSettings={(group) => openSettings(group ?? "appearance")}
         onToggleTheme={handleToggleTheme}
         onToggleDesktopMode={handleToggleDesktopMode}
-        skillsCount={enabledSkills.length}
       />
 
       <main
