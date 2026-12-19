@@ -102,6 +102,7 @@ interface SettingsPageProps {
   onPickDirectory: () => Promise<void>;
   onRemoveDirectory: (uri: string) => void;
   onVerifyDirectories: () => Promise<void>;
+  onReplayOnboarding?: () => void;
 }
 
 const GROUPS: Array<{ id: SettingsGroup; label: string; icon: typeof Palette }> = [
@@ -162,6 +163,7 @@ export function SettingsPage({
   onPickDirectory,
   onRemoveDirectory,
   onVerifyDirectories,
+  onReplayOnboarding,
 }: SettingsPageProps) {
   const [group, setGroup] = useState<SettingsGroup>(initialGroup);
   const [tabMotion, setTabMotion] = useState<"next" | "previous" | null>(null);
@@ -1353,6 +1355,25 @@ export function SettingsPage({
                 <p className="mt-1 text-[11px] leading-5 text-muted">作者：{APP_AUTHOR}</p>
               </div>
             </Section>
+            {onReplayOnboarding ? (
+              <Section title="新手引导">
+                <div className="flex items-center justify-between gap-3 rounded-2xl border border-line bg-surface px-3.5 py-3">
+                  <div className="min-w-0">
+                    <p className="text-[13px] font-medium text-ink">首次启动引导</p>
+                    <p className="mt-1 text-[11px] leading-5 text-muted">
+                      重新查看隐私说明、权限申请与服务商配置步骤。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onReplayOnboarding}
+                    className="shrink-0 rounded-xl border border-line px-3 py-2 text-xs font-medium text-ink transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  >
+                    查看引导
+                  </button>
+                </div>
+              </Section>
+            ) : null}
             <Section title="更新源与检查更新">
               <div className="mb-3">
                 <label

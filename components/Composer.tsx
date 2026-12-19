@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
+  Camera,
+  FolderOpen,
   FileSpreadsheet,
   FileText,
   ImageIcon,
@@ -32,7 +34,7 @@ interface ComposerProps {
   uploadingAttachments: number;
   attachmentError: string;
   onAddAttachments: (files: FileList | null) => void;
-  onPickAttachments?: () => void;
+  onPickAttachments?: (kind?: "files" | "images" | "camera") => void;
   onRemoveAttachment: (fileId: string) => void;
   modelSelector?: ReactNode;
   reasoningSelector?: ReactNode;
@@ -77,12 +79,40 @@ export function Composer({
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const attachmentInputRef = useRef<HTMLInputElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const attachmentMenuRef = useRef<HTMLDivElement>(null);
+  const [attachmentMenuOpen, setAttachmentMenuOpen] = useState(false);
   const canSend =
     (Boolean(value.trim()) || attachments.length > 0) &&
     !disabled &&
     !blockedByOther &&
     uploadingAttachments === 0;
   const canAttach = !disabled && !activeGenerating && !blockedByOther;
+
+  useEffect(() => {
+    if (!attachmentMenuOpen) return;
+    if (!canAttach) {
+      setAttachmentMenuOpen(false);
+      return;
+    }
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (attachmentMenuRef.current && !attachmentMenuRef.current.contains(target)) {
+        setAttachmentMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") setAttachmentMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [attachmentMenuOpen, canAttach]);
 
   useEffect(() => {
     const element = textareaRef.current;
@@ -98,6 +128,17 @@ export function Composer({
       event.preventDefault();
       if (canSend) onSend();
     }
+  }
+
+  function chooseAttachment(kind: "files" | "images" | "camera") {
+    setAttachmentMenuOpen(false);
+    if (onPickAttachments) {
+      onPickAttachments(kind);
+      return;
+    }
+    if (kind === "images") imageInputRef.current?.click();
+    else if (kind === "camera") cameraInputRef.current?.click();
+    else attachmentInputRef.current?.click();
   }
 
   return (
@@ -133,6 +174,32 @@ export function Composer({
             type="file"
             multiple
             accept={ATTACHMENT_ACCEPT}
+            className="hidden"
+            onChange={(event) => {
+              const files = event.currentTarget.files;
+              onAddAttachments(files);
+              event.currentTarget.value = "";
+            }}
+          />
+          <input
+            ref={imageInputRef}
+            id="lume-image-input"
+            type="file"
+            multiple
+            accept="image/*"
+            className="hidden"
+            onChange={(event) => {
+              const files = event.currentTarget.files;
+              onAddAttachments(files);
+              event.currentTarget.value = "";
+            }}
+          />
+          <input
+            ref={cameraInputRef}
+            id="lume-camera-input"
+            type="file"
+            accept="image/*"
+            capture="environment"
             className="hidden"
             onChange={(event) => {
               const files = event.currentTarget.files;
@@ -208,21 +275,52 @@ export function Composer({
           />
           <div className="flex items-center justify-between gap-2 px-3 pb-2.5 sm:px-4">
             <div className="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() =>
-                  onPickAttachments
-                    ? onPickAttachments()
-                    : attachmentInputRef.current?.click()
-                }
-                disabled={!canAttach}
-                aria-label="添加附件"
-                title="添加图片、文档、表格、音频或视频"
-                className="inline-flex h-8 items-center gap-1.5 rounded-full px-2 text-xs text-muted transition hover:bg-black/5 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-white/[0.08]"
-              >
-                <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
-                <span className="hidden sm:inline">附件</span>
-              </button>
+              <div ref={attachmentMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setAttachmentMenuOpen((open) => !open)}
+                  disabled={!canAttach}
+                  aria-label="添加附件"
+                  aria-haspopup="menu"
+                  aria-expanded={attachmentMenuOpen}
+                  title="添加图片、文件或拍照"
+                  className={clsx(
+                    "inline-flex h-8 items-center gap-1.5 rounded-full px-2 text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50",
+                    attachmentMenuOpen
+                      ? "bg-accent-soft text-accent"
+                      : "text-muted hover:bg-black/5 hover:text-ink dark:hover:bg-white/[0.08]",
+                  )}
+                >
+                  <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span className="hidden sm:inline">附件</span>
+                </button>
+                {attachmentMenuOpen ? (
+                  <div
+                    role="menu"
+                    aria-label="添加附件"
+                    className="absolute bottom-full left-0 z-50 mb-2 w-56 rounded-2xl border border-line bg-surface p-1.5 shadow-lift"
+                  >
+                    <AttachmentMenuItem
+                      icon={<ImageIcon className="h-4 w-4 text-accent" aria-hidden="true" />}
+                      title="图片"
+                      subtitle="从相册选择图片"
+                      onClick={() => chooseAttachment("images")}
+                    />
+                    <AttachmentMenuItem
+                      icon={<FolderOpen className="h-4 w-4 text-emerald-600" aria-hidden="true" />}
+                      title="文件"
+                      subtitle="文档、表格、音频或视频"
+                      onClick={() => chooseAttachment("files")}
+                    />
+                    <AttachmentMenuItem
+                      icon={<Camera className="h-4 w-4 text-rose-500" aria-hidden="true" />}
+                      title="拍照"
+                      subtitle="使用相机拍摄一张图片"
+                      onClick={() => chooseAttachment("camera")}
+                    />
+                  </div>
+                ) : null}
+              </div>
             </div>
             {modelSelector || reasoningSelector ? (
               <div className="flex min-w-0 flex-1 items-center justify-center gap-1.5">
@@ -292,5 +390,32 @@ export function Composer({
         </p>
       </div>
     </div>
+  );
+}
+
+function AttachmentMenuItem({
+  icon,
+  title,
+  subtitle,
+  onClick,
+}: {
+  icon: ReactNode;
+  title: string;
+  subtitle: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      onClick={onClick}
+      className="flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+    >
+      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-canvas">{icon}</span>
+      <span className="min-w-0">
+        <span className="block text-[12.5px] font-medium text-ink">{title}</span>
+        <span className="mt-0.5 block truncate text-[11px] text-faint">{subtitle}</span>
+      </span>
+    </button>
   );
 }

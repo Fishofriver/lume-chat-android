@@ -33,7 +33,9 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.PickVisualMediaRequest;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.core.content.FileProvider;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -49,6 +51,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.ArrayDeque;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -140,6 +143,11 @@ public class LumeFilesPlugin extends Plugin {
 
     private ActivityResultLauncher<String[]> pickLauncher;
     private String pendingPickId;
+    private ActivityResultLauncher<PickVisualMediaRequest> imagePickLauncher;
+    private String pendingImagePickId;
+    private ActivityResultLauncher<Uri> takePictureLauncher;
+    private String pendingPhotoId;
+    private File pendingPhotoFile;
     private ActivityResultLauncher<Uri> treeLauncher;
     private String pendingTreePickId;
 
@@ -179,6 +187,45 @@ public class LumeFilesPlugin extends Plugin {
                     PluginCall call = callId == null ? null : getBridge().getSavedCall(callId);
                     if (call == null) return;
                     handlePickedUris(call, uris);
+                });
+        imagePickLauncher = getActivity().registerForActivityResult(
+                new ActivityResultContracts.PickMultipleVisualMedia(MAX_ATTACHMENTS),
+                uris -> {
+                    String callId = pendingImagePickId;
+                    pendingImagePickId = null;
+                    PluginCall call = callId == null ? null : getBridge().getSavedCall(callId);
+                    if (call == null) return;
+                    if (uris == null || uris.isEmpty()) {
+                        call.reject("已取消选择图片。");
+                        return;
+                    }
+                    handlePickedUris(call, uris);
+                });
+        takePictureLauncher = getActivity().registerForActivityResult(
+                new ActivityResultContracts.TakePicture(),
+                success -> {
+                    String callId = pendingPhotoId;
+                    pendingPhotoId = null;
+                    Uri uri = null;
+                    File photo = pendingPhotoFile;
+                    pendingPhotoFile = null;
+                    PluginCall call = callId == null ? null : getBridge().getSavedCall(callId);
+                    if (call == null) return;
+                    if (photo != null && success) {
+                        uri = FileProvider.getUriForFile(
+                                getContext(),
+                                getContext().getPackageName() + ".fileprovider",
+                                photo);
+                    }
+                    if (uri == null) {
+                        if (photo != null) {
+                            //noinspection ResultOfMethodCallIgnored
+                            photo.delete();
+                        }
+                        call.reject("未拍照或已取消。");
+                        return;
+                    }
+                    handlePickedUris(call, Collections.singletonList(uri));
                 });
         treeLauncher = getActivity().registerForActivityResult(
                 new ActivityResultContracts.OpenDocumentTree(),
@@ -583,7 +630,7 @@ public class LumeFilesPlugin extends Plugin {
         pendingPickId = call.getCallbackId();
         try {
             pickLauncher.launch(new String[]{
-                    "image/*", "audio/*", "video/*", "application/pdf",
+                    "audio/*", "video/*", "application/pdf",
                     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     "application/vnd.openxmlformats-officedocument.presentationml.presentation",
@@ -592,6 +639,71 @@ public class LumeFilesPlugin extends Plugin {
         } catch (Exception e) {
             pendingPickId = null;
             call.reject("无法打开文件选择器：" + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void pickImages(PluginCall call) {
+        if (imagePickLauncher == null) {
+            call.reject("无法打开图片选择器");
+            return;
+        }
+        if (pendingImagePickId != null) {
+            call.reject("请先完成当前的图片选择。");
+            return;
+        }
+        call.setKeepAlive(true);
+        pendingImagePickId = call.getCallbackId();
+        try {
+            imagePickLauncher.launch(
+                    new PickVisualMediaRequest.Builder()
+                            .setMediaType(ActivityResultContracts.PickVisualMedia.ImageOnly.INSTANCE)
+                            .build());
+        } catch (Exception e) {
+            pendingImagePickId = null;
+            call.reject("无法打开图片选择器：" + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void takePhoto(PluginCall call) {
+        if (takePictureLauncher == null) {
+            call.reject("无法打开相机");
+            return;
+        }
+        if (pendingPhotoId != null) {
+            call.reject("请先完成当前的拍照。");
+            return;
+        }
+        try {
+            File dir = new File(getContext().getCacheDir(), "lume-camera");
+            if (!dir.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                dir.mkdirs();
+            }
+            long cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L;
+            File[] old = dir.listFiles();
+            if (old != null) {
+                for (File f : old) {
+                    if (f.isFile() && f.lastModified() < cutoff) {
+                        //noinspection ResultOfMethodCallIgnored
+                        f.delete();
+                    }
+                }
+            }
+            File photo = new File(dir, "photo-" + UUID.randomUUID() + ".jpg");
+            Uri uri = FileProvider.getUriForFile(
+                    getContext(),
+                    getContext().getPackageName() + ".fileprovider",
+                    photo);
+            call.setKeepAlive(true);
+            pendingPhotoId = call.getCallbackId();
+            pendingPhotoFile = photo;
+            takePictureLauncher.launch(uri);
+        } catch (Exception e) {
+            pendingPhotoId = null;
+            pendingPhotoFile = null;
+            call.reject("无法打开相机：" + e.getMessage());
         }
     }
 

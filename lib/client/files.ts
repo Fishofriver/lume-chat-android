@@ -130,6 +130,8 @@ interface LumeFilesPlugin {
     mime?: string;
   }): Promise<SaveToDownloadsResult>;
   pickFiles(options: { maxCount?: number }): Promise<PickFilesResult>;
+  pickImages(options?: { maxCount?: number }): Promise<PickFilesResult>;
+  takePhoto(): Promise<PickFilesResult>;
   readAttachmentBase64(options: { id: string }): Promise<ReadAttachmentResult>;
   extractVideoFrames(options: {
     id: string;

@@ -8,7 +8,9 @@ interface LumeShellPlugin {
   getSystemGestureInsets(): Promise<{ left: number; right: number; top: number; bottom: number }>;
   openSystemSettings(options: { section: SystemSettingsSection }): Promise<{ opened: boolean }>;
   batteryOptimizationStatus(): Promise<{ ignoring: boolean; sdk: number }>;
+  requestIgnoreBatteryOptimization(): Promise<{ ignoring: boolean; requested: boolean }>;
   requestNotificationPermission(): Promise<{ granted: boolean }>;
+  notificationPermissionStatus(): Promise<{ granted: boolean; sdk: number }>;
   startTaskNotification(options: { title: string; text: string }): Promise<void>;
   stopTaskNotification(): Promise<void>;
 }
@@ -67,6 +69,26 @@ export async function requestNotificationPermission(): Promise<boolean> {
   if (!Capacitor.isNativePlatform()) return false;
   const result = await LumeShell.requestNotificationPermission();
   return Boolean(result.granted);
+}
+
+export async function getNotificationPermissionStatus(): Promise<{ granted: boolean; sdk: number }> {
+  if (!Capacitor.isNativePlatform()) return { granted: false, sdk: 0 };
+  try {
+    const result = await LumeShell.notificationPermissionStatus();
+    return { granted: Boolean(result?.granted), sdk: Number(result?.sdk) || 0 };
+  } catch {
+    return { granted: false, sdk: 0 };
+  }
+}
+
+export async function requestBatteryOptimizationExemption(): Promise<{ ignoring: boolean; requested: boolean }> {
+  if (!Capacitor.isNativePlatform()) return { ignoring: true, requested: false };
+  try {
+    const result = await LumeShell.requestIgnoreBatteryOptimization();
+    return { ignoring: Boolean(result?.ignoring), requested: Boolean(result?.requested) };
+  } catch {
+    return { ignoring: false, requested: false };
+  }
 }
 
 export async function startTaskNotification(title: string, text: string): Promise<void> {

@@ -172,6 +172,48 @@ public class LumeShellPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void requestIgnoreBatteryOptimization(PluginCall call) {
+        JSObject result = new JSObject();
+        PowerManager powerManager = (PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
+        if (powerManager != null && powerManager.isIgnoringBatteryOptimizations(getContext().getPackageName())) {
+            result.put("ignoring", true);
+            result.put("requested", false);
+            call.resolve(result);
+            return;
+        }
+        try {
+            Intent intent = new Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:" + getContext().getPackageName())
+            );
+            getActivity().startActivity(intent);
+            result.put("ignoring", false);
+            result.put("requested", true);
+            call.resolve(result);
+        } catch (Exception firstError) {
+            try {
+                getActivity().startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                result.put("ignoring", false);
+                result.put("requested", false);
+                call.resolve(result);
+            } catch (Exception secondError) {
+                call.reject("无法打开电池优化设置，请到系统设置中手动配置。");
+            }
+        }
+    }
+
+    @PluginMethod
+    public void notificationPermissionStatus(PluginCall call) {
+        boolean granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+            || getContext().checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+            == PackageManager.PERMISSION_GRANTED;
+        JSObject result = new JSObject();
+        result.put("granted", granted);
+        result.put("sdk", Build.VERSION.SDK_INT);
+        call.resolve(result);
+    }
+
+    @PluginMethod
     public void requestNotificationPermission(PluginCall call) {
         JSObject result = new JSObject();
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {

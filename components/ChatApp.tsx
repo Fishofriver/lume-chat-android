@@ -19,6 +19,7 @@ import { MessageList } from "@/components/MessageList";
 import { ModeTabs } from "@/components/ModeTabs";
 import { Modal } from "@/components/Modal";
 import { ModelSelect } from "@/components/ModelSelect";
+import Onboarding from "@/components/Onboarding";
 import { PluginsPage } from "@/components/PluginsPage";
 import { Select } from "@/components/Select";
 import { SettingsPage, type SettingsGroup } from "@/components/SettingsPage";
@@ -39,6 +40,11 @@ import { LumeFiles, toChatAttachment } from "@/lib/client/files";
 import { getSystemGestureInsets } from "@/lib/client/shell";
 import { loadMediaLibrary, saveMediaLibrary } from "@/lib/client/media-library";
 import { getMediaModelsResponse } from "@/lib/client/media-models";
+import {
+  hasCompletedOnboarding,
+  resetOnboarding,
+  saveOnboardingCompleted,
+} from "@/lib/client/onboarding";
 import { buildSystemPrompt } from "@/lib/client/presets";
 import { getModelsResponse } from "@/lib/client/providers";
 import { loadSkills, matchSkillTrigger, saveSkills } from "@/lib/client/skills";
@@ -229,6 +235,7 @@ export default function ChatApp() {
   const [permissionRequest, setPermissionRequest] =
     useState<ToolPermissionRequest | null>(null);
   const [permissionDraft, setPermissionDraft] = useState("");
+  const [showOnboarding, setShowOnboarding] = useState(false);
 
   const isDesktop = useMediaQuery("(min-width: 1024px)");
   const abortRef = useRef<AbortController | null>(null);
@@ -319,6 +326,7 @@ export default function ChatApp() {
     } catch {
       /* Keep the default chat mode. */
     }
+    setShowOnboarding(!hasCompletedOnboarding());
     setHydrated(true);
   }, []);
 
@@ -1179,7 +1187,9 @@ export default function ChatApp() {
     void registerWebFiles(conversationId, accepted);
   }
 
-  async function handlePickAttachments(): Promise<void> {
+  async function handlePickAttachments(
+    kind: "files" | "images" | "camera" = "files",
+  ): Promise<void> {
     if (!activeConversation || activeGenerating || busy) return;
     const conversationId = activeConversation.id;
     const current = pendingAttachments[conversationId]?.length ?? 0;
@@ -1198,7 +1208,12 @@ export default function ChatApp() {
       [conversationId]: (previous[conversationId] ?? 0) + 1,
     }));
     try {
-      const result = await LumeFiles.pickFiles({ maxCount: slots });
+      const result =
+        kind === "images"
+          ? await LumeFiles.pickImages({ maxCount: slots })
+          : kind === "camera"
+            ? await LumeFiles.takePhoto()
+            : await LumeFiles.pickFiles({ maxCount: slots });
       const picked = result.files.map(toChatAttachment);
       if (picked.length > slots) {
         setAttachmentErrors((previous) => ({
@@ -1215,10 +1230,12 @@ export default function ChatApp() {
     } catch (error) {
       const message =
         error instanceof Error ? error.message : "选择附件失败，请稍后重试。";
-      setAttachmentErrors((previous) => ({
-        ...previous,
-        [conversationId]: message,
-      }));
+      if (!/取消/.test(message)) {
+        setAttachmentErrors((previous) => ({
+          ...previous,
+          [conversationId]: message,
+        }));
+      }
     } finally {
       setUploadingAttachments((previous) => ({
         ...previous,
@@ -1710,6 +1727,21 @@ export default function ChatApp() {
 
   function openSettings(group: SettingsGroup = "appearance") {
     pushPage("settings", group);
+  }
+
+  function handleFinishOnboarding() {
+    saveOnboardingCompleted();
+    setShowOnboarding(false);
+  }
+
+  function handleReplayOnboarding() {
+    resetOnboarding();
+    setShowOnboarding(true);
+  }
+
+  function handleOpenProvidersFromOnboarding() {
+    setPageStack([]);
+    openSettings("models");
   }
 
   function handleModeChange(nextMode: AppMode) {
@@ -2354,6 +2386,7 @@ export default function ChatApp() {
             onPickDirectory={handlePickDirectory}
             onRemoveDirectory={handleRemoveDirectory}
             onVerifyDirectories={handleVerifyDirectories}
+            onReplayOnboarding={handleReplayOnboarding}
           />
         ) : layer.page === "plugins" ? (
           <PluginsPage
@@ -2502,6 +2535,22 @@ export default function ChatApp() {
           </div>
         ) : null}
       </Modal>
+
+      {showOnboarding ? (
+        <Onboarding
+          hasProvider={Boolean(modelsInfo?.configured)}
+          providerLabel={
+            selectedModel
+              ? `${
+                  modelsInfo?.providers.find((provider) => provider.id === settings.providerId)
+                    ?.name ?? settings.providerId
+                } / ${selectedModel.modelLabel}`
+              : undefined
+          }
+          onOpenProviders={handleOpenProvidersFromOnboarding}
+          onFinish={handleFinishOnboarding}
+        />
+      ) : null}
     </div>
   );
 }
