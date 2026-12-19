@@ -3100,9 +3100,11 @@ export default function ChatApp() {
             >
               {activeMessages.length > 0 ? (
                 <MessageList
+                  key={activeId}
                   messages={activeMessages}
                   conversationTitle={activeConversation.title}
                   busy={busy}
+                  scrollRef={scrollRef}
                   onRegenerate={handleRegenerate}
                   onEditSubmit={handleEditSubmit}
                   onContinue={handleContinueMessage}
