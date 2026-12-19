@@ -54,14 +54,17 @@ const EXCLUDED_SELECTOR = [
   "audio",
   "[contenteditable='true']",
   "[role='slider']",
-  "[role='dialog']",
   "[role='switch']",
   "[data-swipe-ignore]",
 ].join(",");
 
-function shouldIgnoreTouch(target: EventTarget | null): boolean {
+function shouldIgnoreTouch(target: EventTarget | null, node: HTMLElement): boolean {
   if (!(target instanceof Element)) return true;
   if (target.closest(EXCLUDED_SELECTOR)) return true;
+  // A full-screen page itself may be a dialog container; only touches inside a
+  // nested modal (select sheets, confirm dialogs) should be ignored.
+  const dialog = target.closest("dialog, [role='dialog']");
+  if (dialog && dialog !== node) return true;
   let element: Element | null = target;
   while (element && element !== document.body) {
     if (element.tagName === "PRE" || element.classList.contains("katex-display")) {
@@ -161,8 +164,9 @@ export function useHorizontalSwipe({
   }, []);
 
   useEffect(() => {
-    const node = targetRef.current;
-    if (!enabled || !node) return;
+    const target = targetRef.current;
+    if (!enabled || !target) return;
+    const swipeTarget: HTMLElement = target;
 
     function handleStart(event: TouchEvent) {
       const opts = optionsRef.current;
@@ -175,7 +179,7 @@ export function useHorizontalSwipe({
       if (edge.right > 0 && touch.clientX > window.innerWidth - edge.right - 4) {
         return;
       }
-      if (shouldIgnoreTouch(event.target)) return;
+      if (shouldIgnoreTouch(event.target, swipeTarget)) return;
       startRef.current = {
         startX: touch.clientX,
         startY: touch.clientY,
@@ -283,15 +287,15 @@ export function useHorizontalSwipe({
       }
     }
 
-    node.addEventListener("touchstart", handleStart, { passive: true });
-    node.addEventListener("touchmove", handleMove, { passive: false });
-    node.addEventListener("touchend", handleEnd, { passive: true });
-    node.addEventListener("touchcancel", handleCancel, { passive: true });
+    swipeTarget.addEventListener("touchstart", handleStart, { passive: true });
+    swipeTarget.addEventListener("touchmove", handleMove, { passive: false });
+    swipeTarget.addEventListener("touchend", handleEnd, { passive: true });
+    swipeTarget.addEventListener("touchcancel", handleCancel, { passive: true });
     return () => {
-      node.removeEventListener("touchstart", handleStart);
-      node.removeEventListener("touchmove", handleMove);
-      node.removeEventListener("touchend", handleEnd);
-      node.removeEventListener("touchcancel", handleCancel);
+      swipeTarget.removeEventListener("touchstart", handleStart);
+      swipeTarget.removeEventListener("touchmove", handleMove);
+      swipeTarget.removeEventListener("touchend", handleEnd);
+      swipeTarget.removeEventListener("touchcancel", handleCancel);
       startRef.current = null;
     };
   }, [enabled, targetRef]);

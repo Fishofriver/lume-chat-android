@@ -35,6 +35,7 @@ import {
   REASONING_EFFORT_OPTIONS,
 } from "@/lib/reasoning";
 import { saveMediaToDownloads } from "@/lib/client/media-service";
+import { useBackHandler } from "@/lib/client/back";
 import {
   getBatteryOptimizationStatus,
   openSystemSettings,
@@ -145,6 +146,7 @@ export function SettingsPage({
   onVerifyDirectories,
 }: SettingsPageProps) {
   const [group, setGroup] = useState<SettingsGroup>(initialGroup);
+  const [tabMotion, setTabMotion] = useState<"next" | "previous" | null>(null);
   const [checking, setChecking] = useState(false);
   const [checkMessage, setCheckMessage] = useState("");
   const [mediaNotice, setMediaNotice] = useState("");
@@ -153,6 +155,23 @@ export function SettingsPage({
   const [directoryNotice, setDirectoryNotice] = useState("");
   const [systemNotice, setSystemNotice] = useState("");
   const [batteryIgnoring, setBatteryIgnoring] = useState<boolean | null>(null);
+  const groupIndex = Math.max(
+    0,
+    GROUPS.findIndex((item) => item.id === group),
+  );
+
+  function selectGroup(next: SettingsGroup) {
+    const nextIndex = GROUPS.findIndex((item) => item.id === next);
+    if (nextIndex < 0 || nextIndex === groupIndex) return;
+    setTabMotion(nextIndex > groupIndex ? "next" : "previous");
+    setGroup(next);
+    setCheckMessage("");
+    setMediaNotice("");
+  }
+
+  useBackHandler(() => {
+    if (groupIndex > 0) selectGroup(GROUPS[groupIndex - 1].id);
+  }, groupIndex > 0);
   useEffect(() => {
     if (group !== "permissions") return;
     let cancelled = false;
@@ -256,7 +275,17 @@ export function SettingsPage({
   }
 
   return (
-    <FullScreenPage title="设置" onClose={onClose}>
+    <FullScreenPage
+      title="设置"
+      onClose={onClose}
+      onSwipeRight={() => {
+        if (groupIndex > 0) selectGroup(GROUPS[groupIndex - 1].id);
+        else onClose();
+      }}
+      onSwipeLeft={() => {
+        if (groupIndex < GROUPS.length - 1) selectGroup(GROUPS[groupIndex + 1].id);
+      }}
+    >
       <div className="sticky top-0 z-10 border-b border-line/70 bg-canvas/95 backdrop-blur">
         <div role="tablist" aria-label="设置分类" className="flex gap-1 overflow-x-auto px-3 py-2 sm:justify-center">
           {GROUPS.map((item) => {
@@ -268,11 +297,7 @@ export function SettingsPage({
                 type="button"
                 role="tab"
                 aria-selected={active}
-                onClick={() => {
-                  setGroup(item.id);
-                  setCheckMessage("");
-                  setMediaNotice("");
-                }}
+                onClick={() => selectGroup(item.id)}
                 className={clsx(
                   "relative inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-3 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
                   active
@@ -291,7 +316,14 @@ export function SettingsPage({
         </div>
       </div>
 
-      <div className="mx-auto w-full max-w-2xl space-y-6 px-4 py-5">
+      <div
+        key={group}
+        className={clsx(
+          "mx-auto w-full max-w-2xl space-y-6 px-4 py-5",
+          tabMotion === "next" && "lume-tab-enter-from-right",
+          tabMotion === "previous" && "lume-tab-enter-from-left",
+        )}
+      >
         {group === "appearance" ? (
           <>
             <Section title="主题">

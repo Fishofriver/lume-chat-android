@@ -313,6 +313,7 @@ export function PluginsPage({ onClose }: PluginsPageProps) {
     <FullScreenPage
       title="插件"
       onClose={onClose}
+      onSwipeRight={onClose}
       right={
         <button
           type="button"

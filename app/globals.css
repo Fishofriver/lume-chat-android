@@ -339,6 +339,36 @@
   animation: lume-page-enter 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+@keyframes lume-tab-enter-from-right {
+  from {
+    opacity: 0.25;
+    transform: translateX(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes lume-tab-enter-from-left {
+  from {
+    opacity: 0.25;
+    transform: translateX(-28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.lume-tab-enter-from-right {
+  animation: lume-tab-enter-from-right 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.lume-tab-enter-from-left {
+  animation: lume-tab-enter-from-left 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 @keyframes lume-dialog-in {
   from {
     opacity: 0;

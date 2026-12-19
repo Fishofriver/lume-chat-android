@@ -149,6 +149,7 @@ export function SkillsPage({ skills, modelsInfo, onChange, onClose }: SkillsPage
     <FullScreenPage
       title="技能"
       onClose={onClose}
+      onSwipeRight={onClose}
       right={
         <button
           type="button"
