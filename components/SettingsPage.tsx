@@ -191,6 +191,8 @@ export function SettingsPage({
     to: { left: number; width: number };
     dir: 1 | -1;
     width: number;
+    startScroll: number;
+    targetScroll: number;
   } | null>(null);
   const settleTimerRef = useRef<number | null>(null);
   const firstTabLayoutRef = useRef(true);
@@ -245,19 +247,25 @@ export function SettingsPage({
     }
   }
 
-  function centerTab(index: number, animate: boolean) {
+  function centeredScrollLeft(index: number): number | null {
     const scroll = tabScrollRef.current;
     const item = GROUPS[index];
-    if (!scroll || !item) return;
+    if (!scroll || !item) return null;
     const button = tabRefs.current[item.id];
-    if (!button) return;
+    if (!button) return null;
     const scrollRect = scroll.getBoundingClientRect();
     const buttonRect = button.getBoundingClientRect();
     const currentCenter =
       buttonRect.left - scrollRect.left + scroll.scrollLeft + buttonRect.width / 2;
     const target = currentCenter - scroll.clientWidth / 2;
     const max = Math.max(0, scroll.scrollWidth - scroll.clientWidth);
-    const clamped = Math.max(0, Math.min(max, target));
+    return Math.max(0, Math.min(max, target));
+  }
+
+  function centerTab(index: number, animate: boolean) {
+    const scroll = tabScrollRef.current;
+    const clamped = centeredScrollLeft(index);
+    if (!scroll || clamped === null) return;
     const reduced =
       typeof window !== "undefined" &&
       typeof window.matchMedia === "function" &&
@@ -469,6 +477,7 @@ export function SettingsPage({
       content.style.opacity = "0.35";
     }
     moveIndicator(targetIndex, true);
+    centerTab(targetIndex, true);
     const activate = () => {
       clearSettleTimer();
       clearContentInline();
@@ -481,10 +490,18 @@ export function SettingsPage({
     settleTimerRef.current = window.setTimeout(activate, duration);
   }
 
-  function snapTabsBack() {
+  function snapTabsBack(drag = tabDragRef.current) {
     const content = contentRef.current;
     const indicator = indicatorRef.current;
     const duration = prefersReducedMotion() ? 0 : 240;
+    const scroll = tabScrollRef.current;
+    if (scroll && drag) {
+      if (duration > 0) {
+        scroll.scrollTo({ left: drag.startScroll, behavior: "smooth" });
+      } else {
+        scroll.scrollLeft = drag.startScroll;
+      }
+    }
     if (content && duration > 0) {
       content.style.transition = `transform ${duration}ms cubic-bezier(0.22,1,0.36,1), opacity ${duration}ms`;
       content.style.transform = "translateX(0px)";
@@ -531,6 +548,9 @@ export function SettingsPage({
       to,
       dir: targetIndex > groupIndex ? 1 : -1,
       width: contentRef.current?.offsetWidth || window.innerWidth,
+      startScroll: tabScrollRef.current?.scrollLeft ?? 0,
+      targetScroll:
+        centeredScrollLeft(targetIndex) ?? tabScrollRef.current?.scrollLeft ?? 0,
     };
     const content = contentRef.current;
     const indicator = indicatorRef.current;
@@ -565,6 +585,10 @@ export function SettingsPage({
       indicator.style.width = `${drag.from.width + (drag.to.width - drag.from.width) * frac}px`;
       indicator.style.transform = `translateX(${drag.from.left + (drag.to.left - drag.from.left) * frac}px)`;
     }
+    const scroll = tabScrollRef.current;
+    if (scroll) {
+      scroll.scrollLeft = drag.startScroll + (drag.targetScroll - drag.startScroll) * frac;
+    }
     const fromButton = tabRefs.current[GROUPS[groupIndex].id];
     const toButton = tabRefs.current[GROUPS[groupIndex + drag.dir].id];
     const switched = frac >= 0.5;
@@ -596,7 +620,7 @@ export function SettingsPage({
     ) {
       transitionToGroup(targetIndex, drag.dir === 1 ? "next" : "previous");
     } else {
-      snapTabsBack();
+      snapTabsBack(drag);
     }
   }
 
@@ -619,18 +643,21 @@ export function SettingsPage({
     onSwipeEnd: handleTabSwipeEnd,
     onSwipeCancel: handleTabSwipeCancel,
   });
+  useHorizontalSwipe({
+    enabled: true,
+    targetRef: tabScrollRef,
+    insets: gestureInsets,
+    threshold: 48,
+    onSwipeStart: handleTabSwipeStart,
+    onSwipeMove: handleTabSwipeMove,
+    onSwipeEnd: handleTabSwipeEnd,
+    onSwipeCancel: handleTabSwipeCancel,
+  });
 
   return (
     <FullScreenPage
       title="设置"
       onClose={onClose}
-      onBack={() => {
-        if (groupIndex > 0) {
-          transitionToGroup(groupIndex - 1, "previous");
-          return true;
-        }
-        return false;
-      }}
       zIndex={zIndex}
       pageSwipeRef={pageSwipeRef}
       swipeBack
@@ -640,6 +667,7 @@ export function SettingsPage({
           ref={tabScrollRef}
           role="tablist"
           aria-label="设置分类"
+          data-swipe-allow="true"
           className="relative flex overflow-x-auto px-3 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
           <div

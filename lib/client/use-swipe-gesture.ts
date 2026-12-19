@@ -61,6 +61,7 @@ const EXCLUDED_SELECTOR = [
 function shouldIgnoreTouch(target: EventTarget | null, node: HTMLElement): boolean {
   if (!(target instanceof Element)) return true;
   if (target.closest(EXCLUDED_SELECTOR)) return true;
+  const allowHorizontal = target.closest("[data-swipe-allow]") !== null;
   // A full-screen page itself may be a dialog container and its inner content
   // may attach the swipe listener, so only ignore a dialog that does not
   // contain the swipe target (i.e. a nested modal on top of the page).
@@ -74,6 +75,7 @@ function shouldIgnoreTouch(target: EventTarget | null, node: HTMLElement): boole
     if (element instanceof HTMLElement) {
       const style = window.getComputedStyle(element);
       if (
+        !allowHorizontal &&
         (style.overflowX === "auto" || style.overflowX === "scroll") &&
         element.scrollWidth > element.clientWidth + 4
       ) {

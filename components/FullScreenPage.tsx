@@ -32,8 +32,6 @@ export interface PageSwipeController {
 interface FullScreenPageProps {
   title: string;
   onClose: () => void;
-  /** Optional in-page back handler (e.g. settings moves to the previous tab). Return true when handled. */
-  onBack?: () => boolean;
   children: ReactNode;
   right?: ReactNode;
   zIndex?: number;
@@ -50,7 +48,6 @@ function prefersReducedMotion(): boolean {
 export function FullScreenPage({
   title,
   onClose,
-  onBack,
   children,
   right,
   zIndex = 60,
@@ -61,8 +58,6 @@ export function FullScreenPage({
   const [insets, setInsets] = useState<GestureInsets>(ZERO_GESTURE_INSETS);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
-  const onBackRef = useRef(onBack);
-  onBackRef.current = onBack;
 
   const draggingRef = useRef(false);
   const closingRef = useRef(false);
@@ -130,9 +125,8 @@ export function FullScreenPage({
     const width = root?.offsetWidth || (typeof window !== "undefined" ? window.innerWidth : 0);
     const reduced = prefersReducedMotion();
     animateTo(width, reduced ? 0 : 230, () => {
-      clearInline();
-      closingRef.current = false;
       closeRef.current();
+      closingRef.current = false;
     });
   };
 
@@ -173,9 +167,8 @@ export function FullScreenPage({
       closingRef.current = true;
       const reduced = prefersReducedMotion();
       animateTo(width, reduced ? 0 : 230, () => {
-        clearInline();
-        closingRef.current = false;
         closeRef.current();
+        closingRef.current = false;
       });
     } else {
       springBack();
@@ -200,7 +193,6 @@ export function FullScreenPage({
 
   const requestBack = () => {
     if (closingRef.current) return;
-    if (onBackRef.current?.()) return;
     slideOutAndClose();
   };
 
