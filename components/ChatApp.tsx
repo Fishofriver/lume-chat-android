@@ -113,6 +113,14 @@ interface GenerationState {
   messageId: string;
 }
 
+type OverlayPage = "settings" | "plugins" | "skills";
+
+interface PageLayer {
+  id: number;
+  page: OverlayPage;
+  settingsGroup?: SettingsGroup;
+}
+
 const MODE_ORDER: AppMode[] = ["chat", "image", "video"];
 
 /** Keep recent turns so long chats and multi-step tool loops stay under the
@@ -204,8 +212,8 @@ export default function ChatApp() {
   const [generating, setGenerating] = useState<GenerationState | null>(null);
   const [nearBottom, setNearBottom] = useState(true);
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [page, setPage] = useState<"settings" | "plugins" | "skills" | null>(null);
-  const [settingsGroup, setSettingsGroup] = useState<SettingsGroup>("appearance");
+  const [pageStack, setPageStack] = useState<PageLayer[]>([]);
+  const page = pageStack[pageStack.length - 1]?.page ?? null;
   const [mediaLibrary, setMediaLibrary] = useState<MediaLibraryItem[]>([]);
   const [skills, setSkills] = useState<Skill[]>([]);
   const [deleteId, setDeleteId] = useState<string | null>(null);
@@ -225,6 +233,7 @@ export default function ChatApp() {
   const isDesktop = useMediaQuery("(min-width: 1024px)");
   const abortRef = useRef<AbortController | null>(null);
   const permissionResolverRef = useRef<((decision: "once" | "turn" | "deny") => void) | null>(null);
+  const pageSeqRef = useRef(0);
   const turnAllowedRef = useRef<Set<string>>(new Set());
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -1643,7 +1652,8 @@ export default function ChatApp() {
     );
     setActiveByKind((previous) => ({ ...previous, [target.kind]: id }));
     setMode(target.kind);
-    setPage(null);
+    setPageStack([]);
+    setSidebarOpen(false);
     setNearBottom(true);
   }
 
@@ -1685,9 +1695,21 @@ export default function ChatApp() {
     setSettings((previous) => ({ ...previous, providerId, model }));
   }
 
+  function pushPage(next: OverlayPage, group?: SettingsGroup) {
+    setSidebarOpen(true);
+    pageSeqRef.current += 1;
+    setPageStack((previous) => [
+      ...previous,
+      { id: pageSeqRef.current, page: next, settingsGroup: group },
+    ]);
+  }
+
+  function closeTopPage() {
+    setPageStack((previous) => previous.slice(0, -1));
+  }
+
   function openSettings(group: SettingsGroup = "appearance") {
-    setSettingsGroup(group);
-    setPage("settings");
+    pushPage("settings", group);
   }
 
   function handleModeChange(nextMode: AppMode) {
@@ -2094,7 +2116,7 @@ export default function ChatApp() {
         onRename={handleRename}
         onRequestDelete={setDeleteId}
         onArchive={handleArchiveConversation}
-        onOpenPage={(target) => setPage(target)}
+        onOpenPage={(target) => pushPage(target)}
         onOpenSettings={(group) => openSettings(group ?? "appearance")}
         onToggleTheme={handleToggleTheme}
         onToggleDesktopMode={handleToggleDesktopMode}
@@ -2300,51 +2322,56 @@ export default function ChatApp() {
         {liveStatus}
       </div>
 
-      {page === "settings" ? (
-        <SettingsPage
-          key={settingsGroup}
-          onClose={() => setPage(null)}
-          initialGroup={settingsGroup}
-          settings={settings}
-          onChange={handleSettingsChange}
-          modelsInfo={modelsInfo}
-          loadingModels={modelsLoading}
-          isDesktop={isDesktop}
-          viewportLocked={viewportLocked}
-          updateInfo={updateInfo}
-          updateAvailable={updateAvailable}
-          onUpdateInfo={handleUpdateInfo}
-          onProvidersChanged={() => {
-            void refreshModels();
-            void refreshMediaModels();
-          }}
-          conversations={conversations}
-          mediaLibrary={mediaLibrary}
-          skillsCount={skills.length}
-          onOpenSkills={() => setPage("skills")}
-          onRestoreConversation={handleRestoreConversation}
-          onDeleteConversation={removeConversation}
-          onDeleteMediaItem={handleDeleteMediaItem}
-          onClearMediaLibrary={handleClearMediaLibrary}
-          directories={directories}
-          onPickDirectory={handlePickDirectory}
-          onRemoveDirectory={handleRemoveDirectory}
-          onVerifyDirectories={handleVerifyDirectories}
-        />
-      ) : null}
-
-      {page === "plugins" ? (
-        <PluginsPage onClose={() => setPage(null)} />
-      ) : null}
-
-      {page === "skills" ? (
-        <SkillsPage
-          skills={skills}
-          modelsInfo={modelsInfo}
-          onChange={setSkills}
-          onClose={() => setPage(null)}
-        />
-      ) : null}
+      {pageStack.map((layer, index) =>
+        layer.page === "settings" ? (
+          <SettingsPage
+            key={layer.id}
+            zIndex={60 + index * 2}
+            onClose={closeTopPage}
+            initialGroup={layer.settingsGroup ?? "appearance"}
+            settings={settings}
+            onChange={handleSettingsChange}
+            modelsInfo={modelsInfo}
+            loadingModels={modelsLoading}
+            isDesktop={isDesktop}
+            viewportLocked={viewportLocked}
+            updateInfo={updateInfo}
+            updateAvailable={updateAvailable}
+            onUpdateInfo={handleUpdateInfo}
+            onProvidersChanged={() => {
+              void refreshModels();
+              void refreshMediaModels();
+            }}
+            conversations={conversations}
+            mediaLibrary={mediaLibrary}
+            skillsCount={skills.length}
+            onOpenSkills={() => pushPage("skills")}
+            onRestoreConversation={handleRestoreConversation}
+            onDeleteConversation={removeConversation}
+            onDeleteMediaItem={handleDeleteMediaItem}
+            onClearMediaLibrary={handleClearMediaLibrary}
+            directories={directories}
+            onPickDirectory={handlePickDirectory}
+            onRemoveDirectory={handleRemoveDirectory}
+            onVerifyDirectories={handleVerifyDirectories}
+          />
+        ) : layer.page === "plugins" ? (
+          <PluginsPage
+            key={layer.id}
+            zIndex={60 + index * 2}
+            onClose={closeTopPage}
+          />
+        ) : (
+          <SkillsPage
+            key={layer.id}
+            zIndex={60 + index * 2}
+            skills={skills}
+            modelsInfo={modelsInfo}
+            onChange={setSkills}
+            onClose={closeTopPage}
+          />
+        ),
+      )}
 
       <Modal
         open={deleteId !== null}

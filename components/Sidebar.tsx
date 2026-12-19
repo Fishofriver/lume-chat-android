@@ -328,10 +328,7 @@ export function Sidebar({
           <div className="grid grid-cols-3 gap-1.5">
             <button
               type="button"
-              onClick={() => {
-                onOpenPage("plugins");
-                onClose();
-              }}
+              onClick={() => onOpenPage("plugins")}
               className="flex flex-col items-center gap-1 rounded-xl px-1 py-2 text-[11px] text-muted transition hover:bg-black/[0.04] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/[0.05]"
             >
               <Puzzle className="h-4 w-4" aria-hidden="true" />
@@ -339,10 +336,7 @@ export function Sidebar({
             </button>
             <button
               type="button"
-              onClick={() => {
-                onOpenPage("skills");
-                onClose();
-              }}
+              onClick={() => onOpenPage("skills")}
               className="flex flex-col items-center gap-1 rounded-xl px-1 py-2 text-[11px] text-muted transition hover:bg-black/[0.04] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/[0.05]"
             >
               <Sparkles className="h-4 w-4" aria-hidden="true" />
@@ -351,10 +345,7 @@ export function Sidebar({
             <div className="relative">
               <button
                 type="button"
-                onClick={() => {
-                  onOpenSettings();
-                  onClose();
-                }}
+                onClick={() => onOpenSettings()}
                 aria-label={updateAvailable ? "打开设置（有新版本）" : "打开设置"}
                 title={updateAvailable ? "设置（发现新版本）" : "设置"}
                 className="flex h-full w-full flex-col items-center gap-1 rounded-xl px-1 py-2 text-[11px] text-muted transition hover:bg-black/[0.04] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/[0.05]"
@@ -548,10 +539,7 @@ export function Sidebar({
           {archivedCount > 0 ? (
             <button
               type="button"
-              onClick={() => {
-                onOpenSettings("archive");
-                onClose();
-              }}
+              onClick={() => onOpenSettings("archive")}
               className="mt-2 flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-xs text-muted transition hover:bg-black/[0.04] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/[0.05]"
             >
               <span>已归档会话</span>

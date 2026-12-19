@@ -42,6 +42,7 @@ import {
 
 interface PluginsPageProps {
   onClose: () => void;
+  zIndex?: number;
 }
 
 function phaseLabel(progress: PluginDownloadProgress): string {
@@ -56,7 +57,7 @@ function phaseLabel(progress: PluginDownloadProgress): string {
   return progress.phase === "done" ? "安装完成" : progress.phase;
 }
 
-export function PluginsPage({ onClose }: PluginsPageProps) {
+export function PluginsPage({ onClose, zIndex }: PluginsPageProps) {
   const [sourceUrl, setSourceUrl] = useState("");
   const [token, setToken] = useState("");
   const [indexPlugins, setIndexPlugins] = useState<PluginIndexEntry[]>([]);
@@ -313,7 +314,7 @@ export function PluginsPage({ onClose }: PluginsPageProps) {
     <FullScreenPage
       title="插件"
       onClose={onClose}
-      onSwipeRight={onClose}
+      zIndex={zIndex}
       right={
         <button
           type="button"

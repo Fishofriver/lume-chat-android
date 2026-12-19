@@ -61,10 +61,11 @@ const EXCLUDED_SELECTOR = [
 function shouldIgnoreTouch(target: EventTarget | null, node: HTMLElement): boolean {
   if (!(target instanceof Element)) return true;
   if (target.closest(EXCLUDED_SELECTOR)) return true;
-  // A full-screen page itself may be a dialog container; only touches inside a
-  // nested modal (select sheets, confirm dialogs) should be ignored.
+  // A full-screen page itself may be a dialog container and its inner content
+  // may attach the swipe listener, so only ignore a dialog that does not
+  // contain the swipe target (i.e. a nested modal on top of the page).
   const dialog = target.closest("dialog, [role='dialog']");
-  if (dialog && dialog !== node) return true;
+  if (dialog && !dialog.contains(node)) return true;
   let element: Element | null = target;
   while (element && element !== document.body) {
     if (element.tagName === "PRE" || element.classList.contains("katex-display")) {

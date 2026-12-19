@@ -1,6 +1,12 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   Archive,
   BatteryCharging,
@@ -21,7 +27,10 @@ import {
 } from "lucide-react";
 import { clsx } from "clsx";
 
-import { FullScreenPage } from "@/components/FullScreenPage";
+import {
+  FullScreenPage,
+  type PageSwipeController,
+} from "@/components/FullScreenPage";
 import { ModelSelect } from "@/components/ModelSelect";
 import { ProviderManager } from "@/components/ProviderManager";
 import { Select } from "@/components/Select";
@@ -35,12 +44,19 @@ import {
   REASONING_EFFORT_OPTIONS,
 } from "@/lib/reasoning";
 import { saveMediaToDownloads } from "@/lib/client/media-service";
-import { useBackHandler } from "@/lib/client/back";
 import {
   getBatteryOptimizationStatus,
+  getSystemGestureInsets,
   openSystemSettings,
   requestNotificationPermission,
 } from "@/lib/client/shell";
+import {
+  useHorizontalSwipe,
+  ZERO_GESTURE_INSETS,
+  type GestureInsets,
+  type SwipeEndInfo,
+  type SwipeInfo,
+} from "@/lib/client/use-swipe-gesture";
 import { mediaFileDisplayName, shareMediaFile } from "@/lib/client/media-library";
 import { checkForUpdate, isNewerVersion, saveUpdateInfo, type UpdateInfo } from "@/lib/client/update";
 import type {
@@ -62,6 +78,7 @@ export type SettingsGroup =
 
 interface SettingsPageProps {
   onClose: () => void;
+  zIndex?: number;
   initialGroup?: SettingsGroup;
   settings: Settings;
   onChange: (patch: Partial<Settings>) => void;
@@ -121,6 +138,7 @@ function Section({
 
 export function SettingsPage({
   onClose,
+  zIndex,
   initialGroup = "appearance",
   settings,
   onChange,
@@ -147,6 +165,7 @@ export function SettingsPage({
 }: SettingsPageProps) {
   const [group, setGroup] = useState<SettingsGroup>(initialGroup);
   const [tabMotion, setTabMotion] = useState<"next" | "previous" | null>(null);
+  const [gestureInsets, setGestureInsets] = useState<GestureInsets>(ZERO_GESTURE_INSETS);
   const [checking, setChecking] = useState(false);
   const [checkMessage, setCheckMessage] = useState("");
   const [mediaNotice, setMediaNotice] = useState("");
@@ -160,18 +179,154 @@ export function SettingsPage({
     GROUPS.findIndex((item) => item.id === group),
   );
 
+  const tabScrollRef = useRef<HTMLDivElement>(null);
+  const tabTrackRef = useRef<HTMLDivElement>(null);
+  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const indicatorRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const pageSwipeRef = useRef<PageSwipeController | null>(null);
+  const dragModeRef = useRef<"tabs" | "page" | null>(null);
+  const tabDragRef = useRef<{
+    from: { left: number; width: number };
+    to: { left: number; width: number };
+    dir: 1 | -1;
+    width: number;
+  } | null>(null);
+  const settleTimerRef = useRef<number | null>(null);
+  const firstTabLayoutRef = useRef(true);
+
+  function getTabRect(index: number): { left: number; width: number } | null {
+    const item = GROUPS[index];
+    if (!item) return null;
+    const button = tabRefs.current[item.id];
+    if (!button) return null;
+    return { left: button.offsetLeft, width: button.offsetWidth };
+  }
+
+  function clearSettleTimer() {
+    if (settleTimerRef.current !== null) {
+      window.clearTimeout(settleTimerRef.current);
+      settleTimerRef.current = null;
+    }
+  }
+
+  function clearContentInline() {
+    const content = contentRef.current;
+    if (!content) return;
+    content.style.removeProperty("transition");
+    content.style.removeProperty("will-change");
+    content.style.removeProperty("transform");
+    content.style.removeProperty("animation");
+    content.style.removeProperty("opacity");
+  }
+
+  function clearTabColors() {
+    for (const button of Object.values(tabRefs.current)) {
+      button?.style.removeProperty("color");
+    }
+  }
+
+  function moveIndicator(index: number, animate: boolean) {
+    const indicator = indicatorRef.current;
+    const rect = getTabRect(index);
+    if (!indicator || !rect) return;
+    if (animate) {
+      indicator.style.removeProperty("transition");
+    } else {
+      indicator.style.transition = "none";
+    }
+    indicator.style.width = `${rect.width}px`;
+    indicator.style.transform = `translateX(${rect.left}px)`;
+    indicator.style.opacity = "1";
+    if (!animate) {
+      requestAnimationFrame(() => {
+        indicator.style.removeProperty("transition");
+      });
+    }
+  }
+
+  function centerTab(index: number, animate: boolean) {
+    const scroll = tabScrollRef.current;
+    const item = GROUPS[index];
+    if (!scroll || !item) return;
+    const button = tabRefs.current[item.id];
+    if (!button) return;
+    const scrollRect = scroll.getBoundingClientRect();
+    const buttonRect = button.getBoundingClientRect();
+    const currentCenter =
+      buttonRect.left - scrollRect.left + scroll.scrollLeft + buttonRect.width / 2;
+    const target = currentCenter - scroll.clientWidth / 2;
+    const max = Math.max(0, scroll.scrollWidth - scroll.clientWidth);
+    const clamped = Math.max(0, Math.min(max, target));
+    const reduced =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (animate && !reduced) {
+      scroll.scrollTo({ left: clamped, behavior: "smooth" });
+    } else {
+      scroll.scrollLeft = clamped;
+    }
+  }
+
+  useLayoutEffect(() => {
+    const animate = !firstTabLayoutRef.current;
+    const run = () => {
+      clearContentInline();
+      clearTabColors();
+      moveIndicator(groupIndex, animate);
+      centerTab(groupIndex, animate);
+      firstTabLayoutRef.current = false;
+    };
+    if (animate) {
+      const frame = requestAnimationFrame(run);
+      return () => cancelAnimationFrame(frame);
+    }
+    run();
+  }, [groupIndex]);
+
+  useEffect(() => {
+    const onResize = () => {
+      moveIndicator(groupIndex, false);
+      centerTab(groupIndex, false);
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [groupIndex]);
+
+  useEffect(() => {
+    let alive = true;
+    const refresh = () => {
+      void getSystemGestureInsets().then((next) => {
+        if (alive) setGestureInsets(next);
+      });
+    };
+    refresh();
+    window.addEventListener("resize", refresh);
+    window.addEventListener("orientationchange", refresh);
+    return () => {
+      alive = false;
+      window.removeEventListener("resize", refresh);
+      window.removeEventListener("orientationchange", refresh);
+    };
+  }, []);
+
+  useEffect(
+    () => () => {
+      clearSettleTimer();
+    },
+    [],
+  );
+
   function selectGroup(next: SettingsGroup) {
     const nextIndex = GROUPS.findIndex((item) => item.id === next);
     if (nextIndex < 0 || nextIndex === groupIndex) return;
+    clearSettleTimer();
     setTabMotion(nextIndex > groupIndex ? "next" : "previous");
     setGroup(next);
     setCheckMessage("");
     setMediaNotice("");
   }
-
-  useBackHandler(() => {
-    if (groupIndex > 0) selectGroup(GROUPS[groupIndex - 1].id);
-  }, groupIndex > 0);
   useEffect(() => {
     if (group !== "permissions") return;
     let cancelled = false;
@@ -274,56 +429,271 @@ export function SettingsPage({
     }
   }
 
+  function prefersReducedMotion(): boolean {
+    return (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    );
+  }
+
+  function setIndicatorTarget(index: number, animate: boolean) {
+    const indicator = indicatorRef.current;
+    const rect = getTabRect(index);
+    if (!indicator || !rect) return;
+    if (!animate) indicator.style.transition = "none";
+    else indicator.style.removeProperty("transition");
+    indicator.style.width = `${rect.width}px`;
+    indicator.style.transform = `translateX(${rect.left}px)`;
+    if (!animate) {
+      requestAnimationFrame(() => {
+        indicator.style.removeProperty("transition");
+      });
+    }
+  }
+
+  function transitionToGroup(targetIndex: number, direction: "next" | "previous") {
+    const target = GROUPS[targetIndex];
+    if (!target) return;
+    const content = contentRef.current;
+    const width = content?.offsetWidth || window.innerWidth;
+    const duration = prefersReducedMotion() ? 0 : 190;
+    clearSettleTimer();
+    clearContentInline();
+    dragModeRef.current = null;
+    tabDragRef.current = null;
+    if (content && duration > 0) {
+      content.style.willChange = "transform, opacity";
+      content.style.transition = `transform ${duration}ms cubic-bezier(0.22,1,0.36,1), opacity ${duration}ms`;
+      content.style.transform = `translateX(${direction === "next" ? -width : width}px)`;
+      content.style.opacity = "0.35";
+    }
+    moveIndicator(targetIndex, true);
+    const activate = () => {
+      clearSettleTimer();
+      clearContentInline();
+      selectGroup(target.id);
+    };
+    if (duration === 0) {
+      activate();
+      return;
+    }
+    settleTimerRef.current = window.setTimeout(activate, duration);
+  }
+
+  function snapTabsBack() {
+    const content = contentRef.current;
+    const indicator = indicatorRef.current;
+    const duration = prefersReducedMotion() ? 0 : 240;
+    if (content && duration > 0) {
+      content.style.transition = `transform ${duration}ms cubic-bezier(0.22,1,0.36,1), opacity ${duration}ms`;
+      content.style.transform = "translateX(0px)";
+      content.style.opacity = "1";
+    }
+    setIndicatorTarget(groupIndex, true);
+    clearTabColors();
+    dragModeRef.current = null;
+    tabDragRef.current = null;
+    if (duration === 0) {
+      clearContentInline();
+      return;
+    }
+    clearSettleTimer();
+    settleTimerRef.current = window.setTimeout(() => {
+      clearContentInline();
+      if (indicator) indicator.style.removeProperty("will-change");
+      settleTimerRef.current = null;
+    }, duration + 30);
+  }
+
+  function handleTabSwipeStart(info: SwipeInfo) {
+    clearSettleTimer();
+    clearContentInline();
+    dragModeRef.current = null;
+    tabDragRef.current = null;
+    if (info.direction === "right" && groupIndex === 0) {
+      const page = pageSwipeRef.current;
+      if (page) {
+        dragModeRef.current = "page";
+        page.start(info);
+      }
+      return;
+    }
+    const targetIndex =
+      info.direction === "left" ? groupIndex + 1 : groupIndex - 1;
+    if (targetIndex < 0 || targetIndex >= GROUPS.length) return;
+    const from = getTabRect(groupIndex);
+    const to = getTabRect(targetIndex);
+    if (!from || !to) return;
+    dragModeRef.current = "tabs";
+    tabDragRef.current = {
+      from,
+      to,
+      dir: targetIndex > groupIndex ? 1 : -1,
+      width: contentRef.current?.offsetWidth || window.innerWidth,
+    };
+    const content = contentRef.current;
+    const indicator = indicatorRef.current;
+    if (content) {
+      content.style.transition = "none";
+      content.style.animation = "none";
+      content.style.willChange = "transform, opacity";
+      content.style.transform = "translateX(0px)";
+      content.style.opacity = "1";
+    }
+    if (indicator) {
+      indicator.style.transition = "none";
+      indicator.style.willChange = "transform, width";
+    }
+  }
+
+  function handleTabSwipeMove(info: SwipeInfo) {
+    if (dragModeRef.current === "page") {
+      pageSwipeRef.current?.move(info);
+      return;
+    }
+    const drag = tabDragRef.current;
+    if (dragModeRef.current !== "tabs" || !drag) return;
+    let dx = info.deltaX;
+    if (drag.dir === 1) dx = Math.min(0, Math.max(dx, -drag.width));
+    else dx = Math.max(0, Math.min(dx, drag.width));
+    const content = contentRef.current;
+    if (content) content.style.transform = `translateX(${dx}px)`;
+    const frac = Math.min(1, Math.abs(dx) / drag.width);
+    const indicator = indicatorRef.current;
+    if (indicator) {
+      indicator.style.width = `${drag.from.width + (drag.to.width - drag.from.width) * frac}px`;
+      indicator.style.transform = `translateX(${drag.from.left + (drag.to.left - drag.from.left) * frac}px)`;
+    }
+    const fromButton = tabRefs.current[GROUPS[groupIndex].id];
+    const toButton = tabRefs.current[GROUPS[groupIndex + drag.dir].id];
+    const switched = frac >= 0.5;
+    if (fromButton) {
+      fromButton.style.color = switched ? "rgb(var(--muted))" : "#fff";
+    }
+    if (toButton) {
+      toButton.style.color = switched ? "#fff" : "rgb(var(--muted))";
+    }
+  }
+
+  function handleTabSwipeEnd(info: SwipeEndInfo) {
+    if (dragModeRef.current === "page") {
+      dragModeRef.current = null;
+      pageSwipeRef.current?.end(info);
+      return;
+    }
+    const drag = tabDragRef.current;
+    dragModeRef.current = null;
+    tabDragRef.current = null;
+    if (!drag) return;
+    const targetIndex = groupIndex + drag.dir;
+    const expected = drag.dir === 1 ? "left" : "right";
+    if (
+      info.committed &&
+      info.direction === expected &&
+      targetIndex >= 0 &&
+      targetIndex < GROUPS.length
+    ) {
+      transitionToGroup(targetIndex, drag.dir === 1 ? "next" : "previous");
+    } else {
+      snapTabsBack();
+    }
+  }
+
+  function handleTabSwipeCancel() {
+    if (dragModeRef.current === "page") {
+      dragModeRef.current = null;
+      pageSwipeRef.current?.cancel();
+      return;
+    }
+    if (dragModeRef.current === "tabs") snapTabsBack();
+  }
+
+  useHorizontalSwipe({
+    enabled: true,
+    targetRef: contentRef,
+    insets: gestureInsets,
+    threshold: 48,
+    onSwipeStart: handleTabSwipeStart,
+    onSwipeMove: handleTabSwipeMove,
+    onSwipeEnd: handleTabSwipeEnd,
+    onSwipeCancel: handleTabSwipeCancel,
+  });
+
   return (
     <FullScreenPage
       title="设置"
       onClose={onClose}
-      onSwipeRight={() => {
-        if (groupIndex > 0) selectGroup(GROUPS[groupIndex - 1].id);
-        else onClose();
+      onBack={() => {
+        if (groupIndex > 0) {
+          transitionToGroup(groupIndex - 1, "previous");
+          return true;
+        }
+        return false;
       }}
-      onSwipeLeft={() => {
-        if (groupIndex < GROUPS.length - 1) selectGroup(GROUPS[groupIndex + 1].id);
-      }}
+      zIndex={zIndex}
+      pageSwipeRef={pageSwipeRef}
+      swipeBack
     >
       <div className="sticky top-0 z-10 border-b border-line/70 bg-canvas/95 backdrop-blur">
-        <div role="tablist" aria-label="设置分类" className="flex gap-1 overflow-x-auto px-3 py-2 sm:justify-center">
-          {GROUPS.map((item) => {
-            const Icon = item.icon;
-            const active = item.id === group;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => selectGroup(item.id)}
-                className={clsx(
-                  "relative inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-3 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
-                  active
-                    ? "bg-accent text-white shadow-sm"
-                    : "text-muted hover:bg-black/[0.04] hover:text-ink dark:hover:bg-white/[0.06]",
-                )}
-              >
-                <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                {item.label}
-                {item.id === "about" && updateAvailable ? (
-                  <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-danger" aria-label="有新版本" />
-                ) : null}
-              </button>
-            );
-          })}
+        <div
+          ref={tabScrollRef}
+          role="tablist"
+          aria-label="设置分类"
+          className="relative flex overflow-x-auto px-3 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          <div
+            ref={tabTrackRef}
+            className="relative mx-auto flex w-max min-w-full items-center gap-1"
+          >
+            <div
+              ref={indicatorRef}
+              aria-hidden="true"
+              className="pointer-events-none absolute left-0 top-0 z-0 h-9 rounded-xl bg-accent shadow-sm transition-[transform,width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
+              style={{ width: 0, opacity: 0 }}
+            />
+            {GROUPS.map((item) => {
+              const Icon = item.icon;
+              const active = item.id === group;
+              return (
+                <button
+                  key={item.id}
+                  ref={(node) => {
+                    tabRefs.current[item.id] = node;
+                  }}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => selectGroup(item.id)}
+                  className={clsx(
+                    "relative z-10 inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-3 text-xs font-medium transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+                    active ? "text-white" : "text-muted hover:text-ink",
+                  )}
+                >
+                  <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                  {item.label}
+                  {item.id === "about" && updateAvailable ? (
+                    <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-danger" aria-label="有新版本" />
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
       <div
-        key={group}
-        className={clsx(
-          "mx-auto w-full max-w-2xl space-y-6 px-4 py-5",
-          tabMotion === "next" && "lume-tab-enter-from-right",
-          tabMotion === "previous" && "lume-tab-enter-from-left",
-        )}
+        ref={contentRef}
+        className="w-full touch-pan-y"
       >
+        <div
+          key={group}
+          className={clsx(
+            "mx-auto w-full max-w-2xl space-y-6 px-4 py-5",
+            tabMotion === "next" && "lume-tab-enter-from-right",
+            tabMotion === "previous" && "lume-tab-enter-from-left",
+          )}
+        >
         {group === "appearance" ? (
           <>
             <Section title="主题">
@@ -1054,6 +1424,7 @@ export function SettingsPage({
             </div>
           </>
         ) : null}
+        </div>
       </div>
     </FullScreenPage>
   );

@@ -14,6 +14,7 @@ interface SkillsPageProps {
   modelsInfo: ModelsResponse | null;
   onChange: (skills: Skill[]) => void;
   onClose: () => void;
+  zIndex?: number;
 }
 
 interface SkillDraft {
@@ -55,7 +56,13 @@ function draftFromSkill(skill: Skill): SkillDraft {
   };
 }
 
-export function SkillsPage({ skills, modelsInfo, onChange, onClose }: SkillsPageProps) {
+export function SkillsPage({
+  skills,
+  modelsInfo,
+  onChange,
+  onClose,
+  zIndex,
+}: SkillsPageProps) {
   const [draft, setDraft] = useState<SkillDraft | null>(null);
   const [error, setError] = useState("");
 
@@ -149,7 +156,7 @@ export function SkillsPage({ skills, modelsInfo, onChange, onClose }: SkillsPage
     <FullScreenPage
       title="技能"
       onClose={onClose}
-      onSwipeRight={onClose}
+      zIndex={zIndex}
       right={
         <button
           type="button"

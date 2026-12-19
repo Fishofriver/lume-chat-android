@@ -65,10 +65,10 @@ public class MainActivity extends BridgeActivity {
                     finish();
                     return;
                 }
-                if (!jsBackAvailable) {
-                    runUnhandledBack(this);
-                    return;
-                }
+                // Always let the WebView's own back-handler stack decide first.
+                // The stack (sidebar, dialogs, full-screen pages) lives in JS and
+                // can change without a native notification, so skipping it based
+                // on a stale flag made the system gesture exit the app directly.
                 bridge.getWebView().evaluateJavascript(
                     "(function(){try{return !!(window.__lumeHandleBack && window.__lumeHandleBack());}catch(e){return false;}})()",
                     value -> {
