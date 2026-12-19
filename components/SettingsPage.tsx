@@ -38,6 +38,10 @@ import { Select } from "@/components/Select";
 import { findSelectedModel } from "@/lib/model-selection";
 import { APP_AUTHOR, APP_VERSION, DEFAULT_UPDATE_SOURCE, UPDATE_CHANNEL_OPTIONS } from "@/lib/client/app-info";
 import { CLIENT_CONFIG } from "@/lib/client/config";
+import {
+  CONTEXT_WINDOW_OPTIONS,
+  normalizeContextWindow,
+} from "@/lib/client/context";
 import { exportDiagnosticReport, logDiagnosticError } from "@/lib/client/diagnostics";
 import { REPLY_STYLE_OPTIONS } from "@/lib/client/presets";
 import {
@@ -105,6 +109,8 @@ interface SettingsPageProps {
   onRemoveDirectory: (uri: string) => void;
   onVerifyDirectories: () => Promise<void>;
   onReplayOnboarding?: () => void;
+  onExportBackup?: () => void | Promise<void>;
+  onImportBackup?: () => void | Promise<void>;
 }
 
 const GROUPS: Array<{ id: SettingsGroup; label: string; icon: typeof Palette }> = [
@@ -166,6 +172,8 @@ export function SettingsPage({
   onRemoveDirectory,
   onVerifyDirectories,
   onReplayOnboarding,
+  onExportBackup,
+  onImportBackup,
 }: SettingsPageProps) {
   const [group, setGroup] = useState<SettingsGroup>(initialGroup);
   const [tabMotion, setTabMotion] = useState<"next" | "previous" | null>(null);
@@ -175,6 +183,8 @@ export function SettingsPage({
   const [exportingDiagnostics, setExportingDiagnostics] = useState(false);
   const [diagnosticsMessage, setDiagnosticsMessage] = useState("");
   const [mediaNotice, setMediaNotice] = useState("");
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [backupNotice, setBackupNotice] = useState("");
   const [mediaFilter, setMediaFilter] = useState<"all" | "image" | "video">("all");
   const [directoryBusy, setDirectoryBusy] = useState(false);
   const [directoryNotice, setDirectoryNotice] = useState("");
@@ -363,6 +373,7 @@ export function SettingsPage({
   const maxTokens = modelsInfo?.defaults.maxTokens;
   const maxPromptChars = modelsInfo?.limits.maxSystemPromptChars ?? CLIENT_CONFIG.maxSystemPromptChars;
   const selected = findSelectedModel(providers, settings.providerId, settings.model);
+  const contextWindowTokens = normalizeContextWindow(settings.contextWindowTokens);
   const chatIdleTimeoutSec = settings.chatIdleTimeoutSec ?? CLIENT_CONFIG.chatIdleTimeoutMs / 1000;
   const imageTimeoutSec = settings.imageTimeoutSec ?? CLIENT_CONFIG.imageTimeoutMs / 1000;
   const showDesktopToggle = !isDesktop || settings.desktopMode;
@@ -883,6 +894,85 @@ export function SettingsPage({
                 ) : null}
               </div>
             </Section>
+            <Section title="上下文与可靠性">
+              <div className="space-y-3 rounded-2xl border border-line bg-surface px-3.5 py-3">
+                <label className="flex items-center justify-between gap-3 text-xs text-ink">
+                  <span>
+                    上下文窗口（tokens）
+                    <span className="mt-0.5 block text-[11px] text-faint">
+                      模型实际窗口更大时可调高；仅影响本地历史裁剪
+                    </span>
+                  </span>
+                  <Select
+                    ariaLabel="上下文窗口"
+                    value={String(contextWindowTokens)}
+                    onChange={(value) => onChange({ contextWindowTokens: Number(value) })}
+                    options={CONTEXT_WINDOW_OPTIONS.map((value) => ({
+                      value: String(value),
+                      label: value.toLocaleString(),
+                    }))}
+                    className="h-9 w-32"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-3 text-xs text-ink">
+                  <span>
+                    自动压缩
+                    <span className="mt-0.5 block text-[11px] text-faint">
+                      接近上限时先摘要较早的消息再发送
+                    </span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={settings.autoCompact !== false}
+                    onChange={(event) => onChange({ autoCompact: event.target.checked })}
+                    className="h-5 w-5 accent-[rgb(var(--accent))]"
+                    aria-label="自动压缩"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-3 text-xs text-ink">
+                  <span>
+                    失败自动重试
+                    <span className="mt-0.5 block text-[11px] text-faint">
+                      仅在没有收到任何内容时重试
+                    </span>
+                  </span>
+                  <Select
+                    ariaLabel="失败自动重试次数"
+                    value={String(Math.min(3, Math.max(0, settings.chatRetries ?? 1)))}
+                    onChange={(value) => onChange({ chatRetries: Number(value) })}
+                    options={[0, 1, 2, 3].map((value) => ({
+                      value: String(value),
+                      label: value === 0 ? "关闭" : `${value} 次`,
+                    }))}
+                    className="h-9 w-24"
+                  />
+                </label>
+                <div className="flex items-center justify-between gap-3 text-xs text-ink">
+                  <span>
+                    备用模型
+                    <span className="mt-0.5 block text-[11px] text-faint">
+                      主模型请求失败且未产生回复时尝试一次
+                    </span>
+                  </span>
+                  <ModelSelect
+                    id="settings-fallback-model"
+                    providers={providers}
+                    providerId={settings.fallbackProviderId ?? ""}
+                    model={settings.fallbackModel ?? ""}
+                    onChange={(providerId, model) =>
+                      onChange(
+                        providerId && model
+                          ? { fallbackProviderId: providerId, fallbackModel: model }
+                          : { fallbackProviderId: undefined, fallbackModel: undefined },
+                      )
+                    }
+                    ariaLabel="备用模型"
+                    placeholder="不使用"
+                    className="w-44"
+                  />
+                </div>
+              </div>
+            </Section>
             <Section title="超时设置">
               <div className="space-y-3 rounded-2xl border border-line bg-surface px-3.5 py-3">
                 <label className="flex items-center justify-between gap-3 text-xs text-ink">
@@ -1180,6 +1270,57 @@ export function SettingsPage({
                     ))}
                   </div>
                 )}
+              </div>
+            </Section>
+            <Section title="备份与恢复">
+              <div className="rounded-2xl border border-line bg-surface px-3.5 py-3">
+                <p className="text-xs leading-5 text-muted">
+                  导出全部会话（含归档）、设置与技能为 JSON 备份文件；不包含服务商配置与 API Key。
+                  导入会替换当前数据，并先尝试自动保存一份当前备份。
+                </p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={backupBusy || !onExportBackup}
+                    onClick={async () => {
+                      if (!onExportBackup) return;
+                      setBackupBusy(true);
+                      setBackupNotice("");
+                      try {
+                        await onExportBackup();
+                        setBackupNotice("备份导出操作已完成，请到系统下载目录查看文件。");
+                      } finally {
+                        setBackupBusy(false);
+                      }
+                    }}
+                    className="h-9 rounded-xl bg-accent px-3 text-xs font-medium text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {backupBusy ? "处理中…" : "导出备份"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={backupBusy || !onImportBackup}
+                    onClick={async () => {
+                      if (!onImportBackup) return;
+                      setBackupBusy(true);
+                      setBackupNotice("");
+                      try {
+                        await onImportBackup();
+                        setBackupNotice("备份导入操作已完成。");
+                      } finally {
+                        setBackupBusy(false);
+                      }
+                    }}
+                    className="h-9 rounded-xl border border-line px-3 text-xs font-medium text-ink transition hover:bg-black/[0.04] disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-white/[0.06]"
+                  >
+                    导入备份
+                  </button>
+                </div>
+                {backupNotice ? (
+                  <p role="status" className="mt-2 text-[11px] leading-5 text-muted">
+                    {backupNotice}
+                  </p>
+                ) : null}
               </div>
             </Section>
           </>

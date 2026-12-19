@@ -18,9 +18,11 @@ import {
   FileDown,
   FileSpreadsheet,
   FileText,
+  GitBranch,
   Image as ImageIcon,
   LoaderCircle,
   Pencil,
+  Play,
   Presentation,
   RotateCcw,
   Video as VideoIcon,
@@ -46,6 +48,8 @@ interface MessageItemProps {
   busy: boolean;
   onRegenerate: (messageId: string) => void;
   onEditSubmit: (messageId: string, content: string) => void;
+  onContinue?: (messageId: string) => void;
+  onBranch?: (messageId: string) => void;
 }
 
 const EXPORT_FORMATS = [
@@ -461,6 +465,8 @@ export const MessageItem = memo(function MessageItem({
   busy,
   onRegenerate,
   onEditSubmit,
+  onContinue,
+  onBranch,
 }: MessageItemProps) {
   const [copied, setCopied] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -680,6 +686,18 @@ export const MessageItem = memo(function MessageItem({
                   <span>编辑</span>
                 </button>
               )}
+              {onBranch && !busy && (
+                <button
+                  type="button"
+                  onClick={() => onBranch(message.id)}
+                  aria-label="从此消息创建分支"
+                  title="从此消息创建分支"
+                  className={copyButtonClass()}
+                >
+                  <GitBranch className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>分支</span>
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -890,6 +908,30 @@ export const MessageItem = memo(function MessageItem({
               >
                 <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{isError ? "重试" : "重新生成"}</span>
+              </button>
+            )}
+            {onContinue && !busy && (
+              <button
+                type="button"
+                onClick={() => onContinue(message.id)}
+                aria-label="继续生成"
+                title="继续生成"
+                className={copyButtonClass()}
+              >
+                <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>继续</span>
+              </button>
+            )}
+            {onBranch && !busy && (
+              <button
+                type="button"
+                onClick={() => onBranch(message.id)}
+                aria-label="从此消息创建分支"
+                title="从此消息创建分支"
+                className={copyButtonClass()}
+              >
+                <GitBranch className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>分支</span>
               </button>
             )}
           </div>

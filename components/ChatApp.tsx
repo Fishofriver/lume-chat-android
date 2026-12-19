@@ -37,10 +37,30 @@ import {
 import { registerEphemeralAttachment, unregisterEphemeralAttachment } from "@/lib/client/attachments";
 import {
   createConversationOfKind,
-  loadUnifiedConversations,
-  saveUnifiedConversations,
   type ActiveByKind,
 } from "@/lib/client/conversations";
+import {
+  flushConversationsPersisted,
+  loadConversationsPersisted,
+  saveConversationsPersisted,
+} from "@/lib/client/conversation-store";
+import {
+  buildBackup,
+  parseBackup,
+  pickBackupFile,
+  saveBackupFile,
+} from "@/lib/client/backup";
+import {
+  COMPACT_KEEP_MESSAGES,
+  COMPACT_MIN_MESSAGES,
+  COMPACT_TRIGGER_RATIO,
+  buildCompactionTranscript,
+  computeContextUsage,
+  estimateConversationTokens,
+  formatTokenCount,
+  normalizeContextWindow,
+  trimHistoryForWindow,
+} from "@/lib/client/context";
 import { LumeFiles, toChatAttachment } from "@/lib/client/files";
 import { getSystemGestureInsets } from "@/lib/client/shell";
 import { loadMediaLibrary, saveMediaLibrary } from "@/lib/client/media-library";
@@ -137,43 +157,6 @@ interface PageLayer {
 
 const MODE_ORDER: AppMode[] = ["chat", "image", "video"];
 
-/** Keep recent turns so long chats and multi-step tool loops stay under the
- * request validation limits. Always start at a user message so tool call /
- * tool result pairs are kept intact. */
-function trimApiHistory(messages: ApiChatMessage[]): ApiChatMessage[] {
-  const maxCount = 160;
-  const maxChars = 150000;
-  const totalChars = messages.reduce(
-    (sum, message) => sum + (message.content?.length ?? 0),
-    0,
-  );
-  if (messages.length <= maxCount && totalChars <= maxChars) return messages;
-
-  let start = messages.length;
-  let chars = 0;
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const length = messages[index].content?.length ?? 0;
-    if (messages.length - index > maxCount || chars + length > maxChars) break;
-    chars += length;
-    start = index;
-  }
-  let userStart = start;
-  while (userStart < messages.length && messages[userStart].role !== "user") {
-    userStart += 1;
-  }
-  if (userStart < messages.length) {
-    start = userStart;
-  } else {
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-      if (messages[index].role === "user") {
-        start = index;
-        break;
-      }
-    }
-  }
-  return messages.slice(start);
-}
-
 interface ToolPermissionRequest {
   conversationId: string;
   messageId: string;
@@ -244,6 +227,8 @@ export default function ChatApp() {
     useState<ToolPermissionRequest | null>(null);
   const [permissionDraft, setPermissionDraft] = useState("");
   const [showOnboarding, setShowOnboarding] = useState(false);
+  const [compacting, setCompacting] = useState(false);
+  const [historyTruncated, setHistoryTruncated] = useState(false);
 
   const isDesktop = useMediaQuery("(min-width: 1024px)");
   const abortRef = useRef<AbortController | null>(null);
@@ -307,6 +292,12 @@ export default function ChatApp() {
     sessionId && modelsInfo?.configured && selectedModel && !modelsLoading,
   );
   const reasoningEffort = settings.reasoningEffort ?? "auto";
+  const contextWindowTokens = normalizeContextWindow(settings.contextWindowTokens);
+  const activeContextTokens = useMemo(
+    () => (activeConversation ? estimateConversationTokens(activeConversation) : 0),
+    [activeConversation],
+  );
+  const contextUsage = computeContextUsage(activeContextTokens, contextWindowTokens);
   const reasoningSupported = selectedModel
     ? modelSupportsReasoning(
         selectedModel.model,
@@ -317,29 +308,47 @@ export default function ChatApp() {
 
   // --- local persistence ---------------------------------------------------
   useEffect(() => {
-    const chat = loadUnifiedConversations();
-    const stored = loadSettings();
-    const storedSkills = loadSkills();
-    const library = loadMediaLibrary(chat.conversations);
-    setConversations(chat.conversations);
-    setActiveByKind(chat.activeByKind);
-    setSkills(storedSkills);
-    setMediaLibrary(library.items);
-    setDirectories(loadAuthorizedDirectories());
-    setSettings(stored);
-    setSessionId(getOrCreateSessionId());
-    applyTheme(stored.theme);
-    applyViewportMode(stored.desktopMode);
-    try {
-      const storedMode = window.localStorage.getItem("lume.mode.v1");
-      if (storedMode === "chat" || storedMode === "image" || storedMode === "video") {
-        setMode(storedMode);
+    let cancelled = false;
+    void (async () => {
+      const chat = await loadConversationsPersisted();
+      if (cancelled) return;
+      const stored = loadSettings();
+      const storedSkills = loadSkills();
+      const library = loadMediaLibrary(chat.conversations);
+      setConversations(chat.conversations);
+      setActiveByKind(chat.activeByKind);
+      chatSnapshotRef.current = {
+        conversations: chat.conversations,
+        activeByKind: chat.activeByKind,
+      };
+      setSkills(storedSkills);
+      setMediaLibrary(library.items);
+      setDirectories(loadAuthorizedDirectories());
+      setSettings(stored);
+      setSessionId(getOrCreateSessionId());
+      applyTheme(stored.theme);
+      applyViewportMode(stored.desktopMode);
+      try {
+        const storedMode = window.localStorage.getItem("lume.mode.v1");
+        if (storedMode === "chat" || storedMode === "image" || storedMode === "video") {
+          setMode(storedMode);
+        }
+      } catch {
+        /* Keep the default chat mode. */
       }
-    } catch {
-      /* Keep the default chat mode. */
-    }
-    setShowOnboarding(!hasCompletedOnboarding());
-    setHydrated(true);
+      setShowOnboarding(!hasCompletedOnboarding());
+      setHydrated(true);
+      logDiagnostic(
+        "info",
+        "storage",
+        chat.migratedFromLocalStorage
+          ? "Conversation storage ready (localStorage → IndexedDB)."
+          : `Conversation storage ready (${chat.source}).`,
+      );
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -440,7 +449,7 @@ export default function ChatApp() {
   useEffect(() => {
     if (!hydrated) return;
     const timer = window.setTimeout(() => {
-      saveUnifiedConversations(
+      void saveConversationsPersisted(
         chatSnapshotRef.current.conversations,
         chatSnapshotRef.current.activeByKind,
       );
@@ -451,13 +460,22 @@ export default function ChatApp() {
   useEffect(() => {
     if (!hydrated) return;
     const flush = () => {
-      saveUnifiedConversations(
+      flushConversationsPersisted(
         chatSnapshotRef.current.conversations,
         chatSnapshotRef.current.activeByKind,
       );
     };
     window.addEventListener("pagehide", flush);
-    return () => window.removeEventListener("pagehide", flush);
+    window.addEventListener("beforeunload", flush);
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      window.removeEventListener("beforeunload", flush);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [hydrated]);
 
   useEffect(() => {
@@ -610,7 +628,13 @@ export default function ChatApp() {
     [],
   );
 
-  function prepareGeneration(text: string, explicitSkillId?: string | null) {
+  function prepareGeneration(
+    text: string,
+    explicitSkillId?: string | null,
+    conversationOverride?: Conversation | null,
+  ) {
+    const summaryConversation =
+      conversationOverride === undefined ? activeConversation : conversationOverride;
     const triggered = explicitSkillId
       ? (() => {
           const skill = skills.find((item) => item.id === explicitSkillId);
@@ -634,11 +658,17 @@ export default function ChatApp() {
         model = found.model;
       }
     }
-    const systemPrompt = buildSystemPrompt({
+    const basePrompt = buildSystemPrompt({
       globalPrompt: settings.systemPrompt,
       replyStyle: settings.replyStyle,
       skill: triggered?.skill ?? null,
     });
+    const summaryPrompt = summaryConversation?.summary
+      ? `以下是本对话更早内容的摘要，请在回答时参考：\n${summaryConversation.summary}`
+      : "";
+    const systemPrompt = [basePrompt, summaryPrompt]
+      .filter((part) => part && part.trim())
+      .join("\n\n");
     const targetModel = modelsInfo
       ? findSelectedModel(modelsInfo.providers, providerId, model)
       : null;
@@ -654,6 +684,24 @@ export default function ChatApp() {
       skill: triggered?.skill ?? null,
       capabilities,
     };
+  }
+
+  function trimHistory(messages: ApiChatMessage[]): ApiChatMessage[] {
+    const result = trimHistoryForWindow(messages, contextWindowTokens, {
+      reserveTokens: Math.min(4096, Math.max(1024, Math.round(contextWindowTokens * 0.1))),
+    });
+    setHistoryTruncated((previous) =>
+      previous === result.truncated ? previous : result.truncated,
+    );
+    return result.messages;
+  }
+
+  function apiMessagesForConversation(
+    conversation: Conversation | null,
+    messages: ChatMessage[],
+  ): ApiChatMessage[] {
+    const start = Math.min(conversation?.compactedCount ?? 0, messages.length);
+    return toApiMessages(messages.slice(start));
   }
 
   function answerPermission(decision: "once" | "turn" | "deny") {
@@ -734,19 +782,34 @@ export default function ChatApp() {
     const capabilities =
       overrides?.capabilities ??
       resolveModelCapabilities(model, selectedModel?.modelLabel, selectedModel?.capabilities);
-    const toolsSupportedHere = capabilities.tools;
-    const tools = toolsSupportedHere ? getToolDefinitions() : [];
+    let activeProviderId = providerId;
+    let activeModel = model;
+    let activeCapabilities = capabilities;
+    let toolsSupportedHere = capabilities.tools;
+    const tools = getToolDefinitions();
     const history: ApiChatMessage[] = [...apiMessages];
     let received = "";
     let receivedReasoning = "";
     let receivedFiles = 0;
     let toolCount = 0;
     let fallbackMode = false;
+    let fallbackModelTried = false;
     let step = 0;
 
     try {
       while (step < MAX_TOOL_STEPS) {
         let stepText = "";
+        let pendingText = "";
+        let flushTimer: number | null = null;
+        const flushText = () => {
+          if (!pendingText) return;
+          const chunk = pendingText;
+          pendingText = "";
+          patchMessage(conversationId, assistantId, (message) => ({
+            ...message,
+            content: message.content + chunk,
+          }));
+        };
         setLiveStatus(step === 0 ? "正在生成回复。" : "正在继续回答。");
         const systemPrompt = [
           baseSystemPrompt,
@@ -760,37 +823,103 @@ export default function ChatApp() {
         ]
           .filter((part) => part && part.trim())
           .join("\n\n");
-        const result = await streamChat(
-          {
-            messages: trimApiHistory(history),
-            providerId,
-            model,
-            temperature:
-              settings.temperature ?? modelsInfo.defaults.temperature,
-            systemPrompt,
-            tools: toolsSupportedHere && !fallbackMode ? tools : undefined,
-            reasoningEffort: capabilities.reasoning ? reasoningEffort : undefined,
-          },
-          {
-            signal: controller.signal,
-            idleTimeoutMs: idleTimeoutSec * 1000,
-            onDelta: (text) => {
-              stepText += text;
-              received += text;
-              patchMessage(conversationId, assistantId, (message) => ({
-                ...message,
-                content: message.content + text,
-              }));
+        const runStepStream = (streamProvider: string, streamModel: string, caps: typeof capabilities) =>
+          streamChat(
+            {
+              messages: trimHistory(history),
+              providerId: streamProvider,
+              model: streamModel,
+              temperature:
+                settings.temperature ?? modelsInfo.defaults.temperature,
+              systemPrompt,
+              tools: toolsSupportedHere && !fallbackMode ? tools : undefined,
+              reasoningEffort: caps.reasoning ? reasoningEffort : undefined,
             },
-            onReasoning: (text) => {
-              receivedReasoning += text;
-              patchMessage(conversationId, assistantId, (message) => ({
-                ...message,
-                reasoning: (message.reasoning ?? "") + text,
-              }));
+            {
+              signal: controller.signal,
+              idleTimeoutMs: idleTimeoutSec * 1000,
+              onDelta: (text) => {
+                stepText += text;
+                received += text;
+                pendingText += text;
+                if (flushTimer === null) {
+                  flushTimer = window.setTimeout(() => {
+                    flushTimer = null;
+                    flushText();
+                  }, 60);
+                }
+              },
+              onReasoning: (text) => {
+                receivedReasoning += text;
+                patchMessage(conversationId, assistantId, (message) => ({
+                  ...message,
+                  reasoning: (message.reasoning ?? "") + text,
+                }));
+              },
             },
-          },
-        );
+          );
+        const retries = Math.max(0, Math.min(3, settings.chatRetries ?? 0));
+        let result = await runStepStream(activeProviderId, activeModel, activeCapabilities);
+        for (let attempt = 0; attempt < retries; attempt += 1) {
+          if (flushTimer !== null) {
+            window.clearTimeout(flushTimer);
+            flushTimer = null;
+          }
+          flushText();
+          if (
+            result.ok ||
+            result.cancelled ||
+            controller.signal.aborted ||
+            stepText ||
+            (!fallbackMode && toolsSupportedHere && isToolProtocolError(result.error, result.status))
+          ) {
+            break;
+          }
+          setLiveStatus(`连接失败，正在重试（${attempt + 1}/${retries}）…`);
+          await new Promise((resolve) => window.setTimeout(resolve, 400 * (attempt + 1)));
+          if (controller.signal.aborted) break;
+          result = await runStepStream(activeProviderId, activeModel, activeCapabilities);
+        }
+        if (flushTimer !== null) {
+          window.clearTimeout(flushTimer);
+          flushTimer = null;
+        }
+        flushText();
+        if (
+          !result.ok &&
+          !result.cancelled &&
+          !controller.signal.aborted &&
+          !received.trim() &&
+          !receivedReasoning.trim() &&
+          toolCount === 0 &&
+          !fallbackModelTried &&
+          settings.fallbackProviderId &&
+          settings.fallbackModel &&
+          !(toolsSupportedHere && isToolProtocolError(result.error, result.status))
+        ) {
+          const fallback = modelsInfo
+            ? findSelectedModel(modelsInfo.providers, settings.fallbackProviderId, settings.fallbackModel)
+            : null;
+          if (fallback && (fallback.providerId !== activeProviderId || fallback.model !== activeModel)) {
+            fallbackModelTried = true;
+            activeProviderId = fallback.providerId;
+            activeModel = fallback.model;
+            activeCapabilities = resolveModelCapabilities(
+              fallback.model,
+              fallback.modelLabel,
+              fallback.capabilities,
+            );
+            toolsSupportedHere = activeCapabilities.tools;
+            logDiagnostic(
+              "warn",
+              "chat",
+              "Primary model failed; retrying with fallback model.",
+              `fallback=${fallback.providerId}/${fallback.model}`,
+            );
+            setLiveStatus("主模型不可用，正在切换备用模型重试…");
+            result = await runStepStream(activeProviderId, activeModel, activeCapabilities);
+          }
+        }
 
         if (!isCurrent()) return;
         if (controller.signal.aborted || (!result.ok && result.cancelled)) {
@@ -818,7 +947,7 @@ export default function ChatApp() {
             "warn",
             "chat",
             "Native tool protocol rejected; retrying with text tool instructions.",
-            `provider=${providerId} model=${model} status=${result.status ?? ""}\n${result.error ?? ""}`,
+            `provider=${activeProviderId} model=${activeModel} status=${result.status ?? ""}\n${result.error ?? ""}`,
           );
           fallbackMode = true;
           if (stepText) {
@@ -839,7 +968,7 @@ export default function ChatApp() {
             "error",
             "chat",
             result.error ?? "生成失败。",
-            `provider=${providerId} model=${model} status=${result.status ?? ""}`,
+            `provider=${activeProviderId} model=${activeModel} status=${result.status ?? ""}`,
           );
           patchMessage(conversationId, assistantId, (message) => ({
             ...message,
@@ -1327,13 +1456,351 @@ export default function ChatApp() {
     }));
   }
 
-  function handleSend() {
-    if (!activeConversation || !canChat) return;
+  async function summarizeForConversation(
+    conversation: Conversation,
+  ): Promise<{ summary: string; compactedCount: number } | null> {
+    const messages = conversation.messages;
+    let olderCount = messages.length - Math.min(COMPACT_KEEP_MESSAGES, messages.length);
+    while (olderCount > 0 && messages[olderCount]?.role !== "user") olderCount -= 1;
+    if (olderCount <= 0) return null;
+    const transcript = buildCompactionTranscript(
+      messages.slice(0, olderCount),
+      Math.min(9000, CLIENT_CONFIG.maxMessageChars - 1000),
+    );
+    if (!transcript.trim()) return null;
+    const providerId = selectedModel?.providerId ?? settings.providerId ?? "";
+    const model = selectedModel?.model ?? settings.model ?? "";
+    if (!providerId || !model) return null;
+    const capabilities = resolveModelCapabilities(
+      model,
+      selectedModel?.modelLabel,
+      selectedModel?.capabilities,
+    );
+    let output = "";
+    const idleSec =
+      typeof settings.chatIdleTimeoutSec === "number"
+        ? settings.chatIdleTimeoutSec
+        : CLIENT_CONFIG.chatIdleTimeoutMs / 1000;
+    const result = await streamChat(
+      {
+        messages: [
+          {
+            role: "user",
+            content:
+              "请把下面这段对话压缩成简洁准确的中文摘要，保留关键事实、决定、数字、文件与待办事项，只输出摘要正文：\n\n" +
+              transcript,
+          },
+        ],
+        providerId,
+        model,
+        temperature: 0.2,
+        systemPrompt: "你是对话摘要助手。只输出精炼的摘要正文，不要寒暄。",
+        reasoningEffort: capabilities.reasoning ? "low" : undefined,
+      },
+      {
+        idleTimeoutMs: idleSec * 1000,
+        onDelta: (text) => {
+          output += text;
+        },
+      },
+    );
+    if (!result.ok || !output.trim()) {
+      logDiagnostic(
+        "warn",
+        "context",
+        `Context compaction failed: ${result.ok ? "empty summary" : (result.error ?? "unknown error")}`,
+      );
+      return null;
+    }
+    const summary = [conversation.summary?.trim(), output.trim()]
+      .filter(Boolean)
+      .join("\n\n");
+    return { summary, compactedCount: olderCount };
+  }
+
+  async function handleCompactContext() {
+    if (!activeConversation || busy || compacting || !canChat) return;
+    const conversation = activeConversation;
+    setCompacting(true);
+    setLiveStatus("正在压缩上下文…");
+    try {
+      const compacted = await summarizeForConversation(conversation);
+      if (!compacted) {
+        setLiveStatus("上下文压缩失败，请稍后重试。");
+        return;
+      }
+      setConversations((previous) =>
+        previous.map((item) =>
+          item.id === conversation.id
+            ? {
+                ...item,
+                summary: compacted.summary,
+                compactedCount: compacted.compactedCount,
+                updatedAt: Date.now(),
+              }
+            : item,
+        ),
+      );
+      logDiagnostic(
+        "info",
+        "context",
+        `Context compacted (${compacted.compactedCount} messages).`,
+      );
+      setLiveStatus("上下文已压缩。");
+    } catch (error) {
+      logDiagnosticError("context", error);
+      setLiveStatus("上下文压缩失败，请稍后重试。");
+    } finally {
+      setCompacting(false);
+    }
+  }
+
+  async function handleExportBackup() {
+    try {
+      const backup = buildBackup({ conversations, activeByKind, settings, skills });
+      const fileName = await saveBackupFile(backup);
+      setLiveStatus(`备份已导出：${fileName}`);
+    } catch (error) {
+      logDiagnosticError("backup", error);
+      const message = error instanceof Error ? error.message : "导出备份失败。";
+      setLiveStatus(message);
+      window.alert(message);
+    }
+  }
+
+  async function handleImportBackup() {
+    try {
+      const picked = await pickBackupFile();
+      if (!picked) return;
+      const parsed = parseBackup(picked.text);
+      if (
+        !window.confirm(
+          `导入备份「${picked.name}」将替换当前会话、设置与技能，是否继续？`,
+        )
+      ) {
+        return;
+      }
+      if (conversations.length > 0) {
+        try {
+          await saveBackupFile(
+            buildBackup({ conversations, activeByKind, settings, skills }),
+          );
+        } catch {
+          /* Best-effort safety backup before import. */
+        }
+      }
+      setConversations(parsed.conversations);
+      setActiveByKind(parsed.activeByKind);
+      setSettings(parsed.settings);
+      setSkills(parsed.skills);
+      setMediaLibrary(loadMediaLibrary(parsed.conversations).items);
+      chatSnapshotRef.current = {
+        conversations: parsed.conversations,
+        activeByKind: parsed.activeByKind,
+      };
+      flushConversationsPersisted(parsed.conversations, parsed.activeByKind);
+      saveSettings(parsed.settings);
+      saveSkills(parsed.skills);
+      logDiagnostic("info", "backup", `Backup imported: ${picked.name}`);
+      setLiveStatus("备份已导入。");
+    } catch (error) {
+      logDiagnosticError("backup", error);
+      const message = error instanceof Error ? error.message : "导入备份失败。";
+      setLiveStatus(message);
+      window.alert(message);
+    }
+  }
+
+  function handleBranchMessage(messageId: string) {
+    if (!activeConversation || busy || mediaBusy) return;
+    const index = activeConversation.messages.findIndex((item) => item.id === messageId);
+    if (index < 0) return;
+    const now = Date.now();
+    const copied = activeConversation.messages
+      .slice(0, index + 1)
+      .map((item) => ({ ...item, id: newId(), createdAt: now }));
+    const base = createConversationOfKind("chat");
+    const branched: Conversation = {
+      ...base,
+      title: `${activeConversation.title || "新对话"} · 分支`,
+      messages: copied,
+      updatedAt: now,
+      createdAt: now,
+    };
+    setConversations((previous) => [branched, ...previous]);
+    setActiveByKind((previous) => ({ ...previous, chat: branched.id }));
+    if (mode !== "chat") setMode("chat");
+    setSidebarOpen(false);
+    setNearBottom(true);
+    setLiveStatus("已从该消息创建分支。");
+  }
+
+  function handleTogglePin(id: string) {
+    setConversations((previous) =>
+      previous.map((conversation) =>
+        conversation.id === id
+          ? { ...conversation, pinned: !conversation.pinned }
+          : conversation,
+      ),
+    );
+  }
+
+  function handleSetTags(id: string, tags: string[]) {
+    setConversations((previous) =>
+      previous.map((conversation) =>
+        conversation.id === id ? { ...conversation, tags } : conversation,
+      ),
+    );
+  }
+
+  function handleBatchArchive(ids: string[]) {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    const nextConversations = conversations.map((conversation) =>
+      idSet.has(conversation.id)
+        ? { ...conversation, archived: true, updatedAt: Date.now() }
+        : conversation,
+    );
+    const nextActive = { ...activeByKind };
+    for (const kind of ["chat", "image", "video"] as const) {
+      if (!idSet.has(nextActive[kind])) continue;
+      const candidate = nextConversations.find(
+        (conversation) =>
+          conversation.kind === kind &&
+          !conversation.archived &&
+          !idSet.has(conversation.id),
+      );
+      if (candidate) {
+        nextActive[kind] = candidate.id;
+      } else {
+        const fresh = createConversationOfKind(kind);
+        nextConversations.unshift(fresh);
+        nextActive[kind] = fresh.id;
+      }
+    }
+    setConversations(nextConversations);
+    setActiveByKind(nextActive);
+    if (busy && generating && idSet.has(generating.conversationId)) {
+      abortRef.current?.abort();
+    }
+    setLiveStatus(`已归档 ${ids.length} 个会话。`);
+  }
+
+  function handleBatchDelete(ids: string[]) {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    if (busy && generating && idSet.has(generating.conversationId)) {
+      abortRef.current?.abort();
+    }
+    const nextConversations = conversations.filter(
+      (conversation) => !idSet.has(conversation.id),
+    );
+    const nextActive = { ...activeByKind };
+    for (const kind of ["chat", "image", "video"] as const) {
+      if (!idSet.has(nextActive[kind])) continue;
+      const candidate = nextConversations.find(
+        (conversation) => conversation.kind === kind && !conversation.archived,
+      );
+      if (candidate) {
+        nextActive[kind] = candidate.id;
+      } else {
+        const fresh = createConversationOfKind(kind);
+        nextConversations.unshift(fresh);
+        nextActive[kind] = fresh.id;
+      }
+    }
+    setConversations(nextConversations);
+    setActiveByKind(nextActive);
+    setLiveStatus(`已删除 ${ids.length} 个会话。`);
+  }
+
+  function handleContinueMessage(messageId: string) {
+    if (!activeConversation || busy || mediaBusy || !canChat) return;
+    const index = activeConversation.messages.findIndex((item) => item.id === messageId);
+    if (index < 0) return;
+    turnAllowedRef.current.clear();
+    const now = Date.now();
+    const prior = activeConversation.messages.slice(0, index + 1);
+    const userMessage: ChatMessage = {
+      id: newId(),
+      role: "user",
+      content: "请继续上文，从中断处接着回答，不要重复已经输出的内容。",
+      createdAt: now,
+      status: "done",
+    };
+    const assistantMessage: ChatMessage = {
+      id: newId(),
+      role: "assistant",
+      content: "",
+      createdAt: now + 1,
+      status: "streaming",
+    };
+    const updatedMessages = [...prior, userMessage, assistantMessage];
+    setConversations((previous) =>
+      previous.map((conversation) =>
+        conversation.id === activeConversation.id
+          ? { ...conversation, messages: updatedMessages, updatedAt: now }
+          : conversation,
+      ),
+    );
+    nearBottomRef.current = true;
+    setNearBottom(true);
+    const apiMessages = trimHistory(
+      apiMessagesForConversation(activeConversation, updatedMessages),
+    );
+    const generation = prepareGeneration(userMessage.content, null, activeConversation);
+    void runGeneration(
+      activeConversation.id,
+      assistantMessage.id,
+      apiMessages,
+      generation,
+    );
+  }
+
+  async function handleSend() {
+    if (!activeConversation || !canChat || compacting) return;
     if (busy && !activeGenerating) return;
     if (activeAttachmentUploads > 0) return;
     const text = activeDraft.trim();
     const attachments = activeAttachments;
     if (!text && attachments.length === 0) return;
+    let workingConversation = activeConversation;
+    if (
+      settings.autoCompact &&
+      activeConversation.messages.length - (activeConversation.compactedCount ?? 0) >=
+        COMPACT_MIN_MESSAGES &&
+      contextUsage.percent >= COMPACT_TRIGGER_RATIO * 100
+    ) {
+      setCompacting(true);
+      setLiveStatus("上下文较长，正在自动压缩…");
+      try {
+        const compacted = await summarizeForConversation(activeConversation);
+        if (compacted) {
+          workingConversation = {
+            ...activeConversation,
+            summary: compacted.summary,
+            compactedCount: compacted.compactedCount,
+            updatedAt: Date.now(),
+          };
+          setConversations((previous) =>
+            previous.map((item) =>
+              item.id === activeConversation.id
+                ? {
+                    ...item,
+                    summary: compacted.summary,
+                    compactedCount: compacted.compactedCount,
+                    updatedAt: Date.now(),
+                  }
+                : item,
+            ),
+          );
+        }
+      } catch (error) {
+        logDiagnosticError("context", error);
+      } finally {
+        setCompacting(false);
+      }
+    }
     turnAllowedRef.current.clear();
     const triggered = text ? matchSkillTrigger(text, skills) : null;
     const userContent = triggered ? triggered.content : text;
@@ -1342,12 +1809,12 @@ export default function ChatApp() {
     if (interjecting) abortRef.current?.abort();
 
     const baseMessages = interjecting
-      ? activeConversation.messages.map((message) =>
+      ? workingConversation.messages.map((message) =>
           message.id === generating.messageId
             ? { ...message, status: "stopped" as const, interrupted: true }
             : message,
         )
-      : activeConversation.messages;
+      : workingConversation.messages;
 
     const now = Date.now();
     const userMessage: ChatMessage = {
@@ -1373,14 +1840,16 @@ export default function ChatApp() {
       assistantMessage,
     ];
     const shouldTitle =
-      activeConversation.messages.length === 0 &&
-      (!activeConversation.title || activeConversation.title === "新对话");
+      workingConversation.messages.length === 0 &&
+      (!workingConversation.title || workingConversation.title === "新对话");
 
     setConversations((previous) =>
       previous.map((conversation) =>
-        conversation.id === activeConversation.id
+        conversation.id === workingConversation.id
           ? {
               ...conversation,
+              summary: workingConversation.summary,
+              compactedCount: workingConversation.compactedCount,
               title: shouldTitle
                 ? titleFromText(userContent || attachments[0]?.name || "附件对话")
                 : conversation.title,
@@ -1390,21 +1859,27 @@ export default function ChatApp() {
           : conversation,
       ),
     );
-    setDrafts((previous) => ({ ...previous, [activeConversation.id]: "" }));
+    setDrafts((previous) => ({ ...previous, [workingConversation.id]: "" }));
     setPendingAttachments((previous) => ({
       ...previous,
-      [activeConversation.id]: [],
+      [workingConversation.id]: [],
     }));
     setAttachmentErrors((previous) => ({
       ...previous,
-      [activeConversation.id]: "",
+      [workingConversation.id]: "",
     }));
     nearBottomRef.current = true;
     setNearBottom(true);
-    const apiMessages = trimApiHistory(toApiMessages(updatedMessages));
-    const generation = prepareGeneration(userContent, triggeredSkill?.id ?? null);
+    const apiMessages = trimHistory(
+      apiMessagesForConversation(workingConversation, updatedMessages),
+    );
+    const generation = prepareGeneration(
+      userContent,
+      triggeredSkill?.id ?? null,
+      workingConversation,
+    );
     void runGeneration(
-      activeConversation.id,
+      workingConversation.id,
       assistantMessage.id,
       apiMessages,
       generation,
@@ -1500,7 +1975,9 @@ export default function ChatApp() {
     );
     nearBottomRef.current = true;
     setNearBottom(true);
-    const apiMessages = trimApiHistory(toApiMessages(updatedMessages));
+    const apiMessages = trimHistory(
+      apiMessagesForConversation(activeConversation, updatedMessages),
+    );
     const generation = prepareGeneration(userContent, triggered?.skill.id ?? null);
     void runGeneration(
       activeConversation.id,
@@ -1539,7 +2016,7 @@ export default function ChatApp() {
       ),
     );
     setNearBottom(true);
-    const apiMessages = trimApiHistory(toApiMessages(prior));
+    const apiMessages = trimHistory(apiMessagesForConversation(activeConversation, prior));
     const generation = prepareGeneration(lastUser.content, triggeredSkill?.id ?? null);
     void runGeneration(
       activeConversation.id,
@@ -1591,6 +2068,8 @@ export default function ChatApp() {
           ? {
               ...conversation,
               title: shouldRetitle ? titleFromText(editedContent) : conversation.title,
+              summary: undefined,
+              compactedCount: 0,
               messages: updatedMessages,
               updatedAt: Date.now(),
             }
@@ -1599,7 +2078,9 @@ export default function ChatApp() {
     );
     setDrafts((previous) => ({ ...previous, [activeConversation.id]: "" }));
     setNearBottom(true);
-    const apiMessages = trimApiHistory(toApiMessages(updatedMessages));
+    const apiMessages = trimHistory(
+      apiMessagesForConversation(activeConversation, updatedMessages),
+    );
     const generation = prepareGeneration(editedContent, editedSkillId ?? null);
     void runGeneration(
       activeConversation.id,
@@ -2247,6 +2728,10 @@ export default function ChatApp() {
         onRename={handleRename}
         onRequestDelete={setDeleteId}
         onArchive={handleArchiveConversation}
+        onTogglePin={handleTogglePin}
+        onSetTags={handleSetTags}
+        onBatchArchive={handleBatchArchive}
+        onBatchDelete={handleBatchDelete}
         onOpenPage={(target) => pushPage(target)}
         onOpenSettings={(group) => openSettings(group ?? "appearance")}
         onToggleTheme={handleToggleTheme}
@@ -2345,6 +2830,8 @@ export default function ChatApp() {
                   busy={busy}
                   onRegenerate={handleRegenerate}
                   onEditSubmit={handleEditSubmit}
+                  onContinue={handleContinueMessage}
+                  onBranch={handleBranchMessage}
                 />
               ) : (
                 <EmptyState onPick={handlePickSuggestion} />
@@ -2361,6 +2848,41 @@ export default function ChatApp() {
               <ArrowDown className="h-4 w-4" aria-hidden="true" />
             </button>
           )}
+        </div>
+
+        <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-4 pb-1.5 text-[11px] text-faint sm:px-6">
+          <span className="shrink-0">
+            上下文 {formatTokenCount(contextUsage.usedTokens)} /{" "}
+            {formatTokenCount(contextWindowTokens)}
+          </span>
+          <div className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-line/70">
+            <div
+              className={
+                contextUsage.percent >= COMPACT_TRIGGER_RATIO * 100
+                  ? "h-full rounded-full bg-amber-500 transition-[width]"
+                  : "h-full rounded-full bg-accent/60 transition-[width]"
+              }
+              style={{ width: `${Math.max(1, contextUsage.percent)}%` }}
+            />
+          </div>
+          {(activeConversation.compactedCount ?? 0) > 0 ? (
+            <span className="shrink-0" title="更早的消息已压缩为摘要">
+              已摘要 {activeConversation.compactedCount}
+            </span>
+          ) : null}
+          {historyTruncated ? (
+            <span className="shrink-0 text-amber-600">已截断</span>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => void handleCompactContext()}
+            disabled={busy || compacting || !canChat}
+            aria-label="压缩上下文"
+            title="将较早的消息压缩为摘要"
+            className="shrink-0 rounded-lg px-2 py-1 font-medium text-accent transition hover:bg-accent-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {compacting ? "压缩中…" : "压缩"}
+          </button>
         </div>
 
         <Composer
@@ -2486,6 +3008,8 @@ export default function ChatApp() {
             onRemoveDirectory={handleRemoveDirectory}
             onVerifyDirectories={handleVerifyDirectories}
             onReplayOnboarding={handleReplayOnboarding}
+            onExportBackup={handleExportBackup}
+            onImportBackup={handleImportBackup}
           />
         ) : layer.page === "plugins" ? (
           <PluginsPage

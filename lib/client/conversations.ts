@@ -2,6 +2,7 @@ import {
   CHAT_STORAGE_KEY,
   createConversation,
   newId,
+  sanitizeMessage,
 } from "@/lib/client/storage";
 import type {
   ChatMessage,
@@ -30,15 +31,6 @@ export function defaultConversationTitle(kind: ConversationKind): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
-function isChatMessage(value: unknown): value is ChatMessage {
-  return (
-    isRecord(value) &&
-    typeof value.id === "string" &&
-    (value.role === "user" || value.role === "assistant") &&
-    typeof value.content === "string"
-  );
 }
 
 function sanitizeFile(value: unknown): MediaFile | null {
@@ -108,7 +100,19 @@ export function sanitizeMediaTurn(value: unknown): MediaTurn | null {
   };
 }
 
-function sanitizeConversation(
+function normalizeTags(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const tags: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const tag = item.trim().replace(/\s+/g, " ").slice(0, 24);
+    if (tag && !tags.includes(tag)) tags.push(tag);
+    if (tags.length >= 20) break;
+  }
+  return tags;
+}
+
+export function sanitizeConversation(
   value: unknown,
   fallbackKind: ConversationKind,
 ): Conversation | null {
@@ -124,7 +128,9 @@ function sanitizeConversation(
       : defaultConversationTitle(kind);
   const messages =
     kind === "chat" && Array.isArray(value.messages)
-      ? value.messages.filter(isChatMessage)
+      ? value.messages
+          .map((item) => sanitizeMessage(item))
+          .filter((item): item is ChatMessage => Boolean(item))
       : [];
   const turns = Array.isArray(value.turns)
     ? value.turns
@@ -139,6 +145,15 @@ function sanitizeConversation(
     typeof value.updatedAt === "number" && Number.isFinite(value.updatedAt)
       ? value.updatedAt
       : now;
+  const summary =
+    typeof value.summary === "string" && value.summary.trim()
+      ? value.summary.trim().slice(0, 30000)
+      : undefined;
+  const compactedCount =
+    typeof value.compactedCount === "number" && Number.isFinite(value.compactedCount)
+      ? Math.min(messages.length, Math.max(0, Math.round(value.compactedCount)))
+      : 0;
+  const tags = normalizeTags(value.tags);
   return {
     id: value.id,
     kind,
@@ -146,6 +161,10 @@ function sanitizeConversation(
     createdAt,
     updatedAt,
     archived: value.archived === true,
+    ...(value.pinned === true ? { pinned: true } : {}),
+    ...(tags.length > 0 ? { tags } : {}),
+    ...(summary ? { summary } : {}),
+    ...(compactedCount > 0 ? { compactedCount } : {}),
     messages,
     turns,
   };
@@ -269,7 +288,16 @@ export function loadUnifiedConversations(): {
   return { ...normalized, migrated };
 }
 
-function serializeConversation(conversation: Conversation): Conversation {
+export function sanitizeActiveByKind(value: unknown): Partial<ActiveByKind> {
+  const result: Partial<ActiveByKind> = {};
+  if (!isRecord(value)) return result;
+  for (const kind of KINDS) {
+    if (typeof value[kind] === "string") result[kind] = value[kind] as string;
+  }
+  return result;
+}
+
+export function serializeConversation(conversation: Conversation): Conversation {
   return {
     ...conversation,
     turns:
@@ -308,6 +336,17 @@ export function saveUnifiedConversations(
   } catch {
     /* Storage quota errors should not break the UI. */
   }
+}
+
+export function toStoredPayload(
+  conversations: Conversation[],
+  activeByKind: ActiveByKind,
+): { version: number; conversations: Conversation[]; activeByKind: ActiveByKind } {
+  return {
+    version: 1,
+    conversations: conversations.map(serializeConversation),
+    activeByKind,
+  };
 }
 
 export function createConversationOfKind(kind: ConversationKind): Conversation {

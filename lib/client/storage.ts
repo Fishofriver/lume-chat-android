@@ -44,10 +44,28 @@ export function newId(): string {
 }
 
 export function titleFromText(text: string): string {
-  const value = text.trim().replace(/\s+/g, " ");
+  const cleaned = text
+    .replace(/```[\s\S]*?```/g, "\n")
+    .split(/\r?\n/)
+    .map((line) =>
+      line
+        .replace(/^\s*(#{1,6}|[-*+]|\d+\.|>)\s+/g, "")
+        .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+        .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+        .replace(/https?:\/\/\S+/gi, " ")
+        .replace(/`([^`]*)`/g, "$1")
+        .replace(/(\*\*|__|\*|_|~~)([^*_~\n]+)\1/g, "$2")
+        .replace(/\s+/g, " ")
+        .trim(),
+    )
+    .filter(Boolean);
+  const value =
+    cleaned.length > 0
+      ? cleaned.slice(0, 3).join(" ")
+      : text.trim().replace(/\s+/g, " ");
   if (!value) return "新对话";
   const characters = Array.from(value);
-  return characters.length > 32 ? `${characters.slice(0, 32).join("")}…` : value;
+  return characters.length > 26 ? `${characters.slice(0, 26).join("")}…` : value;
 }
 
 export function createConversation(
@@ -62,12 +80,14 @@ export function createConversation(
     createdAt: now,
     updatedAt: now,
     archived: false,
+    pinned: false,
+    tags: [],
     messages: [],
     turns: [],
   };
 }
 
-function sanitizeMessage(value: unknown): ChatMessage | null {
+export function sanitizeMessage(value: unknown): ChatMessage | null {
   if (!isRecord(value)) return null;
   const role = value.role;
   if (typeof role !== "string" || !ROLES.includes(role as Role)) return null;
@@ -293,6 +313,27 @@ export function loadSettings(): Settings {
           settings.reasoningEffort = parsed.reasoningEffort;
         }
         if (
+          typeof parsed.contextWindowTokens === "number" &&
+          Number.isFinite(parsed.contextWindowTokens)
+        ) {
+          settings.contextWindowTokens = Math.min(
+            2000000,
+            Math.max(4096, Math.round(parsed.contextWindowTokens)),
+          );
+        }
+        if (typeof parsed.autoCompact === "boolean") {
+          settings.autoCompact = parsed.autoCompact;
+        }
+        if (typeof parsed.chatRetries === "number" && Number.isFinite(parsed.chatRetries)) {
+          settings.chatRetries = Math.min(3, Math.max(0, Math.round(parsed.chatRetries)));
+        }
+        if (typeof parsed.fallbackProviderId === "string") {
+          settings.fallbackProviderId = parsed.fallbackProviderId.trim().slice(0, 120);
+        }
+        if (typeof parsed.fallbackModel === "string") {
+          settings.fallbackModel = parsed.fallbackModel.trim().slice(0, 200);
+        }
+        if (
           typeof parsed.temperature === "number" &&
           Number.isFinite(parsed.temperature)
         ) {
@@ -351,6 +392,84 @@ export function loadSettings(): Settings {
   } catch {
     /* Use defaults. */
   }
+  return settings;
+}
+
+/** Validate an imported/stored settings object (backup restore etc.). */
+export function sanitizeSettings(value: unknown): Settings {
+  const settings: Settings = {
+    providerId: "",
+    model: "",
+    reasoningEffort: "auto",
+    systemPrompt: "",
+    theme: "system",
+    desktopMode: false,
+  };
+  if (!isRecord(value)) return settings;
+  if (typeof value.providerId === "string") settings.providerId = value.providerId.trim().slice(0, 120);
+  if (typeof value.model === "string") settings.model = value.model.trim().slice(0, 200);
+  if (
+    value.reasoningEffort === "auto" ||
+    value.reasoningEffort === "low" ||
+    value.reasoningEffort === "medium" ||
+    value.reasoningEffort === "high"
+  ) {
+    settings.reasoningEffort = value.reasoningEffort;
+  }
+  if (
+    typeof value.contextWindowTokens === "number" &&
+    Number.isFinite(value.contextWindowTokens)
+  ) {
+    settings.contextWindowTokens = Math.min(
+      2000000,
+      Math.max(4096, Math.round(value.contextWindowTokens)),
+    );
+  }
+  if (typeof value.autoCompact === "boolean") settings.autoCompact = value.autoCompact;
+  if (typeof value.chatRetries === "number" && Number.isFinite(value.chatRetries)) {
+    settings.chatRetries = Math.min(3, Math.max(0, Math.round(value.chatRetries)));
+  }
+  if (typeof value.fallbackProviderId === "string") {
+    settings.fallbackProviderId = value.fallbackProviderId.trim().slice(0, 120);
+  }
+  if (typeof value.fallbackModel === "string") {
+    settings.fallbackModel = value.fallbackModel.trim().slice(0, 200);
+  }
+  if (typeof value.temperature === "number" && Number.isFinite(value.temperature)) {
+    settings.temperature = Math.min(2, Math.max(0, value.temperature));
+  }
+  if (typeof value.chatIdleTimeoutSec === "number" && Number.isFinite(value.chatIdleTimeoutSec)) {
+    settings.chatIdleTimeoutSec = Math.min(600, Math.max(15, Math.round(value.chatIdleTimeoutSec)));
+  }
+  if (typeof value.imageTimeoutSec === "number" && Number.isFinite(value.imageTimeoutSec)) {
+    settings.imageTimeoutSec = Math.min(1800, Math.max(30, Math.round(value.imageTimeoutSec)));
+  }
+  if (typeof value.updateSource === "string") {
+    settings.updateSource = value.updateSource.trim().slice(0, 500);
+  }
+  if (value.updateChannel === "stable" || value.updateChannel === "beta") {
+    settings.updateChannel = value.updateChannel;
+  }
+  if (
+    value.replyStyle === "default" ||
+    value.replyStyle === "concise" ||
+    value.replyStyle === "detailed" ||
+    value.replyStyle === "friendly"
+  ) {
+    settings.replyStyle = value.replyStyle;
+  }
+  const isPolicy = (item: unknown): item is PermissionPolicy =>
+    item === "ask" || item === "always" || item === "deny";
+  if (isPolicy(value.fileReadPolicy)) settings.fileReadPolicy = value.fileReadPolicy;
+  if (isPolicy(value.fileWritePolicy)) settings.fileWritePolicy = value.fileWritePolicy;
+  if (value.mediaLibraryOrder === "newest" || value.mediaLibraryOrder === "oldest") {
+    settings.mediaLibraryOrder = value.mediaLibraryOrder;
+  }
+  if (typeof value.systemPrompt === "string") settings.systemPrompt = value.systemPrompt;
+  if (typeof value.theme === "string" && THEMES.includes(value.theme as Theme)) {
+    settings.theme = value.theme as Theme;
+  }
+  if (typeof value.desktopMode === "boolean") settings.desktopMode = value.desktopMode;
   return settings;
 }
 

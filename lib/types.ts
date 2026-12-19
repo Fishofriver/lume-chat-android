@@ -73,6 +73,14 @@ export interface Conversation {
   createdAt: number;
   updatedAt: number;
   archived?: boolean;
+  /** Pinned conversations sort before other conversations in the sidebar. */
+  pinned?: boolean;
+  /** Free-form user labels used by sidebar search and filtering. */
+  tags?: string[];
+  /** Rolling summary of messages before compactedCount (plain text). */
+  summary?: string;
+  /** Number of leading messages already folded into summary. */
+  compactedCount?: number;
   messages: ChatMessage[];
   /** Image/video generation turns (empty for chat conversations). */
   turns: MediaTurn[];
@@ -156,6 +164,15 @@ export interface Settings {
   model: string;
   /** Reasoning effort passed to the selected provider when supported. */
   reasoningEffort?: ReasoningEffort;
+  /** Approximate context window of the active chat model, in tokens. */
+  contextWindowTokens?: number;
+  /** Automatically summarize old history when context usage gets high. */
+  autoCompact?: boolean;
+  /** Retries for failed initial attempts (before any output arrives). */
+  chatRetries?: number;
+  /** Fallback model used when the primary model fails without output. */
+  fallbackProviderId?: string;
+  fallbackModel?: string;
   /** Undefined means "use the built-in default". */
   temperature?: number;
   /** Idle timeout while streaming a chat reply, in seconds. */

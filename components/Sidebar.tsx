@@ -10,17 +10,23 @@ import {
 import {
   Archive,
   Check,
+  CheckSquare,
   ImageIcon,
+  ListChecks,
   MessageSquare,
   Monitor,
   Moon,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   Puzzle,
+  Search,
   Settings,
   Smartphone,
   Sparkles,
   Sun,
+  Tag,
   Trash2,
   Video,
   X,
@@ -59,6 +65,10 @@ interface SidebarProps {
   onRename: (id: string, title: string) => void;
   onRequestDelete: (id: string) => void;
   onArchive: (id: string) => void;
+  onTogglePin?: (id: string) => void;
+  onSetTags?: (id: string, tags: string[]) => void;
+  onBatchArchive?: (ids: string[]) => void;
+  onBatchDelete?: (ids: string[]) => void;
   onOpenPage: (page: "plugins" | "skills") => void;
   onOpenSettings: (group?: "appearance" | "models" | "presets" | "archive" | "permissions" | "about") => void;
   onToggleTheme: () => void;
@@ -103,6 +113,10 @@ export function Sidebar({
   onRename,
   onRequestDelete,
   onArchive,
+  onTogglePin,
+  onSetTags,
+  onBatchArchive,
+  onBatchDelete,
   onOpenPage,
   onOpenSettings,
   onToggleTheme,
@@ -110,6 +124,12 @@ export function Sidebar({
 }: SidebarProps) {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState("");
+  const [taggingId, setTaggingId] = useState<string | null>(null);
+  const [tagDraft, setTagDraft] = useState("");
+  const [query, setQuery] = useState("");
+  const [tagFilter, setTagFilter] = useState("");
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const localAsideRef = useRef<HTMLElement>(null);
   const localOverlayRef = useRef<HTMLButtonElement>(null);
   const sidebarAsideRef = asideRef ?? localAsideRef;
@@ -120,9 +140,25 @@ export function Sidebar({
   const dark = theme === "dark" || (theme === "system" && systemDark);
   const themeLabel = `切换到${dark ? "浅色" : "深色"}主题`;
   const showDesktopToggle = !isDesktop || desktopMode;
-  const activeConversations = conversations.filter(
+  const allActiveConversations = conversations.filter(
     (conversation) => !conversation.archived,
   );
+  const allTags = Array.from(
+    new Set(allActiveConversations.flatMap((conversation) => conversation.tags ?? [])),
+  ).sort((a, b) => a.localeCompare(b, "zh-CN"));
+  const normalizedQuery = query.trim().toLowerCase();
+  const activeConversations = allActiveConversations.filter((conversation) => {
+    if (tagFilter && !(conversation.tags ?? []).includes(tagFilter)) return false;
+    if (!normalizedQuery) return true;
+    if (conversation.title.toLowerCase().includes(normalizedQuery)) return true;
+    if ((conversation.tags ?? []).some((tag) => tag.toLowerCase().includes(normalizedQuery))) {
+      return true;
+    }
+    if (conversation.kind !== "chat") return false;
+    return conversation.messages.some((message) =>
+      message.content.toLowerCase().includes(normalizedQuery),
+    );
+  });
   const archivedCount = conversations.filter(
     (conversation) => conversation.archived,
   ).length;
@@ -131,7 +167,10 @@ export function Sidebar({
     meta: KIND_META[kind],
     items: activeConversations
       .filter((conversation) => conversation.kind === kind)
-      .sort((a, b) => b.updatedAt - a.updatedAt),
+      .sort((a, b) => {
+        const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+        return pinDiff !== 0 ? pinDiff : b.updatedAt - a.updatedAt;
+      }),
   })).filter((group) => group.items.length > 0);
 
   useBackHandler(onClose, !isDesktop && open);
@@ -251,6 +290,52 @@ export function Sidebar({
     const value = titleDraft.trim();
     if (value) onRename(id, value);
     cancelRename();
+  }
+
+  function beginTagEdit(conversation: Conversation) {
+    setTaggingId(conversation.id);
+    setTagDraft((conversation.tags ?? []).join(", "));
+  }
+
+  function saveTagEdit(id: string) {
+    const tags = Array.from(
+      new Set(
+        tagDraft
+          .split(/[,，]/)
+          .map((item) => item.trim())
+          .filter(Boolean)
+          .slice(0, 8),
+      ),
+    );
+    onSetTags?.(id, tags);
+    setTaggingId(null);
+    setTagDraft("");
+  }
+
+  function handleTagKeyDown(event: KeyboardEvent<HTMLInputElement>, id: string) {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      saveTagEdit(id);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      setTaggingId(null);
+      setTagDraft("");
+    }
+  }
+
+  function toggleSelected(id: string) {
+    setSelectedIds((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function finishBatchMode() {
+    setBatchMode(false);
+    setSelectedIds(new Set());
   }
 
   function handleRenameKeyDown(event: KeyboardEvent<HTMLInputElement>, id: string) {
@@ -407,6 +492,114 @@ export function Sidebar({
           </div>
         </div>
 
+        <div className="space-y-2 px-3 pb-2">
+          <div className="flex items-center gap-1.5">
+            <div className="relative min-w-0 flex-1">
+              <Search
+                className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-faint"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                aria-label="搜索会话"
+                placeholder="搜索会话、标签或内容"
+                className="h-8 w-full rounded-lg border border-line/70 bg-surface/60 pl-8 pr-2 text-xs text-ink outline-none placeholder:text-faint focus:border-accent focus-visible:ring-2 focus-visible:ring-accent"
+              />
+            </div>
+            {onBatchArchive || onBatchDelete ? (
+              <button
+                type="button"
+                onClick={() => {
+                  if (batchMode) finishBatchMode();
+                  else setBatchMode(true);
+                }}
+                aria-pressed={batchMode}
+                aria-label={batchMode ? "退出批量管理" : "批量管理会话"}
+                title={batchMode ? "退出批量管理" : "批量管理"}
+                className={clsx(
+                  "grid h-8 w-8 shrink-0 place-items-center rounded-lg border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+                  batchMode
+                    ? "border-accent/50 bg-accent/10 text-accent"
+                    : "border-line/70 text-muted hover:text-ink",
+                )}
+              >
+                <ListChecks className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
+          {allTags.length > 0 ? (
+            <div className="flex flex-wrap gap-1">
+              <button
+                type="button"
+                onClick={() => setTagFilter("")}
+                className={clsx(
+                  "rounded-full border px-2 py-0.5 text-[10px] transition",
+                  !tagFilter
+                    ? "border-accent/50 bg-accent/10 text-accent"
+                    : "border-line/70 text-muted hover:text-ink",
+                )}
+              >
+                全部
+              </button>
+              {allTags.map((tag) => (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() => setTagFilter((current) => (current === tag ? "" : tag))}
+                  className={clsx(
+                    "max-w-[7rem] truncate rounded-full border px-2 py-0.5 text-[10px] transition",
+                    tagFilter === tag
+                      ? "border-accent/50 bg-accent/10 text-accent"
+                      : "border-line/70 text-muted hover:text-ink",
+                  )}
+                  title={`按标签筛选：${tag}`}
+                >
+                  #{tag}
+                </button>
+              ))}
+            </div>
+          ) : null}
+          {batchMode ? (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-line/70 bg-surface/60 px-2 py-1.5 text-[11px] text-muted">
+              <span>已选 {selectedIds.size} 项</span>
+              <div className="flex items-center gap-1">
+                {onBatchArchive ? (
+                  <button
+                    type="button"
+                    disabled={selectedIds.size === 0}
+                    onClick={() => {
+                      onBatchArchive(Array.from(selectedIds));
+                      finishBatchMode();
+                    }}
+                    className="rounded-md px-2 py-1 text-ink transition hover:bg-black/[0.05] disabled:opacity-40 dark:hover:bg-white/[0.08]"
+                  >
+                    归档
+                  </button>
+                ) : null}
+                {onBatchDelete ? (
+                  <button
+                    type="button"
+                    disabled={selectedIds.size === 0}
+                    onClick={() => {
+                      if (
+                        window.confirm(`永久删除所选的 ${selectedIds.size} 个会话？`)
+                      ) {
+                        onBatchDelete(Array.from(selectedIds));
+                        finishBatchMode();
+                      }
+                    }}
+                    className="rounded-md px-2 py-1 text-danger transition hover:bg-danger/10 disabled:opacity-40"
+                  >
+                    删除
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+        </div>
+
         <nav aria-label="会话历史" className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
           {grouped.length === 0 ? (
             <p className="px-2.5 py-3 text-xs leading-5 text-muted">
@@ -470,6 +663,48 @@ export function Sidebar({
                                   <X className="h-3.5 w-3.5" aria-hidden="true" />
                                 </button>
                               </div>
+                            ) : taggingId === conversation.id ? (
+                              <div className="flex items-center gap-1 rounded-xl border border-accent/50 bg-surface p-1 shadow-sm">
+                                <label
+                                  htmlFor={`tags-${conversation.id}`}
+                                  className="sr-only"
+                                >
+                                  会话标签
+                                </label>
+                                <input
+                                  id={`tags-${conversation.id}`}
+                                  // eslint-disable-next-line jsx-a11y/no-autofocus
+                                  autoFocus
+                                  value={tagDraft}
+                                  onChange={(event) => setTagDraft(event.target.value)}
+                                  onKeyDown={(event) =>
+                                    handleTagKeyDown(event, conversation.id)
+                                  }
+                                  className="min-w-0 flex-1 bg-transparent px-2 py-1.5 text-xs text-ink outline-none placeholder:text-faint"
+                                  placeholder="标签，用逗号分隔（最多 8 个）"
+                                />
+                                <button
+                                  type="button"
+                                  aria-label="保存会话标签"
+                                  title="保存"
+                                  onClick={() => saveTagEdit(conversation.id)}
+                                  className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-muted transition hover:bg-black/5 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/10"
+                                >
+                                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label="取消编辑标签"
+                                  title="取消"
+                                  onClick={() => {
+                                    setTaggingId(null);
+                                    setTagDraft("");
+                                  }}
+                                  className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-muted transition hover:bg-black/5 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/10"
+                                >
+                                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                                </button>
+                              </div>
                             ) : (
                               <div
                                 className={clsx(
@@ -481,22 +716,92 @@ export function Sidebar({
                               >
                                 <button
                                   type="button"
-                                  onClick={() => onSelect(conversation.id)}
+                                  onClick={() =>
+                                    batchMode
+                                      ? toggleSelected(conversation.id)
+                                      : onSelect(conversation.id)
+                                  }
                                   aria-current={active ? "page" : undefined}
+                                  aria-pressed={batchMode ? selectedIds.has(conversation.id) : undefined}
                                   title={emptyLabel(conversation.kind, conversation)}
-                                  className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2.5 pr-[5.7rem] text-left text-sm text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                                  className={clsx(
+                                    "flex w-full items-center gap-2 rounded-xl px-2.5 py-2.5 text-left text-sm text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent",
+                                    batchMode ? "pr-2.5" : "pr-[9.2rem]",
+                                  )}
                                 >
+                                  {batchMode ? (
+                                    <span
+                                      className={clsx(
+                                        "grid h-4 w-4 shrink-0 place-items-center rounded border transition",
+                                        selectedIds.has(conversation.id)
+                                          ? "border-accent bg-accent text-white"
+                                          : "border-line bg-surface",
+                                      )}
+                                      aria-hidden="true"
+                                    >
+                                      {selectedIds.has(conversation.id) ? (
+                                        <Check className="h-3 w-3" />
+                                      ) : null}
+                                    </span>
+                                  ) : null}
                                   {generating ? (
                                     <span
                                       className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-accent"
                                       aria-hidden="true"
                                     />
                                   ) : null}
-                                  <span className="min-w-0 flex-1 truncate">
-                                    {emptyLabel(conversation.kind, conversation)}
+                                  {conversation.pinned && !batchMode ? (
+                                    <Pin
+                                      className="h-3 w-3 shrink-0 text-accent"
+                                      aria-label="已置顶"
+                                    />
+                                  ) : null}
+                                  <span className="min-w-0 flex-1">
+                                    <span className="block truncate">
+                                      {emptyLabel(conversation.kind, conversation)}
+                                    </span>
+                                    {(conversation.tags ?? []).length > 0 ? (
+                                      <span className="mt-0.5 flex flex-wrap gap-1">
+                                        {(conversation.tags ?? []).slice(0, 3).map((tag) => (
+                                          <span
+                                            key={tag}
+                                            className="max-w-[5.5rem] truncate rounded-full bg-black/[0.05] px-1.5 py-0.5 text-[10px] leading-3 text-muted dark:bg-white/[0.08]"
+                                          >
+                                            {tag}
+                                          </span>
+                                        ))}
+                                      </span>
+                                    ) : null}
                                   </span>
                                 </button>
-                                <div className="absolute right-1.5 top-1/2 flex -translate-y-1/2 items-center gap-0.5 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
+                                {!batchMode ? (
+                                <div className="absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-0.5 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
+                                  {onTogglePin ? (
+                                    <button
+                                      type="button"
+                                      aria-label={`${conversation.pinned ? "取消置顶" : "置顶"}会话：${emptyLabel(conversation.kind, conversation)}`}
+                                      title={conversation.pinned ? "取消置顶" : "置顶"}
+                                      onClick={() => onTogglePin(conversation.id)}
+                                      className="grid h-7 w-7 place-items-center rounded-lg text-faint transition hover:bg-black/5 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/10"
+                                    >
+                                      {conversation.pinned ? (
+                                        <PinOff className="h-3.5 w-3.5" aria-hidden="true" />
+                                      ) : (
+                                        <Pin className="h-3.5 w-3.5" aria-hidden="true" />
+                                      )}
+                                    </button>
+                                  ) : null}
+                                  {onSetTags ? (
+                                    <button
+                                      type="button"
+                                      aria-label={`编辑标签：${emptyLabel(conversation.kind, conversation)}`}
+                                      title="标签"
+                                      onClick={() => beginTagEdit(conversation)}
+                                      className="grid h-7 w-7 place-items-center rounded-lg text-faint transition hover:bg-black/5 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/10"
+                                    >
+                                      <Tag className="h-3.5 w-3.5" aria-hidden="true" />
+                                    </button>
+                                  ) : null}
                                   <button
                                     type="button"
                                     aria-label={`重命名会话：${emptyLabel(conversation.kind, conversation)}`}
@@ -525,6 +830,7 @@ export function Sidebar({
                                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                                   </button>
                                 </div>
+                                ) : null}
                               </div>
                             )}
                           </li>
