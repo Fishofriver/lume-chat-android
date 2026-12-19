@@ -1634,10 +1634,85 @@ public class LumeExtensionsPlugin extends Plugin {
         // dynamic loader or another base file is missing, so a partial merge
         // must be repaired even when the top-level entries are present.
         mergeRuntimeBase(officeRootfs, runtimeRootfs, OFFICE_PLUGIN_ID);
+        // Runtime-owned executables and the ELF loader must come from the
+        // runtime package. Replace them even when a stale or wrong-architecture
+        // copy already exists in the office rootfs.
+        List<String> ownedByRuntime = new ArrayList<>(Arrays.asList(
+            "usr/bin/env", "usr/bin/bash", "bin", "lib"));
+        String abi = deviceAbi();
+        if ("arm64".equals(abi)) {
+            ownedByRuntime.add("usr/lib/ld-linux-aarch64.so.1");
+            ownedByRuntime.add("usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1");
+            ownedByRuntime.add("usr/lib/aarch64-linux-gnu/libc.so.6");
+        } else if ("x86_64".equals(abi)) {
+            ownedByRuntime.add("lib64");
+            ownedByRuntime.add("usr/lib64/ld-linux-x86-64.so.2");
+            ownedByRuntime.add("usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2");
+            ownedByRuntime.add("usr/lib/x86_64-linux-gnu/libc.so.6");
+        }
+        for (String relative : ownedByRuntime) {
+            copyRuntimeEntryForce(officeRootfs, runtimeRootfs, relative);
+        }
         List<String> missing = missingOfficeRuntimeEntries(officeRootfs);
         if (!missing.isEmpty()) {
             throw new IOException("办公文件插件运行环境不完整（缺少 " + String.join("、", missing)
                 + "），请重新安装办公文件插件或虚拟运行环境");
+        }
+        int expectedMachine = "arm64".equals(abi) ? 183 : ("x86_64".equals(abi) ? 62 : -1);
+        if (expectedMachine != -1) {
+            File env = new File(officeRootfs, "usr/bin/env");
+            String loaderPath = "arm64".equals(abi)
+                ? "usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1"
+                : "usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2";
+            File loader = new File(officeRootfs, loaderPath);
+            if (elfMachine(env) != expectedMachine || elfMachine(loader) != expectedMachine) {
+                throw new IOException("办公文件插件运行环境架构不匹配，请重新安装办公文件插件或虚拟运行环境");
+            }
+        }
+    }
+
+    private void copyRuntimeEntryForce(File overlayRoot, File baseRoot, String relative) throws IOException {
+        File source = new File(baseRoot, relative);
+        if (!Files.exists(source.toPath(), LinkOption.NOFOLLOW_LINKS)) return;
+        File target = new File(overlayRoot, relative);
+        Path sourcePath = source.toPath();
+        if (Files.isSymbolicLink(sourcePath)) {
+            deleteRecursively(target);
+            Files.createDirectories(target.getParentFile().toPath());
+            Files.createSymbolicLink(target.toPath(), Files.readSymbolicLink(sourcePath));
+        } else if (source.isFile()) {
+            deleteRecursively(target);
+            Files.createDirectories(target.getParentFile().toPath());
+            Files.copy(sourcePath, target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+        }
+    }
+
+    private static void deleteRecursively(File file) throws IOException {
+        Path path = file.toPath();
+        if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return;
+        if (Files.isSymbolicLink(path) || Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+            Files.delete(path);
+            return;
+        }
+        if (Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
+            File[] children = file.listFiles();
+            if (children != null) {
+                for (File child : children) deleteRecursively(child);
+            }
+            Files.delete(path);
+        }
+    }
+
+    private static int elfMachine(File file) {
+        if (!file.isFile()) return -1;
+        try (InputStream in = new FileInputStream(file)) {
+            byte[] head = new byte[20];
+            if (in.read(head) < 20) return -1;
+            if ((head[0] & 0xFF) != 0x7f || head[1] != 'E' || head[2] != 'L' || head[3] != 'F') return -1;
+            return (head[18] & 0xFF) | ((head[19] & 0xFF) << 8);
+        } catch (IOException e) {
+            return -1;
         }
     }
 
@@ -1649,10 +1724,12 @@ public class LumeExtensionsPlugin extends Plugin {
         if ("arm64".equals(abi)) {
             required.add("usr/lib/ld-linux-aarch64.so.1");
             required.add("usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1");
+            required.add("usr/lib/aarch64-linux-gnu/libc.so.6");
         } else if ("x86_64".equals(abi)) {
             required.add("lib64");
             required.add("usr/lib64/ld-linux-x86-64.so.2");
             required.add("usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2");
+            required.add("usr/lib/x86_64-linux-gnu/libc.so.6");
         }
         for (String relative : required) {
             // Follow symlinks here: a broken loader/bin symlink still fails
