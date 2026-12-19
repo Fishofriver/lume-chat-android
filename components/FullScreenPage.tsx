@@ -20,7 +20,7 @@ export function FullScreenPage({ title, onClose, children, right }: FullScreenPa
       role="dialog"
       aria-modal="true"
       aria-label={title}
-      className="fixed inset-0 z-[60] flex flex-col bg-canvas text-ink"
+      className="lume-page-enter fixed inset-0 z-[60] flex flex-col bg-canvas text-ink"
     >
       <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line/70 bg-canvas/90 px-2 backdrop-blur sm:px-3">
         <button

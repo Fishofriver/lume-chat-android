@@ -214,6 +214,9 @@ export default function ChatApp() {
   const [viewportSwitching, setViewportSwitching] = useState(false);
   const [gestureInsets, setGestureInsets] =
     useState<GestureInsets>(ZERO_GESTURE_INSETS);
+  const [pageEntry, setPageEntry] = useState<
+    "from-right" | "from-left" | null
+  >(null);
   const [directories, setDirectories] = useState<AuthorizedDirectory[]>([]);
   const [permissionRequest, setPermissionRequest] =
     useState<ToolPermissionRequest | null>(null);
@@ -225,6 +228,18 @@ export default function ChatApp() {
   const turnAllowedRef = useRef<Set<string>>(new Set());
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const pageMotionRef = useRef<HTMLDivElement>(null);
+  const sidebarAsideRef = useRef<HTMLElement>(null);
+  const sidebarOverlayRef = useRef<HTMLButtonElement>(null);
+  const modeIndicatorRef = useRef<HTMLDivElement>(null);
+  const swipeTimerRef = useRef<number | null>(null);
+  const modeEntryTimerRef = useRef<number | null>(null);
+  const gestureDragRef = useRef<{
+    kind: "drawer" | "page";
+    direction: "left" | "right";
+    width: number;
+  } | null>(null);
   const nearBottomRef = useRef(true);
   const chatSnapshotRef = useRef<{
     conversations: Conversation[];
@@ -324,6 +339,17 @@ export default function ChatApp() {
       window.clearTimeout(timer);
       window.removeEventListener("resize", refreshInsets);
       window.removeEventListener("orientationchange", refreshInsets);
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (swipeTimerRef.current !== null) {
+        window.clearTimeout(swipeTimerRef.current);
+      }
+      if (modeEntryTimerRef.current !== null) {
+        window.clearTimeout(modeEntryTimerRef.current);
+      }
     };
   }, []);
 
@@ -1666,8 +1692,18 @@ export default function ChatApp() {
 
   function handleModeChange(nextMode: AppMode) {
     if (nextMode === mode || mediaBusy) return;
+    const fromIndex = MODE_ORDER.indexOf(mode);
+    const toIndex = MODE_ORDER.indexOf(nextMode);
     setSidebarOpen(false);
+    setPageEntry(toIndex > fromIndex ? "from-right" : "from-left");
     setMode(nextMode);
+    if (modeEntryTimerRef.current !== null) {
+      window.clearTimeout(modeEntryTimerRef.current);
+    }
+    modeEntryTimerRef.current = window.setTimeout(() => {
+      modeEntryTimerRef.current = null;
+      setPageEntry(null);
+    }, 300);
   }
 
   function handleToggleTheme() {
@@ -1758,33 +1794,254 @@ export default function ChatApp() {
     );
   }
 
-  const mainSwipeHandlers = useHorizontalSwipe({
+  function clearSwipeTimer() {
+    if (swipeTimerRef.current !== null) {
+      window.clearTimeout(swipeTimerRef.current);
+      swipeTimerRef.current = null;
+    }
+  }
+
+  function clearModeEntryTimer() {
+    if (modeEntryTimerRef.current !== null) {
+      window.clearTimeout(modeEntryTimerRef.current);
+      modeEntryTimerRef.current = null;
+    }
+  }
+
+  function settleDrawerDrag(opened: boolean) {
+    const aside = sidebarAsideRef.current;
+    const overlay = sidebarOverlayRef.current;
+    if (aside) {
+      aside.style.transition = "transform 240ms cubic-bezier(0.22, 1, 0.36, 1)";
+      aside.style.transform = opened ? "translateX(0px)" : "translateX(-100%)";
+    }
+    if (overlay) {
+      overlay.style.transition = "opacity 200ms ease-out";
+      overlay.style.opacity = opened ? "1" : "0";
+    }
+    clearSwipeTimer();
+    swipeTimerRef.current = window.setTimeout(() => {
+      swipeTimerRef.current = null;
+      if (aside) {
+        aside.style.removeProperty("transition");
+        aside.style.removeProperty("transform");
+        aside.style.removeProperty("will-change");
+      }
+      if (overlay) {
+        overlay.style.removeProperty("transition");
+        overlay.style.removeProperty("opacity");
+        overlay.style.removeProperty("pointer-events");
+      }
+    }, 260);
+  }
+
+  function snapPageBack() {
+    const wrapper = pageMotionRef.current;
+    const indicator = modeIndicatorRef.current;
+    if (wrapper) {
+      wrapper.style.transition =
+        "transform 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease-out";
+      wrapper.style.transform = "translateX(0px)";
+      wrapper.style.opacity = "1";
+    }
+    if (indicator) {
+      const unit = indicator.getBoundingClientRect().width || 1;
+      indicator.style.transition =
+        "transform 260ms cubic-bezier(0.22, 1, 0.36, 1)";
+      indicator.style.transform = `translateX(${MODE_ORDER.indexOf(mode) * unit}px)`;
+    }
+    clearSwipeTimer();
+    swipeTimerRef.current = window.setTimeout(() => {
+      swipeTimerRef.current = null;
+      if (wrapper) {
+        wrapper.style.removeProperty("transition");
+        wrapper.style.removeProperty("transform");
+        wrapper.style.removeProperty("opacity");
+        wrapper.style.removeProperty("will-change");
+        wrapper.style.removeProperty("animation");
+      }
+      if (indicator) {
+        indicator.style.removeProperty("transition");
+        indicator.style.removeProperty("will-change");
+      }
+    }, 280);
+  }
+
+  useHorizontalSwipe({
     enabled: hydrated && !isDesktop && page === null,
+    targetRef: mainRef,
     insets: gestureInsets,
-    onSwipe: ({ direction, startX }) => {
+    onSwipeStart: (info) => {
+      clearSwipeTimer();
+      gestureDragRef.current = null;
+      const direction = info.direction;
       const currentIndex = MODE_ORDER.indexOf(mode);
-      if (direction === "left") {
-        if (mediaBusy) return;
-        const nextMode = MODE_ORDER[currentIndex + 1];
-        if (!nextMode) return;
+      let kind: "drawer" | "page" = "page";
+      if (direction === "right") {
+        const width = window.innerWidth;
+        const leftBand = Math.min(
+          96,
+          Math.max(56, Math.round(width * 0.2)),
+        );
+        const startedInLeftBand = info.startX - gestureInsets.left <= leftBand;
+        if (mode === "chat" || startedInLeftBand) {
+          kind = "drawer";
+        } else if (mediaBusy || currentIndex <= 0) {
+          return;
+        }
+      } else if (mediaBusy || currentIndex >= MODE_ORDER.length - 1) {
+        return;
+      }
+
+      if (kind === "drawer") {
+        const aside = sidebarAsideRef.current;
+        if (!aside) return;
+        const width = aside.offsetWidth || 288;
+        gestureDragRef.current = { kind, direction, width };
+        aside.style.transition = "none";
+        aside.style.willChange = "transform";
+        const overlay = sidebarOverlayRef.current;
+        if (overlay) {
+          overlay.style.transition = "none";
+          overlay.style.pointerEvents = "auto";
+        }
+        return;
+      }
+
+      clearModeEntryTimer();
+      setPageEntry(null);
+      const wrapper = pageMotionRef.current;
+      if (wrapper) {
+        wrapper.style.transition = "none";
+        wrapper.style.animation = "none";
+        wrapper.style.willChange = "transform, opacity";
+        wrapper.style.transform = "translateX(0px)";
+        wrapper.style.opacity = "1";
+      }
+      const indicator = modeIndicatorRef.current;
+      if (indicator) {
+        indicator.style.transition = "none";
+        indicator.style.willChange = "transform";
+      }
+      gestureDragRef.current = {
+        kind,
+        direction,
+        width: window.innerWidth,
+      };
+    },
+    onSwipeMove: (info) => {
+      const drag = gestureDragRef.current;
+      if (!drag) return;
+      if (drag.kind === "drawer") {
+        const aside = sidebarAsideRef.current;
+        if (!aside) return;
+        const offset = Math.min(
+          0,
+          Math.max(-drag.width, info.deltaX - drag.width),
+        );
+        aside.style.transform = `translateX(${offset}px)`;
+        const overlay = sidebarOverlayRef.current;
+        if (overlay) {
+          overlay.style.opacity = String(
+            Math.max(0, (offset + drag.width) / drag.width),
+          );
+        }
+        return;
+      }
+      const wrapper = pageMotionRef.current;
+      if (wrapper) {
+        const dx =
+          drag.direction === "left"
+            ? Math.max(-drag.width, Math.min(0, info.deltaX))
+            : Math.min(drag.width, Math.max(0, info.deltaX));
+        wrapper.style.transform = `translateX(${dx}px)`;
+        wrapper.style.opacity = String(
+          Math.max(0.72, 1 - Math.abs(dx) / (drag.width * 2.2)),
+        );
+      }
+      const indicator = modeIndicatorRef.current;
+      if (indicator) {
+        const unit = indicator.getBoundingClientRect().width || 1;
+        const index = MODE_ORDER.indexOf(mode);
+        // Dragging content left brings in the next (right-hand) tab, so the
+        // indicator moves right by the same fraction of its own width.
+        const raw = index - info.deltaX / drag.width;
+        const clamped = Math.max(
+          0,
+          Math.min(MODE_ORDER.length - 1, raw),
+        );
+        indicator.style.transform = `translateX(${clamped * unit}px)`;
+      }
+    },
+    onSwipeEnd: (info) => {
+      const drag = gestureDragRef.current;
+      gestureDragRef.current = null;
+      if (!drag) return;
+      if (drag.kind === "drawer") {
+        const opening = info.committed && info.direction === "right";
+        if (opening) setSidebarOpen(true);
+        settleDrawerDrag(opening);
+        return;
+      }
+      const wrapper = pageMotionRef.current;
+      const indicator = modeIndicatorRef.current;
+      const currentIndex = MODE_ORDER.indexOf(mode);
+      const targetIndex =
+        currentIndex + (drag.direction === "left" ? 1 : -1);
+      const committed =
+        info.committed &&
+        targetIndex >= 0 &&
+        targetIndex < MODE_ORDER.length &&
+        !mediaBusy;
+      if (!committed) {
+        snapPageBack();
+        return;
+      }
+      const nextMode = MODE_ORDER[targetIndex];
+      if (wrapper) {
+        wrapper.style.transition =
+          "transform 140ms cubic-bezier(0.4, 0, 0.2, 1), opacity 140ms ease-out";
+        wrapper.style.transform = `translateX(${
+          drag.direction === "left" ? -drag.width : drag.width
+        }px)`;
+        wrapper.style.opacity = "0.55";
+      }
+      if (indicator) {
+        const unit = indicator.getBoundingClientRect().width || 1;
+        indicator.style.transition =
+          "transform 320ms cubic-bezier(0.22, 1, 0.36, 1)";
+        indicator.style.transform = `translateX(${targetIndex * unit}px)`;
+      }
+      clearSwipeTimer();
+      swipeTimerRef.current = window.setTimeout(() => {
+        swipeTimerRef.current = null;
         setSidebarOpen(false);
+        setPageEntry(drag.direction === "left" ? "from-right" : "from-left");
         setMode(nextMode);
-        return;
+        clearModeEntryTimer();
+        modeEntryTimerRef.current = window.setTimeout(() => {
+          modeEntryTimerRef.current = null;
+          setPageEntry(null);
+        }, 300);
+        clearSwipeTimer();
+        swipeTimerRef.current = window.setTimeout(() => {
+          swipeTimerRef.current = null;
+          if (indicator) {
+            indicator.style.removeProperty("transition");
+            indicator.style.removeProperty("will-change");
+          }
+        }, 120);
+      }, 130);
+    },
+    onSwipeCancel: () => {
+      const drag = gestureDragRef.current;
+      gestureDragRef.current = null;
+      if (!drag) return;
+      if (drag.kind === "drawer") {
+        settleDrawerDrag(false);
+      } else {
+        snapPageBack();
       }
-      const leftBand = Math.min(
-        96,
-        Math.max(56, Math.round(window.innerWidth * 0.2)),
-      );
-      const startedInLeftBand = startX - gestureInsets.left <= leftBand;
-      if (mode === "chat" || startedInLeftBand) {
-        setSidebarOpen(true);
-        return;
-      }
-      if (mediaBusy) return;
-      const previousMode = MODE_ORDER[currentIndex - 1];
-      if (!previousMode) return;
-      setSidebarOpen(false);
-      setMode(previousMode);
     },
   });
 
@@ -1829,6 +2086,8 @@ export default function ChatApp() {
         desktopDisabled={viewportLocked}
         updateAvailable={updateAvailable}
         gestureInsets={gestureInsets}
+        asideRef={sidebarAsideRef}
+        overlayRef={sidebarOverlayRef}
         onClose={() => setSidebarOpen(false)}
         onSelect={handleSelectConversation}
         onNewChat={handleNewChat}
@@ -1842,8 +2101,10 @@ export default function ChatApp() {
       />
 
       <main
-        {...mainSwipeHandlers}
-        className="relative flex min-w-0 flex-1 flex-col"
+        ref={mainRef}
+        className={`relative flex min-w-0 flex-1 flex-col${
+          !isDesktop ? " touch-pan-y" : ""
+        }`}
         aria-busy={busy || mediaBusy}
       >
         <TopBar
@@ -1862,8 +2123,20 @@ export default function ChatApp() {
           mode={mode}
           onChange={handleModeChange}
           disabled={mediaBusy}
+          indicatorRef={modeIndicatorRef}
         />
 
+        <div
+          ref={pageMotionRef}
+          key={mode}
+          className={`flex min-h-0 flex-1 flex-col ${
+            pageEntry === "from-right"
+              ? "lume-page-enter-from-right"
+              : pageEntry === "from-left"
+                ? "lume-page-enter-from-left"
+                : ""
+          }`}
+        >
         {mode === "chat" ? (
           <>
         {modelsError ? (
@@ -2020,6 +2293,7 @@ export default function ChatApp() {
             onMediaCreated={handleMediaCreated}
           />
         )}
+        </div>
       </main>
 
       <div className="sr-only" role="status" aria-live="polite">

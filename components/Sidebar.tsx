@@ -1,6 +1,12 @@
 "use client";
 
-import { useEffect, useState, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type RefObject,
+} from "react";
 import {
   Archive,
   Check,
@@ -23,7 +29,13 @@ import { clsx } from "clsx";
 
 import { LogoMark } from "@/components/Logo";
 import { useBackHandler } from "@/lib/client/back";
-import { useHorizontalSwipe, ZERO_GESTURE_INSETS, type GestureInsets } from "@/lib/client/use-swipe-gesture";
+import {
+  useHorizontalSwipe,
+  ZERO_GESTURE_INSETS,
+  type GestureInsets,
+  type SwipeEndInfo,
+  type SwipeInfo,
+} from "@/lib/client/use-swipe-gesture";
 import { useMediaQuery } from "@/lib/client/use-media-query";
 import type { Conversation, ConversationKind, Theme } from "@/lib/types";
 
@@ -39,6 +51,8 @@ interface SidebarProps {
   desktopDisabled?: boolean;
   updateAvailable?: boolean;
   gestureInsets?: GestureInsets;
+  asideRef?: RefObject<HTMLElement | null>;
+  overlayRef?: RefObject<HTMLButtonElement | null>;
   onClose: () => void;
   onSelect: (id: string) => void;
   onNewChat: () => void;
@@ -81,6 +95,8 @@ export function Sidebar({
   desktopDisabled = false,
   updateAvailable = false,
   gestureInsets = ZERO_GESTURE_INSETS,
+  asideRef,
+  overlayRef,
   onClose,
   onSelect,
   onNewChat,
@@ -94,6 +110,11 @@ export function Sidebar({
 }: SidebarProps) {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState("");
+  const localAsideRef = useRef<HTMLElement>(null);
+  const localOverlayRef = useRef<HTMLButtonElement>(null);
+  const sidebarAsideRef = asideRef ?? localAsideRef;
+  const sidebarOverlayRef = overlayRef ?? localOverlayRef;
+  const dragTimerRef = useRef<number | null>(null);
   const interactive = isDesktop || open;
   const systemDark = useMediaQuery("(prefers-color-scheme: dark)");
   const dark = theme === "dark" || (theme === "system" && systemDark);
@@ -114,17 +135,107 @@ export function Sidebar({
   })).filter((group) => group.items.length > 0);
 
   useBackHandler(onClose, !isDesktop && open);
-  const swipeHandlers = useHorizontalSwipe({
-    enabled: !isDesktop && open,
-    insets: gestureInsets,
-    onSwipe: ({ direction }) => {
-      if (direction === "left") onClose();
+  const drawerSwipeHandlers = {
+    onSwipeStart: () => {
+      const aside = sidebarAsideRef.current;
+      const overlay = sidebarOverlayRef.current;
+      if (dragTimerRef.current !== null) {
+        window.clearTimeout(dragTimerRef.current);
+        dragTimerRef.current = null;
+      }
+      if (aside) aside.style.transition = "none";
+      if (overlay) overlay.style.transition = "none";
     },
+    onSwipeMove: ({ deltaX }: SwipeInfo) => {
+      const aside = sidebarAsideRef.current;
+      const overlay = sidebarOverlayRef.current;
+      if (!aside) return;
+      const width = aside.offsetWidth || 288;
+      const offset = Math.min(0, Math.max(-width, deltaX));
+      aside.style.transform = `translateX(${offset}px)`;
+      if (overlay) {
+        overlay.style.opacity = String(Math.max(0, 1 + offset / width));
+      }
+    },
+    onSwipeEnd: ({ direction, committed }: SwipeEndInfo) => {
+      const aside = sidebarAsideRef.current;
+      const overlay = sidebarOverlayRef.current;
+      if (!aside) return;
+      const closing = committed && direction === "left";
+      if (dragTimerRef.current !== null) {
+        window.clearTimeout(dragTimerRef.current);
+      }
+      aside.style.transition =
+        "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)";
+      if (overlay) {
+        overlay.style.transition = "opacity 200ms ease-out";
+        overlay.style.opacity = closing ? "0" : "1";
+      }
+      if (closing) {
+        aside.style.transform = "translateX(-100%)";
+        onClose();
+      } else {
+        aside.style.transform = "translateX(0px)";
+      }
+      dragTimerRef.current = window.setTimeout(() => {
+        aside.style.removeProperty("transition");
+        aside.style.removeProperty("transform");
+        if (overlay) {
+          overlay.style.removeProperty("transition");
+          overlay.style.removeProperty("opacity");
+        }
+        dragTimerRef.current = null;
+      }, 240);
+    },
+    onSwipeCancel: () => {
+      const aside = sidebarAsideRef.current;
+      const overlay = sidebarOverlayRef.current;
+      if (!aside) return;
+      aside.style.transition =
+        "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)";
+      aside.style.transform = "translateX(0px)";
+      if (overlay) {
+        overlay.style.transition = "opacity 200ms ease-out";
+        overlay.style.opacity = "1";
+      }
+      if (dragTimerRef.current !== null) {
+        window.clearTimeout(dragTimerRef.current);
+      }
+      dragTimerRef.current = window.setTimeout(() => {
+        aside.style.removeProperty("transition");
+        aside.style.removeProperty("transform");
+        if (overlay) {
+          overlay.style.removeProperty("transition");
+          overlay.style.removeProperty("opacity");
+        }
+        dragTimerRef.current = null;
+      }, 240);
+    },
+  };
+  useHorizontalSwipe({
+    enabled: !isDesktop && open,
+    targetRef: sidebarAsideRef,
+    insets: gestureInsets,
+    ...drawerSwipeHandlers,
+  });
+  useHorizontalSwipe({
+    enabled: !isDesktop && open,
+    targetRef: sidebarOverlayRef,
+    insets: gestureInsets,
+    ...drawerSwipeHandlers,
   });
 
   useEffect(() => {
     setRenamingId(null);
   }, [activeId]);
+
+  useEffect(() => {
+    return () => {
+      if (dragTimerRef.current !== null) {
+        window.clearTimeout(dragTimerRef.current);
+      }
+    };
+  }, []);
 
   function beginRename(conversation: Conversation) {
     setRenamingId(conversation.id);
@@ -155,23 +266,30 @@ export function Sidebar({
 
   return (
     <>
-      {!isDesktop && open && (
+      {!isDesktop && (
         <button
+          ref={sidebarOverlayRef}
           type="button"
           aria-label="关闭会话列表"
           onClick={onClose}
-          className="fixed inset-0 z-30 bg-black/40 backdrop-blur-[1px] lg:hidden"
+          tabIndex={open ? 0 : -1}
+          aria-hidden={!open}
+          className={clsx(
+            "fixed inset-0 z-30 bg-black/40 backdrop-blur-[1px] transition-opacity duration-200 lg:hidden",
+            open ? "opacity-100" : "pointer-events-none opacity-0",
+          )}
         />
       )}
 
       <aside
+        ref={sidebarAsideRef}
         aria-label="会话侧栏"
-        {...swipeHandlers}
         aria-hidden={!interactive}
         inert={!interactive}
         className={clsx(
           "fixed inset-y-0 left-0 z-40 flex w-72 shrink-0 flex-col border-r border-line/80 bg-sidebar transition-transform duration-200 ease-out lg:static lg:z-auto lg:translate-x-0",
           open ? "translate-x-0" : "-translate-x-full",
+          !isDesktop && "touch-pan-y",
         )}
       >
         <div className="flex items-center justify-between px-4 pb-1 pt-5">

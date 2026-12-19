@@ -42,10 +42,12 @@
 
   html {
     -webkit-text-size-adjust: 100%;
+    overscroll-behavior: none;
   }
 
   body {
     margin: 0;
+    overscroll-behavior: none;
     color: rgb(var(--ink));
     background-color: rgb(var(--canvas));
     font-family:
@@ -288,6 +290,81 @@
   background-color: rgb(var(--surface));
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.8em;
+}
+
+@keyframes lume-page-enter-from-right {
+  from {
+    opacity: 0.4;
+    transform: translateX(100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes lume-page-enter-from-left {
+  from {
+    opacity: 0.4;
+    transform: translateX(-100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.lume-page-enter-from-right {
+  animation: lume-page-enter-from-right 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, opacity;
+}
+
+.lume-page-enter-from-left {
+  animation: lume-page-enter-from-left 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, opacity;
+}
+
+@keyframes lume-page-enter {
+  from {
+    opacity: 0.35;
+    transform: translateY(10px) scale(0.995);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.lume-page-enter {
+  animation: lume-page-enter 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes lume-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes lume-dialog-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+dialog[open] {
+  animation: lume-dialog-in 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+dialog[open]::backdrop {
+  animation: lume-dialog-backdrop-in 180ms ease-out;
 }
 
 @media (prefers-reduced-motion: reduce) {

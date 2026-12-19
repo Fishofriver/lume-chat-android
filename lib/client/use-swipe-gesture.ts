@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, type TouchEvent as ReactTouchEvent } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 
 export interface GestureInsets {
   left: number;
@@ -22,28 +22,38 @@ export interface SwipeInfo {
   startY: number;
   width: number;
   deltaX: number;
+  deltaY: number;
 }
 
-interface UseHorizontalSwipeOptions {
+export interface SwipeEndInfo extends SwipeInfo {
+  committed: boolean;
+  velocityX: number;
+}
+
+export interface UseHorizontalSwipeOptions {
   enabled: boolean;
+  targetRef: RefObject<HTMLElement | null>;
   insets?: GestureInsets;
+  /** Distance (px) needed to commit the swipe. */
   threshold?: number;
-  onSwipe: (info: SwipeInfo) => void;
+  /** A quick flick above this speed (px/ms) also commits. */
+  minVelocity?: number;
+  /** Axis-lock slop in px before deciding horizontal vs vertical. */
+  slop?: number;
+  onSwipeStart?: (info: SwipeInfo) => void;
+  onSwipeMove?: (info: SwipeInfo) => void;
+  onSwipeEnd?: (info: SwipeEndInfo) => void;
+  onSwipeCancel?: (info: SwipeInfo) => void;
 }
 
 const EXCLUDED_SELECTOR = [
   "input",
   "textarea",
-  "button",
-  "a",
   "select",
-  "label",
-  "summary",
   "video",
   "audio",
   "[contenteditable='true']",
   "[role='slider']",
-  "[role='tab']",
   "[role='dialog']",
   "[role='switch']",
   "[data-swipe-ignore]",
@@ -71,31 +81,67 @@ function shouldIgnoreTouch(target: EventTarget | null): boolean {
   return false;
 }
 
-type Axis = "none" | "x" | "y";
+interface ActiveSwipe {
+  startX: number;
+  startY: number;
+  width: number;
+  axis: "none" | "x" | "y";
+  lastX: number;
+  lastTime: number;
+  samples: { x: number; t: number }[];
+}
+
+function buildInfo(start: ActiveSwipe, dx: number, dy: number): SwipeInfo {
+  return {
+    direction: dx < 0 ? "left" : "right",
+    startX: start.startX,
+    startY: start.startY,
+    width: start.width,
+    deltaX: dx,
+    deltaY: dy,
+  };
+}
 
 export function useHorizontalSwipe({
   enabled,
+  targetRef,
   insets = ZERO_GESTURE_INSETS,
-  threshold = 56,
-  onSwipe,
+  threshold = 48,
+  minVelocity = 0.35,
+  slop = 6,
+  onSwipeStart,
+  onSwipeMove,
+  onSwipeEnd,
+  onSwipeCancel,
 }: UseHorizontalSwipeOptions) {
-  const startRef = useRef<{
-    x: number;
-    y: number;
-    axis: Axis;
-  } | null>(null);
+  const optionsRef = useRef<UseHorizontalSwipeOptions>({
+    enabled,
+    targetRef,
+    insets,
+    threshold,
+    minVelocity,
+    slop,
+    onSwipeStart,
+    onSwipeMove,
+    onSwipeEnd,
+    onSwipeCancel,
+  });
+  optionsRef.current = {
+    enabled,
+    targetRef,
+    insets,
+    threshold,
+    minVelocity,
+    slop,
+    onSwipeStart,
+    onSwipeMove,
+    onSwipeEnd,
+    onSwipeCancel,
+  };
+
+  const startRef = useRef<ActiveSwipe | null>(null);
   const suppressClickRef = useRef(false);
   const suppressTimerRef = useRef<number | null>(null);
-  const onSwipeRef = useRef(onSwipe);
-  const insetsRef = useRef(insets);
-
-  useEffect(() => {
-    onSwipeRef.current = onSwipe;
-  }, [onSwipe]);
-
-  useEffect(() => {
-    insetsRef.current = insets;
-  }, [insets]);
 
   useEffect(() => {
     function suppressClick(event: MouseEvent) {
@@ -114,58 +160,71 @@ export function useHorizontalSwipe({
     };
   }, []);
 
-  const onTouchStart = useCallback(
-    (event: ReactTouchEvent) => {
-      if (!enabled || event.touches.length !== 1) {
+  useEffect(() => {
+    const node = targetRef.current;
+    if (!enabled || !node) return;
+
+    function handleStart(event: TouchEvent) {
+      const opts = optionsRef.current;
+      startRef.current = null;
+      if (!opts.enabled || event.touches.length !== 1) return;
+      const touch = event.touches[0];
+      const edge = opts.insets ?? ZERO_GESTURE_INSETS;
+      // Leave the system gesture edge zones to Android's predictive back.
+      if (edge.left > 0 && touch.clientX < edge.left + 4) return;
+      if (edge.right > 0 && touch.clientX > window.innerWidth - edge.right - 4) {
+        return;
+      }
+      if (shouldIgnoreTouch(event.target)) return;
+      startRef.current = {
+        startX: touch.clientX,
+        startY: touch.clientY,
+        width: window.innerWidth,
+        axis: "none",
+        lastX: touch.clientX,
+        lastTime: performance.now(),
+        samples: [{ x: touch.clientX, t: performance.now() }],
+      };
+    }
+
+    function handleMove(event: TouchEvent) {
+      const start = startRef.current;
+      if (!start) return;
+      const opts = optionsRef.current;
+      if (event.touches.length !== 1) {
         startRef.current = null;
+        if (start.axis === "x") {
+          const touch = event.changedTouches[0] ?? event.touches[0];
+          if (touch) {
+            opts.onSwipeCancel?.(
+              buildInfo(start, touch.clientX - start.startX, touch.clientY - start.startY),
+            );
+          }
+        }
         return;
       }
       const touch = event.touches[0];
-      const edge = insetsRef.current;
-      // Leave the system gesture edge zones to Android's predictive back.
-      if (edge.left > 0 && touch.clientX < edge.left + 4) {
-        startRef.current = null;
-        return;
+      const dx = touch.clientX - start.startX;
+      const dy = touch.clientY - start.startY;
+      if (start.axis === "none") {
+        const slop = opts.slop ?? 6;
+        if (Math.abs(dx) < slop && Math.abs(dy) < slop) return;
+        start.axis = Math.abs(dx) > Math.abs(dy) * 1.1 ? "x" : "y";
+        if (start.axis === "y") return;
+        opts.onSwipeStart?.(buildInfo(start, dx, dy));
       }
-      if (edge.right > 0 && touch.clientX > window.innerWidth - edge.right - 4) {
-        startRef.current = null;
-        return;
-      }
-      if (shouldIgnoreTouch(event.target)) {
-        startRef.current = null;
-        return;
-      }
-      startRef.current = { x: touch.clientX, y: touch.clientY, axis: "none" };
-    },
-    [enabled],
-  );
-
-  const onTouchMove = useCallback((event: ReactTouchEvent) => {
-    const start = startRef.current;
-    if (!start) return;
-    if (event.touches.length !== 1) {
-      startRef.current = null;
-      return;
+      if (start.axis !== "x") return;
+      // Non-passive listener: keep the page from scrolling/sliding natively while
+      // we follow the finger.
+      if (event.cancelable) event.preventDefault();
+      start.lastX = touch.clientX;
+      start.lastTime = performance.now();
+      start.samples.push({ x: touch.clientX, t: start.lastTime });
+      if (start.samples.length > 6) start.samples.shift();
+      opts.onSwipeMove?.(buildInfo(start, dx, dy));
     }
-    const touch = event.touches[0];
-    const dx = touch.clientX - start.x;
-    const dy = touch.clientY - start.y;
-    if (start.axis === "none") {
-      if (Math.abs(dx) < 9 && Math.abs(dy) < 9) return;
-      start.axis = Math.abs(dx) > Math.abs(dy) * 1.25 ? "x" : "y";
-    }
-  }, []);
 
-  const finish = useCallback(
-    (event: ReactTouchEvent) => {
-      const start = startRef.current;
-      startRef.current = null;
-      if (!start || start.axis !== "x" || event.changedTouches.length === 0) {
-        return;
-      }
-      const touch = event.changedTouches[0];
-      const dx = touch.clientX - start.x;
-      if (Math.abs(dx) < threshold) return;
+    function suppressNextClick() {
       suppressClickRef.current = true;
       if (suppressTimerRef.current !== null) {
         window.clearTimeout(suppressTimerRef.current);
@@ -173,30 +232,67 @@ export function useHorizontalSwipe({
       suppressTimerRef.current = window.setTimeout(() => {
         suppressClickRef.current = false;
       }, 400);
-      onSwipeRef.current({
-        direction: dx < 0 ? "left" : "right",
-        startX: start.x,
-        startY: start.y,
-        width: window.innerWidth,
-        deltaX: dx,
-      });
-    },
-    [threshold],
-  );
+    }
 
-  const onTouchEnd = useCallback(
-    (event: ReactTouchEvent) => finish(event),
-    [finish],
-  );
+    function handleEnd(event: TouchEvent) {
+      const start = startRef.current;
+      startRef.current = null;
+      if (!start || start.axis !== "x") return;
+      const opts = optionsRef.current;
+      const touch = event.changedTouches[0];
+      if (!touch) return;
+      const dx = touch.clientX - start.startX;
+      const dy = touch.clientY - start.startY;
+      const now = performance.now();
+      const samples = [...start.samples, { x: touch.clientX, t: now }].filter(
+        (sample) => now - sample.t <= 140,
+      );
+      let velocityX = 0;
+      if (samples.length >= 2) {
+        const first = samples[0];
+        const last = samples[samples.length - 1];
+        const dt = last.t - first.t;
+        if (dt > 0) velocityX = (last.x - first.x) / dt;
+      }
+      const distance = Math.abs(dx);
+      const minVelocity = opts.minVelocity ?? 0.35;
+      const threshold = opts.threshold ?? 48;
+      const slop = opts.slop ?? 6;
+      const flick =
+        distance >= 14 &&
+        Math.abs(velocityX) >= minVelocity &&
+        velocityX * dx > 0;
+      const committed = distance >= threshold || flick;
+      if (distance > slop * 2 || committed) suppressNextClick();
+      const info = buildInfo(start, dx, dy);
+      opts.onSwipeEnd?.({ ...info, committed, velocityX });
+    }
 
-  const onTouchCancel = useCallback(() => {
-    startRef.current = null;
-  }, []);
+    function handleCancel(event: TouchEvent) {
+      const start = startRef.current;
+      startRef.current = null;
+      if (!start || start.axis !== "x") return;
+      const opts = optionsRef.current;
+      const touch = event.changedTouches[0];
+      if (touch) {
+        opts.onSwipeCancel?.(
+          buildInfo(start, touch.clientX - start.startX, touch.clientY - start.startY),
+        );
+      } else {
+        opts.onSwipeCancel?.(buildInfo(start, 0, 0));
+      }
+    }
 
-  return {
-    onTouchStart,
-    onTouchMove,
-    onTouchEnd,
-    onTouchCancel,
-  };
+    node.addEventListener("touchstart", handleStart, { passive: true });
+    node.addEventListener("touchmove", handleMove, { passive: false });
+    node.addEventListener("touchend", handleEnd, { passive: true });
+    node.addEventListener("touchcancel", handleCancel, { passive: true });
+    return () => {
+      node.removeEventListener("touchstart", handleStart);
+      node.removeEventListener("touchmove", handleMove);
+      node.removeEventListener("touchend", handleEnd);
+      node.removeEventListener("touchcancel", handleCancel);
+      startRef.current = null;
+    };
+  }, [enabled, targetRef]);
 }
