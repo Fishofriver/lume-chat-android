@@ -3,16 +3,22 @@ package com.lume.chat;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.database.Cursor;
+import android.net.Uri;
 import android.os.Build;
 import android.os.StatFs;
+import android.provider.OpenableColumns;
 import android.system.Os;
 import android.util.Base64;
+
+import androidx.activity.result.ActivityResult;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 import org.json.JSONArray;
@@ -1039,14 +1045,116 @@ public class LumeExtensionsPlugin extends Plugin {
         call.setKeepAlive(true);
         executor.execute(() -> {
             File temp = null;
-            File staging = null;
-            String id = null;
             try {
                 downloadsDir().mkdirs();
                 temp = new File(downloadsDir(), "local-" + UUID.randomUUID() + ".zip");
                 try (FileOutputStream out = new FileOutputStream(temp)) {
                     out.write(bytes);
                 }
+                performLocalInstall(call, temp, localSha256);
+            } catch (Exception error) {
+                call.reject(messageOf(error));
+            } finally {
+                if (temp != null) temp.delete();
+                try {
+                    call.setKeepAlive(false);
+                } catch (Exception ignored) {
+                }
+            }
+        });
+    }
+
+    @PluginMethod
+    public void pickLocalPlugin(PluginCall call) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            intent.putExtra(
+                Intent.EXTRA_MIME_TYPES,
+                new String[] {
+                    "application/zip",
+                    "application/x-zip-compressed",
+                    "application/x-zip",
+                    "application/octet-stream",
+                }
+            );
+            startActivityForResult(call, intent, "pickLocalPluginResult");
+        } catch (Exception error) {
+            call.reject("无法打开文件选择器：" + messageOf(error));
+        }
+    }
+
+    @ActivityCallback
+    private void pickLocalPluginResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result == null || result.getResultCode() != Activity.RESULT_OK) {
+            call.reject("已取消选择插件包");
+            return;
+        }
+        Intent data = result.getData();
+        final Uri uri = data != null ? data.getData() : null;
+        if (uri == null) {
+            call.reject("未选择插件包文件");
+            return;
+        }
+        String pickedName = "本地插件包";
+        try (
+            Cursor cursor = getContext()
+                .getContentResolver()
+                .query(uri, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)
+        ) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (index >= 0) {
+                    String value = cursor.getString(index);
+                    if (value != null && !value.isEmpty()) pickedName = value;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        final String fileName = pickedName;
+        call.setKeepAlive(true);
+        executor.execute(() -> {
+            File temp = null;
+            try {
+                if (!fileName.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+                    throw new IOException("请选择 .zip 格式的本地插件包。");
+                }
+                downloadsDir().mkdirs();
+                temp = new File(downloadsDir(), "local-" + UUID.randomUUID() + ".zip");
+                long total = 0;
+                byte[] buffer = new byte[128 * 1024];
+                try (
+                    InputStream in = getContext().getContentResolver().openInputStream(uri);
+                    OutputStream out = new FileOutputStream(temp)
+                ) {
+                    if (in == null) throw new IOException("无法读取所选插件包。");
+                    int read;
+                    while ((read = in.read(buffer)) > 0) {
+                        total += read;
+                        if (total > MAX_PACKAGE_BYTES) throw new IOException("插件包过大，超过 600 MB 限制");
+                        out.write(buffer, 0, read);
+                    }
+                }
+                if (total == 0) throw new IOException("插件包为空。");
+                performLocalInstall(call, temp, toHex(sha256(temp)));
+            } catch (Exception error) {
+                call.reject(messageOf(error));
+            } finally {
+                if (temp != null) temp.delete();
+                try {
+                    call.setKeepAlive(false);
+                } catch (Exception ignored) {
+                }
+            }
+        });
+    }
+
+    private void performLocalInstall(PluginCall call, File temp, String localSha256) {
+            File staging = null;
+            String id = null;
+            try {
                 JSONObject manifest = null;
                 try (ZipInputStream zip = new ZipInputStream(new FileInputStream(temp))) {
                     ZipEntry entry;
@@ -1100,7 +1208,7 @@ public class LumeExtensionsPlugin extends Plugin {
                 long oldSize = current.isDirectory() ? dirSize(current) : 0;
                 StatFs stat = new StatFs(pluginsRoot().getAbsolutePath());
                 long free = stat.getAvailableBytes();
-                long need = bytes.length + installedSize + oldSize + MIN_FREE_BYTES;
+                long need = temp.length() + installedSize + oldSize + MIN_FREE_BYTES;
                 if (free < need) {
                     throw new IOException("存储空间不足（需要约 " + ((need + 1024 * 1024 - 1) / (1024 * 1024)) + " MB）");
                 }
@@ -1177,15 +1285,9 @@ public class LumeExtensionsPlugin extends Plugin {
                 if (staging != null) deleteRecursive(staging);
                 call.reject(messageOf(error));
             } finally {
-                if (temp != null) temp.delete();
                 if (id != null) installing.remove(id);
                 stopTaskNotification();
-                try {
-                    call.setKeepAlive(false);
-                } catch (Exception ignored) {
-                }
             }
-        });
     }
 
     @PluginMethod

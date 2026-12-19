@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Boxes,
   CheckCircle2,
@@ -84,7 +84,6 @@ export function PluginsPage({ onClose, zIndex }: PluginsPageProps) {
   const [autoUpdate, setAutoUpdate] = useState(false);
   const [localInstallBusy, setLocalInstallBusy] = useState(false);
   const [diagnosticsBusy, setDiagnosticsBusy] = useState(false);
-  const localZipRef = useRef<HTMLInputElement>(null);
   const autoUpdateRef = useRef(false);
   const aliveRef = useRef(true);
 
@@ -399,32 +398,12 @@ export function PluginsPage({ onClose, zIndex }: PluginsPageProps) {
     logAudit("plugin", enabled ? "开启插件自动更新" : "关闭插件自动更新", "info");
   }
 
-  async function handleLocalZipChange(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
-    if (!/\.zip$/i.test(file.name)) {
-      setActionError("请选择 .zip 格式的本地插件包。");
-      return;
-    }
-    if (file.size > 600 * 1024 * 1024) {
-      setActionError("本地插件包超过 600 MB，无法安装。");
-      return;
-    }
+  async function handlePickLocalPlugin() {
     setLocalInstallBusy(true);
     setActionError("");
     setNotice("");
     try {
-      const dataBase64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result ?? ""));
-        reader.onerror = () => reject(new Error("读取本地插件包失败。"));
-        reader.readAsDataURL(file);
-      });
-      const result = await LumeExtensions.installLocalPlugin({
-        fileName: file.name,
-        dataBase64,
-      });
+      const result = await LumeExtensions.pickLocalPlugin();
       if (!aliveRef.current) return;
       setNotice(
         `已安装本地插件「${result.installed?.name || ""}」v${result.installed?.version || ""}`,
@@ -433,13 +412,13 @@ export function PluginsPage({ onClose, zIndex }: PluginsPageProps) {
         "plugin",
         "安装本地插件包",
         "allowed",
-        `${file.name} → ${result.installed?.id || ""} v${result.installed?.version || ""}`,
+        `${result.installed?.id || ""} v${result.installed?.version || ""}`,
       );
       await refreshLocal();
     } catch (error) {
       const message = describeExtensionError(error);
       if (aliveRef.current) setActionError(message);
-      logAudit("plugin", "安装本地插件包", "error", `${file.name}: ${message}`);
+      logAudit("plugin", "安装本地插件包", "error", message);
     } finally {
       if (aliveRef.current) setLocalInstallBusy(false);
     }
@@ -618,17 +597,9 @@ export function PluginsPage({ onClose, zIndex }: PluginsPageProps) {
             </button>
           </div>
           <div className="mt-3 flex flex-wrap gap-2">
-            <input
-              ref={localZipRef}
-              id="lume-local-plugin-file"
-              type="file"
-              accept=".zip,application/zip"
-              className="hidden"
-              onChange={(event) => void handleLocalZipChange(event)}
-            />
             <button
               type="button"
-              onClick={() => localZipRef.current?.click()}
+              onClick={() => void handlePickLocalPlugin()}
               disabled={localInstallBusy || Boolean(busyId)}
               className="inline-flex items-center gap-1.5 rounded-xl border border-line px-3 py-1.5 text-xs font-medium text-ink transition hover:bg-black/5 disabled:opacity-50 dark:hover:bg-white/[0.07]"
             >

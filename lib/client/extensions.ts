@@ -104,6 +104,7 @@ interface LumeExtensionsPlugin {
   }): Promise<{ installed: InstalledPlugin }>;
   cancelInstall(options: { id: string }): Promise<{ cancelled: boolean }>;
   installLocalPlugin(options: { fileName?: string; dataBase64: string }): Promise<{ installed: InstalledPlugin }>;
+  pickLocalPlugin(): Promise<{ installed: InstalledPlugin }>;
   listInstalled(): Promise<{ plugins: InstalledPlugin[] }>;
   uninstallPlugin(options: { id: string }): Promise<{ removed: boolean }>;
   rollbackPlugin(options: { id: string }): Promise<InstalledPlugin>;
