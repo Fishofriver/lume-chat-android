@@ -37,6 +37,8 @@ interface FullScreenPageProps {
   zIndex?: number;
   /** When provided, the page does not attach its own swipe listener; inner content drives it via this ref. */
   pageSwipeRef?: RefObject<PageSwipeController | null>;
+  /** Optional ref to the full-height scroll container, for pages that attach their own swipe listener. */
+  bodyRef?: RefObject<HTMLDivElement | null>;
   swipeBack?: boolean;
 }
 
@@ -52,6 +54,7 @@ export function FullScreenPage({
   right,
   zIndex = 60,
   pageSwipeRef,
+  bodyRef,
   swipeBack = true,
 }: FullScreenPageProps) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -74,7 +77,9 @@ export function FullScreenPage({
     root.style.removeProperty("transition");
     root.style.removeProperty("will-change");
     root.style.removeProperty("transform");
-    root.style.removeProperty("animation");
+    // Keep the entrance CSS animation disabled once inline drag/closing styles
+    // take over; removing this property would replay the entrance keyframes.
+    root.style.animation = "none";
     root.style.removeProperty("opacity");
   };
 
@@ -84,7 +89,7 @@ export function FullScreenPage({
       done?.();
       return;
     }
-    root.style.removeProperty("animation");
+    root.style.animation = "none";
     root.style.opacity = "1";
     root.style.willChange = "transform";
     if (duration <= 0) {
@@ -268,7 +273,9 @@ export function FullScreenPage({
         </h1>
         {right ? <div className="flex shrink-0 items-center gap-1">{right}</div> : null}
       </header>
-      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">{children}</div>
+      <div ref={bodyRef} className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+        {children}
+      </div>
     </div>
   );
 }

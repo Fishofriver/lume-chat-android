@@ -184,6 +184,7 @@ export function SettingsPage({
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const indicatorRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const pageSwipeRef = useRef<PageSwipeController | null>(null);
   const dragModeRef = useRef<"tabs" | "page" | null>(null);
   const tabDragRef = useRef<{
@@ -635,17 +636,7 @@ export function SettingsPage({
 
   useHorizontalSwipe({
     enabled: true,
-    targetRef: contentRef,
-    insets: gestureInsets,
-    threshold: 48,
-    onSwipeStart: handleTabSwipeStart,
-    onSwipeMove: handleTabSwipeMove,
-    onSwipeEnd: handleTabSwipeEnd,
-    onSwipeCancel: handleTabSwipeCancel,
-  });
-  useHorizontalSwipe({
-    enabled: true,
-    targetRef: tabScrollRef,
+    targetRef: bodyRef,
     insets: gestureInsets,
     threshold: 48,
     onSwipeStart: handleTabSwipeStart,
@@ -660,6 +651,7 @@ export function SettingsPage({
       onClose={onClose}
       zIndex={zIndex}
       pageSwipeRef={pageSwipeRef}
+      bodyRef={bodyRef}
       swipeBack
     >
       <div className="sticky top-0 z-10 border-b border-line/70 bg-canvas/95 backdrop-blur">
