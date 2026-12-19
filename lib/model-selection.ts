@@ -1,10 +1,11 @@
-import type { ProviderModelGroup } from "@/lib/types";
+import type { ModelCapabilities, ProviderModelGroup } from "@/lib/types";
 
 export interface SelectedModel {
   providerId: string;
   providerName: string;
   model: string;
   modelLabel: string;
+  capabilities?: ModelCapabilities;
 }
 
 export function modelSelectionValue(providerId: string, model: string): string {
@@ -40,6 +41,7 @@ export function findSelectedModel(
     providerName: provider.name,
     model: selectedModel.id,
     modelLabel: selectedModel.label,
+    ...(selectedModel.capabilities ? { capabilities: selectedModel.capabilities } : {}),
   };
 }
 

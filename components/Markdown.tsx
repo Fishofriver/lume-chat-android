@@ -27,7 +27,7 @@ import remarkMath from "remark-math";
 
 import { copyText } from "@/lib/client/storage";
 import { useBackHandler } from "@/lib/client/back";
-import { normalizeMathDelimiters } from "@/lib/markdown-math";
+import { normalizeMarkdownContent } from "@/lib/markdown-math";
 
 const sanitizeSchema = {
   ...defaultSchema,
@@ -138,7 +138,7 @@ export const Markdown = memo(function Markdown({
   content: string;
   className?: string;
 }) {
-  const normalizedContent = normalizeMathDelimiters(content);
+  const normalizedContent = normalizeMarkdownContent(content);
   const [preview, setPreview] = useState<{ src: string; alt: string } | null>(null);
   useBackHandler(() => {
     setPreview(null);

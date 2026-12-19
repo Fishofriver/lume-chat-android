@@ -20,7 +20,8 @@ import {
   type UpstreamMessage,
 } from "@/lib/client/upstream";
 import { isChatModel } from "@/lib/media-catalog";
-import type { ApiChatMessage } from "@/lib/types";
+import { modelSupportsVision } from "@/lib/client/model-capabilities";
+import type { ApiChatMessage, ModelOption } from "@/lib/types";
 
 const MAX_ATTACHMENTS_PER_MESSAGE = 8;
 const MAX_IMAGES = 6;
@@ -44,14 +45,12 @@ const TEXT_EXTENSIONS: Record<string, string> = {
 };
 const DOCUMENT_EXTENSIONS = new Set(["pdf", "docx", "xlsx", "pptx"]);
 
-const VISION_ID_PATTERN =
-  /(?:^|[\/_.-])(?:gpt-4o|gpt-4\.1|gpt-4\.5|gpt-5|gpt-6|grok-3|grok-4|qwen[^/]*vl|qwen3-omni|gemini|claude-(?:3|4)|glm-[^/]*v|pixtral|llava|vision)/i;
-
 const VISION_PRIORITY: RegExp[] = [
   /Qwen3-VL-32B-Instruct/i,
   /Qwen3-VL-8B-Instruct/i,
   /Qwen3-VL/i,
   /Qwen3-Omni/i,
+  /deepseek[^/]*(?:v4|flash|vl|vision)/i,
   /gpt-6/i,
   /gpt-5/i,
   /gpt-4o/i,
@@ -213,8 +212,8 @@ async function loadAttachment(id: string): Promise<AttachmentBytes> {
   }
 }
 
-function isVisionModelId(id: string): boolean {
-  return isChatModel(id) && VISION_ID_PATTERN.test(id);
+function modelVisionCapable(model: ModelOption): boolean {
+  return isChatModel(model.id) && modelSupportsVision(model.id, model.label, model.capabilities);
 }
 
 function currentVisionChoice(
@@ -222,12 +221,13 @@ function currentVisionChoice(
   providerId: string | undefined,
   modelId: string | undefined,
 ): VisionChoice | null {
-  if (!providerId || !modelId || !isVisionModelId(modelId)) return null;
+  if (!providerId || !modelId) return null;
   const provider = providers.find((item) => item.id === providerId);
   if (!provider || provider.apiStyle !== "chat" || !provider.apiKey.trim()) {
     return null;
   }
-  if (!provider.models.some((item) => item.id === modelId)) return null;
+  const model = provider.models.find((item) => item.id === modelId);
+  if (!model || !modelVisionCapable(model)) return null;
   return { provider, model: modelId };
 }
 
@@ -239,18 +239,22 @@ function findVisionChoice(
   const available = providers.filter(
     (provider) => provider.apiStyle === "chat" && provider.apiKey.trim(),
   );
+  const current = currentVisionChoice(providers, providerId, modelId);
+  if (current) return current;
   for (const pattern of VISION_PRIORITY) {
     for (const provider of available) {
       const model = provider.models.find(
         (item) =>
-          pattern.test(item.id) &&
-          isChatModel(item.id) &&
-          VISION_ID_PATTERN.test(item.id),
+          pattern.test(`${item.id} ${item.label}`) && modelVisionCapable(item),
       );
       if (model) return { provider, model: model.id };
     }
   }
-  return currentVisionChoice(providers, providerId, modelId);
+  for (const provider of available) {
+    const model = provider.models.find((item) => modelVisionCapable(item));
+    if (model) return { provider, model: model.id };
+  }
+  return null;
 }
 
 function findAsrModel(providers: StoredProvider[]): VisionChoice | null {
@@ -515,6 +519,8 @@ async function extractDocument(
 export interface AttachmentEnrichmentOptions {
   providerId?: string;
   model?: string;
+  /** Explicit vision capability of the current model; overrides heuristics. */
+  vision?: boolean;
   signal?: AbortSignal;
 }
 
@@ -541,7 +547,20 @@ export async function enrichChatMessages(
   const notes: string[][] = messages.map(() => []);
   let textBudget = MAX_TEXT_BUDGET;
   let imageBudget = MAX_IMAGES;
-  const currentVision = Boolean(options.model && isVisionModelId(options.model));
+  const currentModel = options.providerId && options.model
+    ? providers
+        .find((provider) => provider.id === options.providerId)
+        ?.models.find((model) => model.id === options.model)
+    : undefined;
+  const currentVision = Boolean(
+    options.model &&
+      (options.vision ??
+        modelSupportsVision(
+          options.model,
+          currentModel?.label,
+          currentModel?.capabilities,
+        )),
+  );
   const visionChoice = findVisionChoice(
     providers,
     options.providerId,

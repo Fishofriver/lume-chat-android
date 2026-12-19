@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { normalizeMathDelimiters } from "@/lib/markdown-math";
+import { normalizeMarkdownContent, normalizeMathDelimiters } from "@/lib/markdown-math";
 
 describe("normalizeMathDelimiters", () => {
   it("leaves plain text alone", () => {
@@ -41,9 +41,14 @@ describe("normalizeMathDelimiters", () => {
     );
   });
 
-  it("turns unmatched left/right bars into empty delimiters", () => {
-    expect(normalizeMathDelimiters("$\\left| x$")).toBe("$\\left. x$");
-    expect(normalizeMathDelimiters("$x \\right|$")).toBe("$x \\right.$");
+  it("removes unmatched left/right bar delimiters completely", () => {
+    expect(normalizeMathDelimiters("$\\left| x$")).toBe("$ x$");
+    expect(normalizeMathDelimiters("$x \\right|$")).toBe("$x $");
+    expect(
+      normalizeMathDelimiters(
+        "$\\left| x + | y \\right|$",
+      ),
+    ).toBe("$\\left| x +  y \\right|$");
   });
 
   it("does not rewrite formulas inside protected code", () => {
@@ -51,5 +56,37 @@ describe("normalizeMathDelimiters", () => {
     const result = normalizeMathDelimiters(source);
     expect(result).toContain("`$| x$`");
     expect(result).not.toBe(source);
+  });
+
+  it("handles LaTeX norm bars with prefix macros", () => {
+    expect(normalizeMathDelimiters("$|x| + |$")).toBe("$|x| + $");
+    expect(normalizeMathDelimiters("$\\left\\lvert x \\right\\rvert$")).toBe(
+      "$\\left\\lvert x \\right\\rvert$",
+    );
+    expect(normalizeMathDelimiters("$\\lVert x \\rVert$")).toBe(
+      "$\\lVert x \\rVert$",
+    );
+    expect(normalizeMathDelimiters("$\\bigl| x \\bigr|$")).toBe(
+      "$\\bigl| x \\bigr|$",
+    );
+    expect(normalizeMathDelimiters("$\\varepsilon = \\frac{\\mu_0 I v}{2\\pi} | \\ln \\frac{a+b}{a}$")).toBe(
+      "$\\varepsilon = \\frac{\\mu_0 I v}{2\\pi}  \\ln \\frac{a+b}{a}$",
+    );
+  });
+});
+
+describe("normalizeMarkdownContent", () => {
+  it("separates a closing bold marker from following CJK text after punctuation", () => {
+    expect(normalizeMarkdownContent("**答案：**金属杆 CD 的感应电动势大小")).toBe(
+      "**答案：** 金属杆 CD 的感应电动势大小",
+    );
+    expect(normalizeMarkdownContent("这是**重点：**内容")).toBe(
+      "这是**重点：** 内容",
+    );
+  });
+
+  it("does not change bold markers inside protected code or math", () => {
+    expect(normalizeMarkdownContent("`**答案：**金属`")).toBe("`**答案：**金属`");
+    expect(normalizeMarkdownContent("$**答案：**金属$")).toBe("$**答案：**金属$");
   });
 });

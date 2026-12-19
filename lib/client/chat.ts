@@ -2,7 +2,9 @@ import type { PluginListenerHandle } from "@capacitor/core";
 
 import { enrichChatMessages } from "@/lib/client/attachments";
 import { CLIENT_CONFIG } from "@/lib/client/config";
+import { adaptChatHistory } from "@/lib/client/history-adapt";
 import { LumeHttp, newRequestId, type NativeStreamResult } from "@/lib/client/http";
+import { resolveModelCapabilities } from "@/lib/client/model-capabilities";
 import { resolveChatProvider } from "@/lib/client/providers";
 import {
   buildUpstreamBody,
@@ -163,13 +165,32 @@ export async function streamChat(
     return { ok: false, error: "最后一条消息必须来自用户" };
   }
 
+  const resolved = await resolveChatProvider(request.providerId, model);
+  if (!resolved.provider) {
+    return {
+      ok: false,
+      error: resolved.message || "请先在设置里添加服务商和可用模型。",
+    };
+  }
+  const provider = resolved.provider;
+  const modelMeta = provider.models.find((item) => item.id === model);
+  const capabilities = resolveModelCapabilities(
+    model,
+    modelMeta?.label,
+    modelMeta?.capabilities,
+  );
+
   let messages: UpstreamMessage[];
   try {
-    messages = await enrichChatMessages(checked, {
-      providerId: request.providerId,
-      model,
-      signal: options.signal,
-    });
+    messages = await enrichChatMessages(
+      adaptChatHistory(checked, { tools: capabilities.tools }),
+      {
+        providerId: request.providerId,
+        model,
+        vision: capabilities.vision,
+        signal: options.signal,
+      },
+    );
   } catch (error) {
     if (options.signal?.aborted) {
       return { ok: false, error: "请求已取消。", cancelled: true };
@@ -180,15 +201,6 @@ export async function streamChat(
         error instanceof Error ? error.message : "附件处理失败，请稍后重试。",
     };
   }
-
-  const resolved = await resolveChatProvider(request.providerId, model);
-  if (!resolved.provider) {
-    return {
-      ok: false,
-      error: resolved.message || "请先在设置里添加服务商和可用模型。",
-    };
-  }
-  const provider = resolved.provider;
 
   const temperature =
     typeof request.temperature === "number" &&
@@ -208,8 +220,8 @@ export async function streamChat(
     systemPrompt,
     temperature,
     CLIENT_CONFIG.maxOutputTokens,
-    request.tools,
-    request.reasoningEffort,
+    capabilities.tools ? request.tools : undefined,
+    capabilities.reasoning ? request.reasoningEffort : undefined,
   );
   const requestId = newRequestId("chat");
   let buffer = "";

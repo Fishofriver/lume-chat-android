@@ -29,6 +29,11 @@ import { TopBar } from "@/components/TopBar";
 import { APP_VERSION } from "@/lib/client/app-info";
 import { streamChat } from "@/lib/client/chat";
 import { CLIENT_CONFIG } from "@/lib/client/config";
+import {
+  installDiagnosticListeners,
+  logDiagnostic,
+  logDiagnosticError,
+} from "@/lib/client/diagnostics";
 import { registerEphemeralAttachment, unregisterEphemeralAttachment } from "@/lib/client/attachments";
 import {
   createConversationOfKind,
@@ -82,8 +87,11 @@ import {
 } from "@/lib/client/use-swipe-gesture";
 import { findSelectedModel, firstSelection } from "@/lib/model-selection";
 import {
+  modelSupportsReasoning,
+  resolveModelCapabilities,
+} from "@/lib/client/model-capabilities";
+import {
   isReasoningEffort,
-  modelSupportsReasoningEffort,
   REASONING_EFFORT_OPTIONS,
 } from "@/lib/reasoning";
 import {
@@ -300,7 +308,11 @@ export default function ChatApp() {
   );
   const reasoningEffort = settings.reasoningEffort ?? "auto";
   const reasoningSupported = selectedModel
-    ? modelSupportsReasoningEffort(selectedModel.model, selectedModel.modelLabel)
+    ? modelSupportsReasoning(
+        selectedModel.model,
+        selectedModel.modelLabel,
+        selectedModel.capabilities,
+      )
     : false;
 
   // --- local persistence ---------------------------------------------------
@@ -470,7 +482,9 @@ export default function ChatApp() {
     try {
       setModelsInfo(getModelsResponse());
     } catch (error) {
-      setModelsError(error instanceof Error ? error.message : "无法读取模型列表。");
+      const message = error instanceof Error ? error.message : "无法读取模型列表。";
+      logDiagnosticError("models", error);
+      setModelsError(message);
     } finally {
       setModelsLoading(false);
     }
@@ -482,7 +496,9 @@ export default function ChatApp() {
     try {
       setMediaInfo(getMediaModelsResponse());
     } catch (error) {
-      setMediaError(error instanceof Error ? error.message : "无法读取媒体模型列表。");
+      const message = error instanceof Error ? error.message : "无法读取媒体模型列表。";
+      logDiagnosticError("media-models", error);
+      setMediaError(message);
     } finally {
       setMediaLoading(false);
     }
@@ -491,6 +507,8 @@ export default function ChatApp() {
   useEffect(() => {
     if (hydrated) void refreshModels();
   }, [hydrated, refreshModels]);
+
+  useEffect(() => installDiagnosticListeners(), []);
 
   useEffect(() => {
     if (hydrated) void refreshMediaModels();
@@ -621,7 +639,21 @@ export default function ChatApp() {
       replyStyle: settings.replyStyle,
       skill: triggered?.skill ?? null,
     });
-    return { providerId, model, systemPrompt, skill: triggered?.skill ?? null };
+    const targetModel = modelsInfo
+      ? findSelectedModel(modelsInfo.providers, providerId, model)
+      : null;
+    const capabilities = resolveModelCapabilities(
+      model,
+      targetModel?.modelLabel,
+      targetModel?.capabilities,
+    );
+    return {
+      providerId,
+      model,
+      systemPrompt,
+      skill: triggered?.skill ?? null,
+      capabilities,
+    };
   }
 
   function answerPermission(decision: "once" | "turn" | "deny") {
@@ -668,11 +700,17 @@ export default function ChatApp() {
     conversationId: string,
     assistantId: string,
     apiMessages: ApiChatMessage[],
-    overrides?: { providerId: string; model: string; systemPrompt: string },
+    overrides?: {
+      providerId: string;
+      model: string;
+      systemPrompt: string;
+      capabilities?: ReturnType<typeof resolveModelCapabilities>;
+    },
   ) {
     const providerId = overrides?.providerId || (selectedModel?.providerId ?? "");
     const model = overrides?.model || (selectedModel?.model ?? "");
     if (!sessionId || !modelsInfo?.configured || !providerId || !model) {
+      logDiagnostic("warn", "chat", "No configured model is available for generation.");
       patchMessage(conversationId, assistantId, (message) => ({
         ...message,
         status: "error",
@@ -693,7 +731,11 @@ export default function ChatApp() {
         ? settings.chatIdleTimeoutSec
         : CLIENT_CONFIG.chatIdleTimeoutMs / 1000;
     const baseSystemPrompt = overrides?.systemPrompt ?? settings.systemPrompt;
-    const tools = getToolDefinitions();
+    const capabilities =
+      overrides?.capabilities ??
+      resolveModelCapabilities(model, selectedModel?.modelLabel, selectedModel?.capabilities);
+    const toolsSupportedHere = capabilities.tools;
+    const tools = toolsSupportedHere ? getToolDefinitions() : [];
     const history: ApiChatMessage[] = [...apiMessages];
     let received = "";
     let receivedReasoning = "";
@@ -708,9 +750,13 @@ export default function ChatApp() {
         setLiveStatus(step === 0 ? "正在生成回复。" : "正在继续回答。");
         const systemPrompt = [
           baseSystemPrompt,
-          fallbackMode
-            ? buildFallbackToolInstruction(directories)
-            : buildToolSystemPrompt(directories),
+          ...(toolsSupportedHere
+            ? [
+                fallbackMode
+                  ? buildFallbackToolInstruction(directories)
+                  : buildToolSystemPrompt(directories),
+              ]
+            : []),
         ]
           .filter((part) => part && part.trim())
           .join("\n\n");
@@ -722,8 +768,8 @@ export default function ChatApp() {
             temperature:
               settings.temperature ?? modelsInfo.defaults.temperature,
             systemPrompt,
-            tools: fallbackMode ? undefined : tools,
-            reasoningEffort,
+            tools: toolsSupportedHere && !fallbackMode ? tools : undefined,
+            reasoningEffort: capabilities.reasoning ? reasoningEffort : undefined,
           },
           {
             signal: controller.signal,
@@ -765,8 +811,15 @@ export default function ChatApp() {
         if (
           !result.ok &&
           !fallbackMode &&
+          toolsSupportedHere &&
           isToolProtocolError(result.error, result.status)
         ) {
+          logDiagnostic(
+            "warn",
+            "chat",
+            "Native tool protocol rejected; retrying with text tool instructions.",
+            `provider=${providerId} model=${model} status=${result.status ?? ""}\n${result.error ?? ""}`,
+          );
           fallbackMode = true;
           if (stepText) {
             patchMessage(conversationId, assistantId, (message) => ({
@@ -782,6 +835,12 @@ export default function ChatApp() {
           continue;
         }
         if (!result.ok) {
+          logDiagnostic(
+            "error",
+            "chat",
+            result.error ?? "生成失败。",
+            `provider=${providerId} model=${model} status=${result.status ?? ""}`,
+          );
           patchMessage(conversationId, assistantId, (message) => ({
             ...message,
             status: "error",
@@ -792,8 +851,8 @@ export default function ChatApp() {
           return;
         }
 
-        let calls = result.toolCalls ?? [];
-        if (calls.length === 0 && stepText.includes("<lume-tool>")) {
+        let calls = toolsSupportedHere ? (result.toolCalls ?? []) : [];
+        if (calls.length === 0 && toolsSupportedHere && stepText.includes("<lume-tool>")) {
           const parsedFallback = extractFallbackToolCalls(stepText);
           if (parsedFallback) {
             calls = parsedFallback.calls;
@@ -1036,6 +1095,14 @@ export default function ChatApp() {
             error: outcome.error,
             finishedAt: Date.now(),
           });
+          if (!outcome.ok && outcome.error !== "已取消") {
+            logDiagnostic(
+              "warn",
+              "tool",
+              `${call.name}: ${outcome.error ?? "执行失败"}`,
+              `provider=${providerId} model=${model}`,
+            );
+          }
           history.push({
             role: "tool",
             content: outcome.resultText || outcome.error || "(无输出)",
@@ -1064,6 +1131,13 @@ export default function ChatApp() {
       }
     } catch (error) {
       if (!isCurrent()) return;
+      if (!controller.signal.aborted) {
+        logDiagnosticError(
+          "chat",
+          error,
+          `provider=${providerId} model=${model} conversation=${conversationId}`,
+        );
+      }
       if (controller.signal.aborted) {
         patchMessage(conversationId, assistantId, (message) => ({
           ...message,
@@ -1709,7 +1783,21 @@ export default function ChatApp() {
   }
 
   function handleModelChange(providerId: string, model: string) {
+    if (providerId === settings.providerId && model === settings.model) return;
+    logDiagnostic(
+      "info",
+      "model",
+      `Model switch: ${settings.providerId}/${settings.model} -> ${providerId}/${model}`,
+    );
+    cancelActiveForModelSwitch();
     setSettings((previous) => ({ ...previous, providerId, model }));
+  }
+
+  function cancelActiveForModelSwitch() {
+    if (!abortRef.current) return;
+    logDiagnostic("info", "model", "Active generation cancelled due to model switch.");
+    turnAllowedRef.current.clear();
+    abortRef.current.abort();
   }
 
   function pushPage(next: OverlayPage, group?: SettingsGroup) {
@@ -1775,6 +1863,17 @@ export default function ChatApp() {
   }
 
   function handleSettingsChange(patch: Partial<Settings>) {
+    const modelChanged =
+      (patch.providerId !== undefined && patch.providerId !== settings.providerId) ||
+      (patch.model !== undefined && patch.model !== settings.model);
+    if (modelChanged) {
+      logDiagnostic(
+        "info",
+        "model",
+        `Settings model change: ${patch.providerId ?? settings.providerId}/${patch.model ?? settings.model}`,
+      );
+      cancelActiveForModelSwitch();
+    }
     if (
       typeof patch.desktopMode === "boolean" &&
       patch.desktopMode !== settings.desktopMode
@@ -2289,7 +2388,7 @@ export default function ChatApp() {
               providerId={selectedModel?.providerId ?? ""}
               model={selectedModel?.model ?? ""}
               onChange={handleModelChange}
-              disabled={modelsLoading || busy || mediaBusy}
+              disabled={modelsLoading || mediaBusy}
               placeholder={modelsLoading ? "加载模型中…" : "未配置模型"}
               ariaLabel="选择模型"
               className="h-8 w-full px-2.5 text-xs font-medium"
@@ -2309,7 +2408,7 @@ export default function ChatApp() {
                   setSettings((previous) => ({ ...previous, reasoningEffort: value }));
                 }
               }}
-              disabled={modelsLoading || busy || mediaBusy || !selectedModel}
+              disabled={modelsLoading || mediaBusy || !selectedModel}
               ariaLabel="选择推理强度"
               title="推理强度"
               className="h-8 w-full px-2 text-xs font-medium"

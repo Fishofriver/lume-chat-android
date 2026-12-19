@@ -5,6 +5,7 @@ import { newId } from "@/lib/client/storage";
 import { providerAuthHeaders, type ApiStyle } from "@/lib/client/upstream";
 import { additionalProviderModels, isChatModel } from "@/lib/media-catalog";
 import type { ModelOption, ModelsResponse, ProviderRecord } from "@/lib/types";
+import { sanitizeModelCapabilities } from "@/lib/client/model-capabilities";
 
 export interface StoredProvider {
   id: string;
@@ -24,7 +25,7 @@ export interface SaveProviderInput {
   apiStyle: ApiStyle;
   apiKey?: string;
   clearKey?: boolean;
-  models: string[];
+  models: Array<string | ModelOption>;
 }
 
 export interface ProviderModelsInput {
@@ -97,6 +98,8 @@ function normalizeModels(values: unknown, options: { required: boolean }): Model
   for (const entry of values) {
     let id = "";
     let label = "";
+    let description = "";
+    let capabilities: ModelOption["capabilities"];
     if (typeof entry === "string") {
       id = entry.trim();
       label = id;
@@ -107,10 +110,18 @@ function normalizeModels(values: unknown, options: { required: boolean }): Model
         typeof item.label === "string" && item.label.trim()
           ? item.label.trim()
           : id;
+      description =
+        typeof item.description === "string" ? item.description.trim().slice(0, 500) : "";
+      capabilities = sanitizeModelCapabilities(item.capabilities);
     }
     if (!id || id.length > MAX_MODEL_ID_LENGTH || seen.has(id)) continue;
     seen.add(id);
-    out.push({ id, label: label || id });
+    out.push({
+      id,
+      label: label || id,
+      ...(description ? { description } : {}),
+      ...(capabilities ? { capabilities } : {}),
+    });
     if (out.length >= MAX_MODELS) break;
   }
   if (options.required && out.length === 0) {
@@ -279,7 +290,12 @@ export function getModelsResponse(): ModelsResponse {
       name: provider.name,
       models: provider.models
         .filter((model) => isChatModel(model.id))
-        .map((model) => ({ id: model.id, label: model.label })),
+        .map((model) => ({
+          id: model.id,
+          label: model.label,
+          ...(model.description ? { description: model.description } : {}),
+          ...(model.capabilities ? { capabilities: model.capabilities } : {}),
+        })),
     }))
     .filter((provider) => provider.models.length > 0);
   return {

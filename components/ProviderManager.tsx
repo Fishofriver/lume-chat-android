@@ -18,7 +18,14 @@ import {
   saveProvider,
 } from "@/lib/client/providers";
 import { Select } from "@/components/Select";
-import type { ProviderApiStyle, ProviderRecord } from "@/lib/types";
+import { CAPABILITY_SETTING_OPTIONS } from "@/lib/client/model-capabilities";
+import type {
+  CapabilitySetting,
+  ModelCapabilities,
+  ModelOption,
+  ProviderApiStyle,
+  ProviderRecord,
+} from "@/lib/types";
 
 interface ProviderManagerProps {
   onProvidersChanged: () => void | Promise<void>;
@@ -90,6 +97,7 @@ export function ProviderManager({ onProvidersChanged }: ProviderManagerProps) {
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
   const [selectedFetched, setSelectedFetched] = useState<string[]>([]);
   const [modelSearch, setModelSearch] = useState("");
+  const [capabilityMap, setCapabilityMap] = useState<Record<string, ModelCapabilities>>({});
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
 
@@ -116,6 +124,7 @@ export function ProviderManager({ onProvidersChanged }: ProviderManagerProps) {
     setFetchedModels([]);
     setSelectedFetched([]);
     setModelSearch("");
+    setCapabilityMap({});
     setForm(emptyForm());
   }
 
@@ -126,6 +135,13 @@ export function ProviderManager({ onProvidersChanged }: ProviderManagerProps) {
     setFetchedModels([]);
     setSelectedFetched([]);
     setModelSearch("");
+    const caps: Record<string, ModelCapabilities> = {};
+    for (const model of provider.models) {
+      if (model.capabilities && Object.keys(model.capabilities).length > 0) {
+        caps[model.id] = { ...model.capabilities };
+      }
+    }
+    setCapabilityMap(caps);
     setForm({
       id: provider.id,
       name: provider.name,
@@ -144,6 +160,7 @@ export function ProviderManager({ onProvidersChanged }: ProviderManagerProps) {
     setFetchedModels([]);
     setSelectedFetched([]);
     setModelSearch("");
+    setCapabilityMap({});
   }
 
   function updateForm(patch: Partial<ProviderFormState>) {
@@ -187,7 +204,7 @@ export function ProviderManager({ onProvidersChanged }: ProviderManagerProps) {
 
   async function handleSave() {
     if (!form) return;
-    const models = parseModelsText(form.modelsText);
+    const modelIds = parseModelsText(form.modelsText);
     if (!form.name.trim()) {
       setError("请填写服务商名称。");
       return;
@@ -196,7 +213,7 @@ export function ProviderManager({ onProvidersChanged }: ProviderManagerProps) {
       setError("请填写接口地址。");
       return;
     }
-    if (models.length === 0) {
+    if (modelIds.length === 0) {
       setError("请至少填写一个模型 ID。");
       return;
     }
@@ -204,6 +221,25 @@ export function ProviderManager({ onProvidersChanged }: ProviderManagerProps) {
     setError("");
     setNotice("");
     try {
+      const existingModels = new Map<string, ModelOption>();
+      if (form.id) {
+        const existingProvider = providers.find((item) => item.id === form.id);
+        for (const model of existingProvider?.models ?? []) {
+          existingModels.set(model.id, model);
+        }
+      }
+      const models: Array<string | ModelOption> = modelIds.map((id) => {
+        const old = existingModels.get(id);
+        const capabilities = capabilityMap[id];
+        return {
+          id,
+          label: old?.label ?? id,
+          ...(old?.description ? { description: old.description } : {}),
+          ...(capabilities && Object.keys(capabilities).length > 0
+            ? { capabilities }
+            : {}),
+        };
+      });
       await saveProvider({
           ...(form.id ? { id: form.id } : {}),
           name: form.name.trim(),
@@ -280,6 +316,8 @@ export function ProviderManager({ onProvidersChanged }: ProviderManagerProps) {
     setSelectedFetched([]);
     setNotice(`已加入 ${chosen.length} 个模型，保存服务商后生效。`);
   }
+
+  const parsedModelIds = form ? parseModelsText(form.modelsText) : [];
 
   if (form) {
     return (
@@ -446,6 +484,58 @@ export function ProviderManager({ onProvidersChanged }: ProviderManagerProps) {
               可以先拉取模型、只勾选需要的；也可以手动填写。拉取失败时手动填写即可。
             </p>
           </div>
+
+          {parsedModelIds.length > 0 && (
+            <div className="rounded-xl border border-line bg-canvas/60 p-3">
+              <p className="text-xs font-medium text-ink">模型能力覆盖（可选）</p>
+              <p className="mt-1 text-[11px] leading-5 text-faint">
+                「自动」按模型名称判断；也可手动标记是否支持视觉、工具调用与推理参数。DeepSeek V4 / V4.1 Flash 会自动识别为视觉模型。
+              </p>
+              <div className="mt-2 space-y-2">
+                {parsedModelIds.map((id) => {
+                  const caps = capabilityMap[id] ?? {};
+                  const select = (key: keyof ModelCapabilities, label: string) => (
+                    <Select
+                      value={caps[key] ?? "auto"}
+                      onChange={(value) =>
+                        setCapabilityMap((previous) => {
+                          const next = { ...(previous[id] ?? {}) };
+                          if (value === "auto") delete next[key];
+                          else next[key] = value as CapabilitySetting;
+                          const updated = { ...previous };
+                          if (Object.keys(next).length === 0) delete updated[id];
+                          else updated[id] = next;
+                          return updated;
+                        })
+                      }
+                      options={CAPABILITY_SETTING_OPTIONS}
+                      title={`${id} ${label}`}
+                      className="h-8 px-2 text-[11px]"
+                    />
+                  );
+                  return (
+                    <div
+                      key={id}
+                      className="grid grid-cols-[minmax(0,1fr)_repeat(3,5.5rem)] items-center gap-2"
+                    >
+                      <span className="min-w-0 truncate font-mono text-[11px] text-ink" title={id}>
+                        {id}
+                      </span>
+                      {select("vision", "视觉")}
+                      {select("tools", "工具")}
+                      {select("reasoning", "推理")}
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="mt-1 grid grid-cols-[minmax(0,1fr)_repeat(3,5.5rem)] gap-2 text-[10px] text-faint">
+                <span />
+                <span>视觉</span>
+                <span>工具</span>
+                <span>推理</span>
+              </div>
+            </div>
+          )}
 
           {fetchedModels.length > 0 && (
             <div className="rounded-xl border border-line bg-canvas/60 p-3">

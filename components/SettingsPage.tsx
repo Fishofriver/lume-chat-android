@@ -14,6 +14,7 @@ import {
   Cpu,
   Download,
   ExternalLink,
+  FileText,
   FolderOpen,
   FolderPlus,
   Info,
@@ -37,6 +38,7 @@ import { Select } from "@/components/Select";
 import { findSelectedModel } from "@/lib/model-selection";
 import { APP_AUTHOR, APP_VERSION, DEFAULT_UPDATE_SOURCE, UPDATE_CHANNEL_OPTIONS } from "@/lib/client/app-info";
 import { CLIENT_CONFIG } from "@/lib/client/config";
+import { exportDiagnosticReport, logDiagnosticError } from "@/lib/client/diagnostics";
 import { REPLY_STYLE_OPTIONS } from "@/lib/client/presets";
 import {
   isReasoningEffort,
@@ -170,6 +172,8 @@ export function SettingsPage({
   const [gestureInsets, setGestureInsets] = useState<GestureInsets>(ZERO_GESTURE_INSETS);
   const [checking, setChecking] = useState(false);
   const [checkMessage, setCheckMessage] = useState("");
+  const [exportingDiagnostics, setExportingDiagnostics] = useState(false);
+  const [diagnosticsMessage, setDiagnosticsMessage] = useState("");
   const [mediaNotice, setMediaNotice] = useState("");
   const [mediaFilter, setMediaFilter] = useState<"all" | "image" | "video">("all");
   const [directoryBusy, setDirectoryBusy] = useState(false);
@@ -374,6 +378,26 @@ export function SettingsPage({
     () => sortedLibrary.filter((item) => mediaFilter === "all" || item.kind === mediaFilter),
     [sortedLibrary, mediaFilter],
   );
+
+  async function handleExportDiagnostics() {
+    setExportingDiagnostics(true);
+    setDiagnosticsMessage("");
+    try {
+      const result = await exportDiagnosticReport();
+      setDiagnosticsMessage(
+        result.count > 0
+          ? `已导出 ${result.count} 条日志到下载目录：${result.displayName}`
+          : `当前没有错误记录，已导出空报告：${result.displayName}`,
+      );
+    } catch (error) {
+      logDiagnosticError("diagnostics", error);
+      setDiagnosticsMessage(
+        `导出失败：${error instanceof Error ? error.message : "无法保存诊断日志。"}`,
+      );
+    } finally {
+      setExportingDiagnostics(false);
+    }
+  }
 
   async function handleCheckUpdate() {
     setChecking(true);
@@ -1374,6 +1398,35 @@ export function SettingsPage({
                 </div>
               </Section>
             ) : null}
+            <Section title="诊断日志">
+              <div className="rounded-2xl border border-line bg-surface px-3.5 py-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="flex items-center gap-1.5 text-[13px] font-medium text-ink">
+                      <FileText className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                      导出诊断日志
+                    </p>
+                    <p className="mt-1 text-[11px] leading-5 text-muted">
+                      生成最近的前端错误、网络失败与模型切换记录，自动隐藏 API Key、令牌与 base64 数据；文件保存到系统下载目录，不会上传。
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={exportingDiagnostics}
+                  onClick={() => void handleExportDiagnostics()}
+                  className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-accent px-3 py-2 text-xs font-medium text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  {exportingDiagnostics ? "正在导出…" : "导出诊断日志"}
+                </button>
+                {diagnosticsMessage ? (
+                  <p className="mt-2 break-words text-[11px] leading-5 text-muted" role="status">
+                    {diagnosticsMessage}
+                  </p>
+                ) : null}
+              </div>
+            </Section>
             <Section title="更新源与检查更新">
               <div className="mb-3">
                 <label

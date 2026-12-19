@@ -183,6 +183,16 @@ export interface ModelOption {
   id: string;
   label: string;
   description?: string;
+  /** User-overridden capabilities. Missing fields use the model heuristics. */
+  capabilities?: ModelCapabilities;
+}
+
+export type CapabilitySetting = "auto" | "on" | "off";
+
+export interface ModelCapabilities {
+  vision?: CapabilitySetting;
+  tools?: CapabilitySetting;
+  reasoning?: CapabilitySetting;
 }
 
 export interface ProviderRecord {

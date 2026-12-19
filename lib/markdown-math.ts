@@ -89,10 +89,32 @@ export function normalizeMathDelimiters(content: string): string {
 // Models occasionally leave a single, unmatched vertical bar inside a formula
 // (for example `e^{i\pi} + | 1 = 0`), which KaTeX renders as a tall stray
 // line. Paired bars are intentional absolute values / norms; only clean up an
-// odd count. `\left|` and `\right|` become empty delimiters instead of being
-// dropped outright, so the surrounding formula still parses.
+// odd count. Remove the whole delimiter token so a dangling `\left`/`\bigl`
+// is never left without its delimiter.
 const MATH_BAR_TOKEN =
-  /\\left\||\\right\||\\middle\||\\big\||\\Big\||\\bigg\||\\Bigg\||\\vert|\\lvert|\\rvert|\\mid|(?<!\\)\|/g;
+  /(\\(?:left|right|middle|bigl|bigr|Bigl|Bigr|biggl|biggr|Biggl|Biggr|big|Big|bigg|Bigg)\s*)?(?:\\[lLrR]?[Vv]ert|\\mid|\\parallel|\\\||\|)/g;
+
+function chooseStrayBar(tokens: RegExpMatchArray[]): number {
+  // Prefer a plain bar / delimiter macro that is not part of a \left...\right
+  // balance pair.
+  for (let index = tokens.length - 1; index >= 0; index -= 1) {
+    const prefix = tokens[index][1] ?? "";
+    if (!/^\\(?:left|right)\b/.test(prefix)) return index;
+  }
+  const left = tokens.filter((token) => /^\\left\b/.test(token[1] ?? "")).length;
+  const right = tokens.filter((token) => /^\\right\b/.test(token[1] ?? "")).length;
+  if (left > right) {
+    for (let index = tokens.length - 1; index >= 0; index -= 1) {
+      if (/^\\left\b/.test(tokens[index][1] ?? "")) return index;
+    }
+  }
+  if (right > left) {
+    for (let index = tokens.length - 1; index >= 0; index -= 1) {
+      if (/^\\right\b/.test(tokens[index][1] ?? "")) return index;
+    }
+  }
+  return tokens.length - 1;
+}
 
 function fixStrayMathBars(text: string): string {
   return text.replace(
@@ -100,14 +122,51 @@ function fixStrayMathBars(text: string): string {
     (segment) => {
       const delimiter = segment.startsWith("$$") ? "$$" : "$";
       const body = segment.slice(delimiter.length, -delimiter.length);
-      const bars = body.match(MATH_BAR_TOKEN);
-      if (!bars || bars.length % 2 === 0) return segment;
+      const bars = Array.from(body.matchAll(MATH_BAR_TOKEN));
+      if (bars.length % 2 === 0) return segment;
+      const removeIndex = chooseStrayBar(bars);
+      let seen = 0;
       const fixedBody = body.replace(MATH_BAR_TOKEN, (token) => {
-        if (token === "\\left|") return "\\left.";
-        if (token === "\\right|") return "\\right.";
-        return "";
+        const index = seen;
+        seen += 1;
+        return index === removeIndex ? "" : token;
       });
       return `${delimiter}${fixedBody}${delimiter}`;
     },
   );
+}
+
+/**
+ * CommonMark refuses to close `**` when the preceding character is CJK
+ * punctuation and the following character is a CJK word character, so a
+ * model reply such as `**答案：**金属杆…` leaks literal asterisks. Insert a
+ * space after that closing delimiter. Code fences, inline code and math are
+ * protected so their contents stay untouched.
+ */
+export function normalizeMarkdownContent(content: string): string {
+  let text = normalizeMathDelimiters(content);
+  if (!text.includes("**") && !text.includes("__")) return text;
+
+  const store: string[] = [];
+  text = protect(
+    text,
+    /^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^ {0,3}\1[ \t]*(?=\n|$)/gm,
+    store,
+  );
+  text = protect(text, /`+[^`\n]*`+/g, store);
+  const mathStore: string[] = [];
+  text = protect(
+    text,
+    /\$\$[\s\S]*?\$\$|\$[^$\n]*\$/g,
+    mathStore,
+    MATH_TOKEN_START,
+    MATH_TOKEN_END,
+  );
+  text = text.replace(
+    /([：；，。！？、）】》」』…—-])(\*\*|__)(?=[^\s，。！？；：、）】》」』…—,.!?;:])/g,
+    "$1$2 ",
+  );
+  text = restore(text, mathStore, MATH_TOKEN_START, MATH_TOKEN_END);
+  text = restore(text, store);
+  return text;
 }

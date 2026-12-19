@@ -14,6 +14,10 @@ const MODELS = [
   { id: 'grok-imagine-image', object: 'image' },
   { id: 'grok-imagine-video', object: 'model' },
   { id: 'gpt-4o-mini', object: 'model' },
+  { id: 'deepseek-v4.1-flash', object: 'model' },
+  { id: 'deepseek-chat', object: 'model' },
+  { id: 'MiniMax-M4', object: 'model' },
+  { id: 'gpt-6.2-sol', object: 'model' },
   { id: 'whisper-1', object: 'model' },
 ];
 const videoTasks = new Map();
@@ -298,7 +302,7 @@ function buildEvents(prompt) {
       {
         delay: 200,
         text:
-          "我选欧拉恒等式：\n\n$$e^{i\\pi} + | 1 = 0$$\n\n它把五个基本常数连在一起。",
+          "**答案：**金属杆 $CD$ 的感应电动势大小为\n\n$$\\mathcal{E} = \\frac{\\mu_0 I \\left| v}{2\\pi} \\ln\\frac{a+b}{a}$$\n\n斜体*后接中文**加粗**文字，还有 `**代码不处理**`。",
       },
       { delay: 100, done: true },
     ];
@@ -851,7 +855,7 @@ function log(line) {
             ? "math"
             : "default";
   log(
-    `stream started, style=${style}, mode=${mode}, body bytes=${body.length}, url=${url}, auth=${req.headers.authorization || req.headers['x-api-key'] ? 'yes' : 'no'}, attachments=${attachmentNote ? 'yes' : 'no'}${attachmentNote ? `, note=${JSON.stringify(body.slice(noteIndex, noteIndex + 1200))}` : ''}`,
+    `stream started, style=${style}, mode=${mode}, model=${data?.model || '-'}, body bytes=${body.length}, url=${url}, auth=${req.headers.authorization || req.headers['x-api-key'] ? 'yes' : 'no'}, tools=${Array.isArray(data?.tools) && data.tools.length > 0 ? 'yes' : 'no'}, toolMsgs=${Array.isArray(data?.messages) ? data.messages.filter((m) => m.role === 'tool').length : 0}, attachments=${attachmentNote ? 'yes' : 'no'}${attachmentNote ? `, note=${JSON.stringify(body.slice(noteIndex, noteIndex + 1200))}` : ''}`,
   );
 });
 
