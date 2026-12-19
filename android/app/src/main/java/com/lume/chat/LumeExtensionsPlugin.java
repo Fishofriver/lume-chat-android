@@ -1629,10 +1629,12 @@ public class LumeExtensionsPlugin extends Plugin {
      * overlay and relies on the runtime for /usr/bin/env, bash and the loader.
      */
     private void ensureOfficeRuntimeBase(File officeRootfs, File runtimeRootfs) throws IOException {
-        List<String> missing = missingOfficeRuntimeEntries(officeRootfs);
-        if (missing.isEmpty()) return;
+        // Always merge the runtime base. Checking only a few paths is not
+        // enough: proot reports "execve(/usr/bin/env)" when env exists but its
+        // dynamic loader or another base file is missing, so a partial merge
+        // must be repaired even when the top-level entries are present.
         mergeRuntimeBase(officeRootfs, runtimeRootfs, OFFICE_PLUGIN_ID);
-        missing = missingOfficeRuntimeEntries(officeRootfs);
+        List<String> missing = missingOfficeRuntimeEntries(officeRootfs);
         if (!missing.isEmpty()) {
             throw new IOException("办公文件插件运行环境不完整（缺少 " + String.join("、", missing)
                 + "），请重新安装办公文件插件或虚拟运行环境");
@@ -1641,8 +1643,21 @@ public class LumeExtensionsPlugin extends Plugin {
 
     private List<String> missingOfficeRuntimeEntries(File officeRootfs) {
         List<String> missing = new ArrayList<>();
-        for (String relative : new String[]{"usr/bin/env", "usr/bin/bash", "bin"}) {
-            if (!Files.exists(new File(officeRootfs, relative).toPath(), LinkOption.NOFOLLOW_LINKS)) {
+        List<String> required = new ArrayList<>(Arrays.asList(
+            "usr/bin/env", "usr/bin/bash", "bin", "lib", "usr/bin/python3"));
+        String abi = deviceAbi();
+        if ("arm64".equals(abi)) {
+            required.add("usr/lib/ld-linux-aarch64.so.1");
+            required.add("usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1");
+        } else if ("x86_64".equals(abi)) {
+            required.add("lib64");
+            required.add("usr/lib64/ld-linux-x86-64.so.2");
+            required.add("usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2");
+        }
+        for (String relative : required) {
+            // Follow symlinks here: a broken loader/bin symlink still fails
+            // execve even though the link itself exists.
+            if (!Files.exists(new File(officeRootfs, relative).toPath())) {
                 missing.add(relative);
             }
         }
