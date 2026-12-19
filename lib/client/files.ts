@@ -47,6 +47,38 @@ export interface ReadAttachmentResult {
   bytes: number;
 }
 
+export interface RenderedPdfPage {
+  base64: string;
+  width: number;
+  height: number;
+}
+
+export interface RenderedPdfPages {
+  pages: RenderedPdfPage[];
+  totalPages: number;
+  truncated: boolean;
+}
+
+export interface PdfRenderOptions {
+  fontSize?: number;
+  align?: "left" | "center" | "right";
+  titleAlign?: "left" | "center" | "right";
+}
+
+export interface ShareFileResult {
+  shared: boolean;
+}
+
+export interface DeleteGeneratedFileResult {
+  deleted: boolean;
+  bytes: number;
+}
+
+export interface CleanupMediaFilesResult {
+  deleted: number;
+  freedBytes: number;
+}
+
 export interface NativeVideoFrame {
   base64: string;
   mime: string;
@@ -105,7 +137,19 @@ interface LumeFilesPlugin {
   renderPdfBase64(options: {
     title?: string;
     content: string;
+    fontSize?: number;
+    align?: "left" | "center" | "right";
+    titleAlign?: "left" | "center" | "right";
   }): Promise<{ base64: string; bytes: number }>;
+  renderPdfPages(options: {
+    data: string;
+    maxPages?: number;
+  }): Promise<RenderedPdfPages>;
+  shareFile(options: { id: string }): Promise<ShareFileResult>;
+  deleteGeneratedFile(options: { id: string }): Promise<DeleteGeneratedFileResult>;
+  cleanupMediaFiles(options: {
+    keepIds: string[];
+  }): Promise<CleanupMediaFilesResult>;
   saveGeneratedFileBase64(options: {
     data: string;
     name: string;
@@ -217,6 +261,44 @@ export function toMediaFile(file: NativeMediaFile): MediaFile {
 export async function readMediaDataUrl(id: string): Promise<string> {
   const data = await LumeFiles.readMediaBase64({ id });
   return `data:${data.mime};base64,${data.base64}`;
+}
+
+export async function readAnyFileBase64(id: string): Promise<ReadMediaResult> {
+  const result = id.startsWith("up-")
+    ? await LumeFiles.readAttachmentBase64({ id })
+    : await LumeFiles.readMediaBase64({ id });
+  return {
+    base64: result.base64,
+    mime: result.mime,
+    bytes: result.bytes,
+  };
+}
+
+export async function renderPdfPages(
+  data: string,
+  maxPages = 8,
+): Promise<RenderedPdfPages> {
+  return LumeFiles.renderPdfPages({ data, maxPages });
+}
+
+export async function shareNativeFile(id: string): Promise<ShareFileResult> {
+  return LumeFiles.shareFile({ id });
+}
+
+export async function deleteNativeFile(
+  id: string,
+): Promise<DeleteGeneratedFileResult> {
+  return LumeFiles.deleteGeneratedFile({ id });
+}
+
+export async function cleanupNativeMedia(
+  keepIds: string[],
+): Promise<CleanupMediaFilesResult> {
+  return LumeFiles.cleanupMediaFiles({ keepIds });
+}
+
+export function isNativeRuntime(): boolean {
+  return Capacitor.isNativePlatform();
 }
 
 export function toChatAttachment(file: NativePickedFile): ChatFile {

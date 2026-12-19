@@ -158,7 +158,7 @@ function turnToolResultCount(data) {
 }
 
 function toolSpecFromPrompt(prompt) {
-  const match = /(?:^|\s)tool\s*[:：]\s*(list|write|read|img|imgsave|doc|video|chain|copy|move|csv|pdf|fallback|skill)\b/i.exec(prompt);
+  const match = /(?:^|\s)tool\s*[:：]\s*(list|write|read|img|imgsave|doc|video|chain|copy|move|csv|pdf|styledoc|office|fallback|skill)\b/i.exec(prompt);
   if (!match) return null;
   const command = match[1].toLowerCase();
   if (command === "chain") {
@@ -243,6 +243,36 @@ function toolSpecFromPrompt(prompt) {
         format: "pdf",
         title: "Lume PDF 测试",
         content: "# Lume PDF 测试\n\n这是本机生成的 PDF 文档。\n\n第二段内容，用于验证分页与换行。\n",
+      },
+    };
+  }
+  if (command === "styledoc") {
+    return {
+      name: "create_document",
+      arguments: {
+        format: "docx",
+        title: "居中排版测试",
+        content:
+          "# 居中排版测试\n\n宋体正文第一行。\n\n宋体正文第二行。\n\n## 小标题\n\n- 列表项一\n- 列表项二\n",
+        style: {
+          title_align: "center",
+          body_align: "center",
+          font_family: "SimSun",
+          font_size_pt: 12,
+          title_font_size_pt: 18,
+        },
+      },
+    };
+  }
+  if (command === "office") {
+    return {
+      name: "create_document",
+      arguments: {
+        format: "docx",
+        title: "办公预览测试",
+        content:
+          "# 办公预览测试\n\n用于验证 Office 文档在线转换 PDF 后分页预览。\n\n第二段：标题与正文均居中显示。\n",
+        style: { title_align: "center", body_align: "center", font_size_pt: 12 },
       },
     };
   }

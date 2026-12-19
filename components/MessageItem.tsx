@@ -15,6 +15,7 @@ import {
   ChevronRight,
   Copy,
   Download,
+  Eye,
   FileDown,
   FileSpreadsheet,
   FileText,
@@ -37,8 +38,11 @@ import { LogoMark } from "@/components/Logo";
 import { Markdown } from "@/components/Markdown";
 import { useBackHandler } from "@/lib/client/back";
 import { LumeFiles } from "@/lib/client/files";
+import { fileLibraryItemFromChatFile, type FileLibraryItem } from "@/lib/client/file-library";
 import { copyText } from "@/lib/client/storage";
 import { describeToolCall, parseToolArguments } from "@/lib/client/tools";
+import { ExportPreviewModal } from "@/components/ExportPreviewModal";
+import { FilePreviewModal } from "@/components/FilePreviewModal";
 import type { ChatFile, ChatMessage, ToolCallRecord } from "@/lib/types";
 
 interface MessageItemProps {
@@ -233,6 +237,7 @@ function GeneratedFileCard({ file, index }: { file: ChatFile; index: number }) {
     file.mime.startsWith("video/") ||
     /\.(mp4|webm)$/i.test(file.name);
   const [preview, setPreview] = useState(false);
+  const [filePreview, setFilePreview] = useState<FileLibraryItem | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -316,6 +321,20 @@ function GeneratedFileCard({ file, index }: { file: ChatFile; index: number }) {
           {file.name}
         </span>
         <span className="shrink-0 text-faint">{formatBytes(file.bytes)}</span>
+        {!isImage && !isVideo ? (
+          <button
+            type="button"
+            onClick={() =>
+              setFilePreview(
+                fileLibraryItemFromChatFile(file, { source: "chat" }),
+              )
+            }
+            aria-label={`预览文件 ${file.name}`}
+            className="grid h-6 w-6 shrink-0 place-items-center rounded-lg text-muted transition hover:bg-accent-soft hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        ) : null}
         <button
           type="button"
           onClick={() => void handleDownload()}
@@ -347,6 +366,11 @@ function GeneratedFileCard({ file, index }: { file: ChatFile; index: number }) {
           onClose={() => setPreview(false)}
         />
       ) : null}
+      <FilePreviewModal
+        open={filePreview !== null}
+        file={filePreview}
+        onClose={() => setFilePreview(null)}
+      />
     </div>
   );
 }
@@ -356,6 +380,7 @@ function UserAttachment({ file }: { file: ChatFile }) {
   const isAudio = file.mime.startsWith("audio/");
   const isVideo = file.mime.startsWith("video/");
   const [preview, setPreview] = useState(false);
+  const [filePreview, setFilePreview] = useState<FileLibraryItem | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState("");
 
@@ -430,6 +455,20 @@ function UserAttachment({ file }: { file: ChatFile }) {
           {file.name}
         </span>
         <span className="shrink-0 text-faint">{formatBytes(file.bytes)}</span>
+        {!isImage && !isAudio && !isVideo ? (
+          <button
+            type="button"
+            onClick={() =>
+              setFilePreview(
+                fileLibraryItemFromChatFile(file, { source: "attachment" }),
+              )
+            }
+            aria-label={`预览文件 ${file.name}`}
+            className="grid h-6 w-6 shrink-0 place-items-center rounded-lg text-muted transition hover:bg-accent-soft hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        ) : null}
         <button
           type="button"
           onClick={() => void handleDownload()}
@@ -456,6 +495,11 @@ function UserAttachment({ file }: { file: ChatFile }) {
           onClose={() => setPreview(false)}
         />
       ) : null}
+      <FilePreviewModal
+        open={filePreview !== null}
+        file={filePreview}
+        onClose={() => setFilePreview(null)}
+      />
     </div>
   );
 }
@@ -476,7 +520,7 @@ export const MessageItem = memo(function MessageItem({
   const [copied, setCopied] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(message.content);
-  const [exporting, setExporting] = useState<ExportFormat | null>(null);
+  const [exportFormat, setExportFormat] = useState<ExportFormat | null>(null);
   const [exportError, setExportError] = useState("");
   const [exportNotice, setExportNotice] = useState("");
   const [showRaw, setShowRaw] = useState(false);
@@ -575,29 +619,11 @@ export const MessageItem = memo(function MessageItem({
     }
   }
 
-  async function handleExport(format: ExportFormat) {
+  function handleExport(format: ExportFormat) {
     setExportError("");
     setExportNotice("");
-    setExporting(format);
-    try {
-      const { renderExport, saveExportFile } = await import("@/lib/client/export");
-      const file = await renderExport({
-        format,
-        title: conversationTitle || "Lume 导出",
-        content: message.content,
-      });
-      const saved = await saveExportFile(file);
-      setExportNotice(
-        saved.native
-          ? `已保存到 ${saved.location}`
-          : `已开始下载 ${saved.location}`,
-      );
-    } catch (error) {
-      setExportError(error instanceof Error ? error.message : "导出失败。");
-    } finally {
-      setExporting(null);
-      exportDetailsRef.current?.removeAttribute("open");
-    }
+    setExportFormat(format);
+    exportDetailsRef.current?.removeAttribute("open");
   }
 
   if (message.role === "user") {
@@ -887,15 +913,11 @@ export const MessageItem = memo(function MessageItem({
                     <button
                       key={item.format}
                       type="button"
-                      disabled={exporting !== null}
-                      onClick={() => void handleExport(item.format)}
+                      onClick={() => handleExport(item.format)}
                       className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-ink transition hover:bg-accent-soft focus-visible:bg-accent-soft focus-visible:outline-none disabled:cursor-wait disabled:opacity-60"
                     >
                       <span>{item.label}</span>
                       <span className="inline-flex items-center gap-1 text-[10px] text-faint">
-                        {exporting === item.format ? (
-                          <LoaderCircle className="h-3 w-3 animate-spin" aria-hidden="true" />
-                        ) : null}
                         {item.ext}
                       </span>
                     </button>
@@ -962,6 +984,14 @@ export const MessageItem = memo(function MessageItem({
             ) : null}
           </div>
         )}
+        <ExportPreviewModal
+          open={exportFormat !== null}
+          format={exportFormat ?? "txt"}
+          title={conversationTitle || "Lume 导出"}
+          content={message.content}
+          onClose={() => setExportFormat(null)}
+          onExported={(notice) => setExportNotice(notice)}
+        />
       </div>
     </article>
   );

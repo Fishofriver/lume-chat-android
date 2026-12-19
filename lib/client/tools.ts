@@ -243,6 +243,35 @@ const TOOLS: UpstreamTool[] = [
             },
           },
         },
+        style: {
+          type: "object",
+          description:
+            "可选：文档排版样式（docx/pptx/pdf 生效）。用户明确要求对齐、字体或字号时设置；例如诗歌正文居中、宋体小四。",
+          properties: {
+            title_align: {
+              type: "string",
+              enum: ["left", "center", "right"],
+              description: "标题对齐方式。",
+            },
+            body_align: {
+              type: "string",
+              enum: ["left", "center", "right", "justify"],
+              description: "正文对齐方式；docx 支持 justify，pdf 仅 left/center/right。",
+            },
+            font_family: {
+              type: "string",
+              description: "正文字体名称，如「宋体」「Times New Roman」。",
+            },
+            font_size_pt: {
+              type: "number",
+              description: "正文字号（磅/pt），范围 8–24，小四为 12。",
+            },
+            title_font_size_pt: {
+              type: "number",
+              description: "标题字号（磅/pt），范围 10–48。",
+            },
+          },
+        },
         save_directory: {
           type: "string",
           description: "可选：生成后保存到哪个已授权目录（名称或 uri）。",
@@ -407,6 +436,9 @@ export function buildToolSystemPrompt(directories: AuthorizedDirectory[]): strin
   );
   lines.push(
     "文件路径一律使用授权目录内的相对路径，不要使用 / 开头或 ..；不要假设目录外的文件可访问。图片/视频生成使用 Lume 中已配置的媒体模型；生成的媒体和文档会自动显示在对话中并可下载。",
+  );
+  lines.push(
+    "调用 create_document 时，如果用户明确要求对齐方式（如居中/右对齐）、字体或字号，请在 style 中填写 title_align/body_align/font_family/font_size_pt/title_font_size_pt；docx/pptx/pdf 支持样式，其他格式会忽略。用户未指定样式时不要臆测具体字体或字号。",
   );
   lines.push(
     "当用户明确要求把某种方法、流程或经验保存成可复用的技能时，调用 save_skill 工具提交名称、关键词和提示词，由用户在确认框里检查并保存；不要在用户未要求时主动创建技能。",

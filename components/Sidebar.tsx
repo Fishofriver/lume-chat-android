@@ -11,6 +11,7 @@ import {
   Archive,
   Check,
   CheckSquare,
+  FolderOpen,
   ImageIcon,
   ListChecks,
   MessageSquare,
@@ -70,7 +71,7 @@ interface SidebarProps {
   onBatchArchive?: (ids: string[]) => void;
   onBatchDelete?: (ids: string[]) => void;
   skillsCount?: number;
-  onOpenPage: (page: "plugins" | "skills") => void;
+  onOpenPage: (page: "plugins" | "skills" | "files") => void;
   onOpenSettings: (group?: "appearance" | "models" | "presets" | "archive" | "permissions" | "about") => void;
   onToggleTheme: () => void;
   onToggleDesktopMode: () => void;
@@ -412,7 +413,7 @@ export function Sidebar({
             <Plus className="h-4 w-4" aria-hidden="true" />
             新对话
           </button>
-          <div className="grid grid-cols-3 gap-1.5">
+          <div className="grid grid-cols-4 gap-1.5">
             <button
               type="button"
               onClick={() => onOpenPage("plugins")}
@@ -438,6 +439,14 @@ export function Sidebar({
                 ) : null}
               </span>
               技能
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenPage("files")}
+              className="flex flex-col items-center gap-1 rounded-xl px-1 py-2 text-[11px] text-muted transition hover:bg-black/[0.04] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/[0.05]"
+            >
+              <FolderOpen className="h-4 w-4" aria-hidden="true" />
+              文件
             </button>
             <div className="relative">
               <button

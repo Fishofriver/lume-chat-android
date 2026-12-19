@@ -20,10 +20,12 @@ import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.os.ParcelFileDescriptor;
 import android.provider.MediaStore;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.util.Base64;
+import android.graphics.pdf.PdfRenderer;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -471,6 +473,16 @@ public class LumeFilesPlugin extends Plugin {
     public void renderPdfBase64(PluginCall call) {
         final String title = call.getString("title", "");
         final String content = call.getString("content", "");
+        Double sizeOption = call.getDouble("fontSize");
+        final float bodySize = sizeOption == null ? 11f : Math.max(8f, Math.min(24f, sizeOption.floatValue()));
+        final String alignOption = call.getString("align", "left");
+        final String titleAlignOption = call.getString("titleAlign", alignOption);
+        final Paint.Align bodyAlign = "center".equals(alignOption)
+                ? Paint.Align.CENTER
+                : "right".equals(alignOption) ? Paint.Align.RIGHT : Paint.Align.LEFT;
+        final Paint.Align titleAlign = "center".equals(titleAlignOption)
+                ? Paint.Align.CENTER
+                : "right".equals(titleAlignOption) ? Paint.Align.RIGHT : Paint.Align.LEFT;
         executor.execute(() -> {
             PdfDocument document = new PdfDocument();
             try {
@@ -483,7 +495,8 @@ public class LumeFilesPlugin extends Plugin {
                 titlePaint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
                 Paint bodyPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
                 bodyPaint.setColor(Color.BLACK);
-                bodyPaint.setTextSize(11f);
+                bodyPaint.setTextSize(bodySize);
+                bodyPaint.setTextAlign(bodyAlign);
                 Paint footerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
                 footerPaint.setColor(Color.DKGRAY);
                 footerPaint.setTextSize(9f);
@@ -500,12 +513,16 @@ public class LumeFilesPlugin extends Plugin {
                     page = document.startPage(new PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create());
                     canvas = page.getCanvas();
                     if (hasTitle) {
-                        canvas.drawText(title.trim(), margin, y + 18f, titlePaint);
+                        titlePaint.setTextAlign(titleAlign);
+                        float titleX = titleAlign == Paint.Align.CENTER
+                                ? pageWidth / 2f
+                                : titleAlign == Paint.Align.RIGHT ? pageWidth - margin : margin;
+                        canvas.drawText(title.trim(), titleX, y + 18f, titlePaint);
                         y += 38f;
                     }
                 }
                 for (String line : lines) {
-                    float lineHeight = line.isEmpty() ? 9f : 17f;
+                    float lineHeight = line.isEmpty() ? 9f : bodySize * 1.55f;
                     if (page == null) {
                         pageNumber += 1;
                         page = document.startPage(new PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create());
@@ -525,7 +542,10 @@ public class LumeFilesPlugin extends Plugin {
                         y = margin;
                     }
                     if (!line.isEmpty()) {
-                        canvas.drawText(line, margin, y + 11f, bodyPaint);
+                        float bodyX = bodyAlign == Paint.Align.CENTER
+                                ? pageWidth / 2f
+                                : bodyAlign == Paint.Align.RIGHT ? pageWidth - margin : margin;
+                        canvas.drawText(line, bodyX, y + bodySize, bodyPaint);
                     }
                     y += lineHeight;
                 }
@@ -545,6 +565,183 @@ public class LumeFilesPlugin extends Plugin {
             } finally {
                 document.close();
             }
+        });
+    }
+
+    @PluginMethod
+    public void renderPdfPages(PluginCall call) {
+        String data = call.getString("data");
+        Integer requestedMax = call.getInt("maxPages", 8);
+        int maxPages = Math.max(1, Math.min(20, requestedMax == null ? 8 : requestedMax));
+        if (data == null || data.isEmpty()) {
+            call.reject("Missing PDF data");
+            return;
+        }
+        executor.execute(() -> {
+            File temp = null;
+            ParcelFileDescriptor descriptor = null;
+            PdfRenderer renderer = null;
+            try {
+                String value = data.trim();
+                if (value.startsWith("data:")) {
+                    int comma = value.indexOf(',');
+                    value = comma < 0 ? "" : value.substring(comma + 1);
+                }
+                if (value.isEmpty()) {
+                    call.reject("empty_pdf");
+                    return;
+                }
+                byte[] bytes = Base64.decode(value, Base64.DEFAULT);
+                if (bytes.length == 0) {
+                    call.reject("empty_pdf");
+                    return;
+                }
+                if (bytes.length > MAX_ATTACHMENT_READ_BYTES) {
+                    call.reject("pdf_too_large");
+                    return;
+                }
+                temp = File.createTempFile("lume-preview-", ".pdf", getContext().getCacheDir());
+                try (FileOutputStream out = new FileOutputStream(temp)) {
+                    out.write(bytes);
+                }
+                descriptor = ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY);
+                renderer = new PdfRenderer(descriptor);
+                int totalPages = renderer.getPageCount();
+                int count = Math.min(totalPages, maxPages);
+                JSArray pages = new JSArray();
+                for (int index = 0; index < count; index += 1) {
+                    PdfRenderer.Page page = renderer.openPage(index);
+                    try {
+                        int width = 900;
+                        int height = Math.max(1, Math.round(width * (page.getHeight() / (float) page.getWidth())));
+                        Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                        Canvas canvas = new Canvas(bitmap);
+                        canvas.drawColor(Color.WHITE);
+                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                        ByteArrayOutputStream output = new ByteArrayOutputStream();
+                        bitmap.compress(Bitmap.CompressFormat.JPEG, 82, output);
+                        bitmap.recycle();
+                        JSObject item = new JSObject();
+                        item.put("base64", Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP));
+                        item.put("width", width);
+                        item.put("height", height);
+                        pages.put(item);
+                    } finally {
+                        page.close();
+                    }
+                }
+                JSObject ret = new JSObject();
+                ret.put("pages", pages);
+                ret.put("totalPages", totalPages);
+                ret.put("truncated", totalPages > count);
+                call.resolve(ret);
+            } catch (SecurityException e) {
+                call.reject("encrypted_pdf");
+            } catch (Exception e) {
+                call.reject("pdf_render_failed: " + e.getMessage());
+            } finally {
+                if (renderer != null) {
+                    try {
+                        renderer.close();
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (descriptor != null) {
+                    try {
+                        descriptor.close();
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (temp != null) {
+                    //noinspection ResultOfMethodCallIgnored
+                    temp.delete();
+                }
+            }
+        });
+    }
+
+    @PluginMethod
+    public void shareFile(PluginCall call) {
+        String id = call.getString("id");
+        File file = resolveMedia(id);
+        if (file == null || !file.isFile()) {
+            file = resolveAttachment(id);
+        }
+        if (file == null || !file.isFile()) {
+            call.reject("not_found");
+            return;
+        }
+        try {
+            Uri uri = FileProvider.getUriForFile(
+                    getContext(),
+                    getContext().getPackageName() + ".fileprovider",
+                    file);
+            String mime = mimeForExtension(extensionFromId(file.getName()));
+            Intent intent = new Intent(Intent.ACTION_SEND);
+            intent.setType(mime);
+            intent.putExtra(Intent.EXTRA_STREAM, uri);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            Intent chooser = Intent.createChooser(intent, "分享文件");
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(chooser);
+            JSObject ret = new JSObject();
+            ret.put("shared", true);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("share_failed: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void deleteGeneratedFile(PluginCall call) {
+        String id = call.getString("id");
+        File file = resolveMedia(id);
+        if (file == null || !file.isFile()) {
+            file = resolveAttachment(id);
+        }
+        if (file == null || !file.isFile()) {
+            call.reject("not_found");
+            return;
+        }
+        long bytes = file.length();
+        boolean deleted = file.delete();
+        JSObject ret = new JSObject();
+        ret.put("deleted", deleted);
+        ret.put("bytes", deleted ? bytes : 0);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void cleanupMediaFiles(PluginCall call) {
+        JSArray keepIds = call.getArray("keepIds");
+        Set<String> keep = new HashSet<>();
+        if (keepIds != null) {
+            for (int index = 0; index < keepIds.length(); index += 1) {
+                try {
+                    keep.add(keepIds.getString(index));
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        executor.execute(() -> {
+            long freed = 0;
+            int deleted = 0;
+            File[] files = mediaDir().listFiles();
+            if (files != null) {
+                for (File file : files) {
+                    String name = file.getName();
+                    if (!file.isFile() || keep.contains(name) || !MEDIA_ID.matcher(name).matches()) continue;
+                    long size = file.length();
+                    if (file.delete()) {
+                        freed += size;
+                        deleted += 1;
+                    }
+                }
+            }
+            JSObject ret = new JSObject();
+            ret.put("deleted", deleted);
+            ret.put("freedBytes", freed);
+            call.resolve(ret);
         });
     }
 

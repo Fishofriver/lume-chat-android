@@ -21,6 +21,7 @@ import { Capacitor } from "@capacitor/core";
 
 import { Composer } from "@/components/Composer";
 import { EmptyState } from "@/components/EmptyState";
+import { FileCenterPage } from "@/components/FileCenterPage";
 import { LogoMark } from "@/components/Logo";
 import { MediaStudio } from "@/components/MediaStudio";
 import { MessageList } from "@/components/MessageList";
@@ -69,7 +70,19 @@ import {
   normalizeContextWindow,
   trimHistoryForWindow,
 } from "@/lib/client/context";
-import { LumeFiles, toChatAttachment } from "@/lib/client/files";
+import {
+  LumeFiles,
+  cleanupNativeMedia,
+  deleteNativeFile,
+  toChatAttachment,
+} from "@/lib/client/files";
+import {
+  buildFileLibrary,
+  loadFileLibrary,
+  removeFileLibraryItem,
+  saveFileLibrary,
+  type FileLibraryItem,
+} from "@/lib/client/file-library";
 import { getSystemGestureInsets } from "@/lib/client/shell";
 import { loadMediaLibrary, saveMediaLibrary } from "@/lib/client/media-library";
 import { getMediaModelsResponse } from "@/lib/client/media-models";
@@ -167,7 +180,7 @@ interface GenerationState {
   messageId: string;
 }
 
-type OverlayPage = "settings" | "plugins" | "skills";
+type OverlayPage = "settings" | "plugins" | "skills" | "files";
 
 interface PageLayer {
   id: number;
@@ -246,6 +259,7 @@ export default function ChatApp() {
   const [pageStack, setPageStack] = useState<PageLayer[]>([]);
   const page = pageStack[pageStack.length - 1]?.page ?? null;
   const [mediaLibrary, setMediaLibrary] = useState<MediaLibraryItem[]>([]);
+  const [fileLibrary, setFileLibrary] = useState<FileLibraryItem[]>([]);
   const [skills, setSkills] = useState<Skill[]>([]);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [liveStatus, setLiveStatus] = useState("");
@@ -386,6 +400,7 @@ export default function ChatApp() {
       const stored = loadSettings();
       const storedSkills = loadSkills();
       const library = loadMediaLibrary(chat.conversations);
+      const storedFiles = loadFileLibrary();
       setConversations(chat.conversations);
       setActiveByKind(chat.activeByKind);
       chatSnapshotRef.current = {
@@ -394,6 +409,7 @@ export default function ChatApp() {
       };
       setSkills(storedSkills);
       setMediaLibrary(library.items);
+      setFileLibrary(buildFileLibrary(chat.conversations, library.items, storedFiles));
       setDirectories(loadAuthorizedDirectories());
       setSettings(stored);
       setSessionId(getOrCreateSessionId());
@@ -553,6 +569,18 @@ export default function ChatApp() {
     if (!hydrated) return;
     saveMediaLibrary(mediaLibrary);
   }, [mediaLibrary, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    setFileLibrary((previous) =>
+      buildFileLibrary(conversations, mediaLibrary, previous),
+    );
+  }, [conversations, mediaLibrary, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    saveFileLibrary(fileLibrary);
+  }, [fileLibrary, hydrated]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -1818,7 +1846,9 @@ export default function ChatApp() {
       setActiveByKind(parsed.activeByKind);
       setSettings(parsed.settings);
       setSkills(parsed.skills);
-      setMediaLibrary(loadMediaLibrary(parsed.conversations).items);
+      const importedLibrary = loadMediaLibrary(parsed.conversations).items;
+      setMediaLibrary(importedLibrary);
+      setFileLibrary(buildFileLibrary(parsed.conversations, importedLibrary, []));
       chatSnapshotRef.current = {
         conversations: parsed.conversations,
         activeByKind: parsed.activeByKind,
@@ -2490,10 +2520,91 @@ export default function ChatApp() {
 
   function handleDeleteMediaItem(id: string) {
     setMediaLibrary((previous) => previous.filter((item) => item.id !== id));
+    setFileLibrary((previous) =>
+      previous.map((item) =>
+        item.id === id ? { ...item, source: "chat" as const } : item,
+      ),
+    );
   }
 
   function handleClearMediaLibrary() {
     setMediaLibrary([]);
+    setFileLibrary((previous) =>
+      previous.map((item) =>
+        item.source === "media" ? { ...item, source: "chat" as const } : item,
+      ),
+    );
+  }
+
+  async function handleDeleteFile(item: FileLibraryItem) {
+    const nativeId = item.nativeId ?? item.id;
+    const matches = (file: ChatFile | MediaFile) => {
+      const fileNativeId =
+        "nativeId" in file && file.nativeId ? file.nativeId : file.id;
+      return (
+        fileNativeId === nativeId ||
+        file.id === item.id ||
+        (file.url && file.url === item.url)
+      );
+    };
+    setMediaLibrary((previous) =>
+      previous.filter(
+        (entry) => entry.id !== item.id && !matches(entry.file),
+      ),
+    );
+    setConversations((previous) =>
+      previous.map((conversation) => {
+        let changed = false;
+        const messages = conversation.messages.map((message) => {
+          const files = message.files?.filter((file) => !matches(file));
+          const attachments = message.attachments?.filter(
+            (file) => !matches(file),
+          );
+          const filesChanged =
+            (files?.length ?? 0) !== (message.files?.length ?? 0);
+          const attachmentsChanged =
+            (attachments?.length ?? 0) !== (message.attachments?.length ?? 0);
+          if (!filesChanged && !attachmentsChanged) return message;
+          changed = true;
+          return {
+            ...message,
+            ...(message.files ? { files } : {}),
+            ...(message.attachments ? { attachments } : {}),
+          };
+        });
+        const turns = conversation.turns.map((turn) => {
+          const files = turn.files?.filter((file) => !matches(file));
+          if ((files?.length ?? 0) === (turn.files?.length ?? 0)) return turn;
+          changed = true;
+          return { ...turn, files };
+        });
+        return changed
+          ? { ...conversation, messages, turns }
+          : conversation;
+      }),
+    );
+    setFileLibrary((previous) => removeFileLibraryItem(previous, item.id));
+    if (Capacitor.isNativePlatform() && item.nativeId) {
+      try {
+        await deleteNativeFile(item.nativeId);
+      } catch {
+        /* The native file may already be gone. */
+      }
+    }
+  }
+
+  async function handleCleanupCache() {
+    if (!Capacitor.isNativePlatform()) {
+      return { deleted: 0, freedBytes: 0 };
+    }
+    const keepIds = Array.from(
+      new Set(
+        fileLibrary
+          .map((item) => item.nativeId ?? item.id)
+          .filter((id) => /^(img|vid|gen)-/.test(id)),
+      ),
+    );
+    return cleanupNativeMedia(keepIds);
   }
 
   function handleMediaCreated(item: {
@@ -3316,6 +3427,15 @@ export default function ChatApp() {
             key={layer.id}
             zIndex={60 + index * 2}
             onClose={closeTopPage}
+          />
+        ) : layer.page === "files" ? (
+          <FileCenterPage
+            key={layer.id}
+            zIndex={60 + index * 2}
+            items={fileLibrary}
+            onClose={closeTopPage}
+            onDeleteFile={handleDeleteFile}
+            onCleanupCache={handleCleanupCache}
           />
         ) : (
           <SkillsPage

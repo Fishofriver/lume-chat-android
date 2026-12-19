@@ -7,7 +7,11 @@ import type {
 } from "@/lib/types";
 import { LumeFiles, fileUrlForPath } from "@/lib/client/files";
 import { findAuthorizedDirectory } from "@/lib/client/directories";
-import { renderExport, type ExportFormat } from "@/lib/client/export";
+import {
+  normalizeExportStyle,
+  renderExport,
+  type ExportFormat,
+} from "@/lib/client/export";
 import { startTaskNotification, stopTaskNotification } from "@/lib/client/shell";
 import {
   generateImages,
@@ -596,44 +600,65 @@ export async function executeToolCall(
       if (!["txt", "md", "docx", "xlsx", "pptx", "pdf", "csv"].includes(format)) {
         throw new Error(`不支持的文档格式：${format}`);
       }
-      const rendered = await renderExport({
-        format,
-        title: optionalString(args, "title"),
-        fileName: optionalString(args, "file_name"),
-        content: typeof args.content === "string" ? args.content : undefined,
-        sheets: Array.isArray(args.sheets) ? (args.sheets as never) : undefined,
-        slides: Array.isArray(args.slides) ? (args.slides as never) : undefined,
+      const rawStyle =
+        args.style && typeof args.style === "object" && !Array.isArray(args.style)
+          ? (args.style as Record<string, unknown>)
+          : {};
+      const style = normalizeExportStyle({
+        titleAlign: rawStyle.titleAlign ?? rawStyle.title_align,
+        bodyAlign: rawStyle.bodyAlign ?? rawStyle.body_align,
+        fontFamily: rawStyle.fontFamily ?? rawStyle.font_family,
+        fontSizePt: rawStyle.fontSizePt ?? rawStyle.font_size_pt,
+        titleFontSizePt: rawStyle.titleFontSizePt ?? rawStyle.title_font_size_pt,
       });
-      const saved = await LumeFiles.saveGeneratedFileBase64({
-        data: bytesToBase64(rendered.bytes),
-        name: rendered.name,
-        mime: rendered.mime,
-      });
-      const chatFile: ChatFile = {
-        id: `${callId}-0`,
-        url: fileUrlForPath(saved.path),
-        name: rendered.name,
-        mime: saved.mime,
-        bytes: saved.bytes,
-        source: "document",
-        nativeId: saved.id,
-      };
-      const savedPath = await saveMediaToAuthorizedDirectory(
-        args,
-        directories,
-        saved.id,
-        saved.mime,
+      const enabled = Object.keys(style).length > 0;
+      await startTaskNotification(
+        "正在生成文档",
+        enabled ? `${format.toUpperCase()} · 已应用自定义排版` : format.toUpperCase(),
       );
-      return {
-        ok: true,
-        summary: savedPath
-          ? `生成 ${rendered.name} 并保存到 ${savedPath}`
-          : `生成文档 ${rendered.name}`,
-        resultText: `已在本机生成文档 ${rendered.name}（${rendered.mime}，${rendered.bytes.length} 字节）${
-          savedPath ? `，并保存到授权目录 ${savedPath}` : ""
-        }。文件卡片已显示在对话中，用户可预览/下载。`,
-        files: [chatFile],
-      };
+      try {
+        const rendered = await renderExport({
+          format,
+          title: optionalString(args, "title"),
+          fileName: optionalString(args, "file_name"),
+          content: typeof args.content === "string" ? args.content : undefined,
+          sheets: Array.isArray(args.sheets) ? (args.sheets as never) : undefined,
+          slides: Array.isArray(args.slides) ? (args.slides as never) : undefined,
+          style: enabled ? style : undefined,
+        });
+        const saved = await LumeFiles.saveGeneratedFileBase64({
+          data: bytesToBase64(rendered.bytes),
+          name: rendered.name,
+          mime: rendered.mime,
+        });
+        const chatFile: ChatFile = {
+          id: `${callId}-0`,
+          url: fileUrlForPath(saved.path),
+          name: rendered.name,
+          mime: saved.mime,
+          bytes: saved.bytes,
+          source: "document",
+          nativeId: saved.id,
+        };
+        const savedPath = await saveMediaToAuthorizedDirectory(
+          args,
+          directories,
+          saved.id,
+          saved.mime,
+        );
+        return {
+          ok: true,
+          summary: savedPath
+            ? `生成 ${rendered.name} 并保存到 ${savedPath}`
+            : `生成文档 ${rendered.name}`,
+          resultText: `已在本机生成文档 ${rendered.name}（${rendered.mime}，${rendered.bytes.length} 字节）${
+            enabled ? "，已应用自定义排版样式" : ""
+          }${savedPath ? `，并保存到授权目录 ${savedPath}` : ""}。文件卡片已显示在对话中，用户可预览/下载。`,
+          files: [chatFile],
+        };
+      } finally {
+        await stopTaskNotification();
+      }
     }
 
     return {

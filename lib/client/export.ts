@@ -16,6 +16,16 @@ import * as XLSX from "xlsx";
 
 export type ExportFormat = "txt" | "md" | "docx" | "xlsx" | "pptx" | "pdf" | "csv";
 
+export type ExportAlign = "left" | "center" | "right" | "justify";
+
+export interface ExportStyle {
+  titleAlign?: ExportAlign;
+  bodyAlign?: ExportAlign;
+  fontFamily?: string;
+  fontSizePt?: number;
+  titleFontSizePt?: number;
+}
+
 export interface ExportTable {
   name?: string;
   rows: Array<Array<string | number | boolean | null>>;
@@ -34,6 +44,7 @@ export interface ExportInput {
   content?: string;
   sheets?: ExportTable[];
   slides?: ExportSlide[];
+  style?: ExportStyle;
 }
 
 export interface RenderedExport {
@@ -118,6 +129,41 @@ export function sanitizeDownloadName(raw: string): string {
 
 function normalizeNewlines(value: string): string {
   return value.replace(/\r\n?/g, "\n");
+}
+
+const EXPORT_ALIGNMENTS: ExportAlign[] = ["left", "center", "right", "justify"];
+
+/** Normalise user/tool supplied typography options into a safe, bounded style. */
+export function normalizeExportStyle(value: unknown): ExportStyle {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const raw = value as Record<string, unknown>;
+  const style: ExportStyle = {};
+  for (const key of ["titleAlign", "bodyAlign"] as const) {
+    const align = raw[key];
+    if (typeof align === "string" && EXPORT_ALIGNMENTS.includes(align as ExportAlign)) {
+      style[key] = align as ExportAlign;
+    }
+  }
+  if (typeof raw.fontFamily === "string") {
+    const font = raw.fontFamily.trim().slice(0, 60);
+    if (font) style.fontFamily = font;
+  }
+  for (const key of ["fontSizePt", "titleFontSizePt"] as const) {
+    const size = raw[key];
+    if (typeof size === "number" && Number.isFinite(size)) {
+      const min = key === "fontSizePt" ? 8 : 10;
+      const max = key === "fontSizePt" ? 24 : 48;
+      style[key] = Math.max(min, Math.min(max, Math.round(size * 2) / 2));
+    }
+  }
+  return style;
+}
+
+function docxAlignment(align: ExportAlign | undefined) {
+  if (align === "center") return AlignmentType.CENTER;
+  if (align === "right") return AlignmentType.RIGHT;
+  if (align === "justify") return AlignmentType.BOTH;
+  return AlignmentType.LEFT;
 }
 
 function splitTableRow(line: string): string[] {
@@ -218,37 +264,53 @@ function markdownToPlainText(content: string): string {
   return markdownToPlainLines(content).join("\n").replace(/\n{3,}/g, "\n\n").trimEnd();
 }
 
-function markdownToDocxRuns(text: string): TextRun[] {
+function markdownToDocxRuns(
+  text: string,
+  typography: { font?: string; size?: number } = {},
+): TextRun[] {
   const tokens = text.split(/(\*\*[^*]+\*\*|__[^_]+__|`[^`]+`|\[[^\]]+\]\([^)]+\)|(?<!\*)\*[^*\n]+\*(?!\*))/g);
   const runs: TextRun[] = [];
+  const defaultFont = typography.font || "Arial";
+  const defaultSize = typography.size ?? 22;
   for (const token of tokens) {
     if (!token) continue;
     if (/^\*\*[\s\S]+\*\*$/.test(token) || /^__[\s\S]+__$/.test(token)) {
-      runs.push(new TextRun({ text: token.slice(2, -2), bold: true }));
+      runs.push(
+        new TextRun({ text: token.slice(2, -2), bold: true, font: defaultFont, size: defaultSize }),
+      );
       continue;
     }
     if (/^`[\s\S]+`$/.test(token)) {
-      runs.push(new TextRun({ text: token.slice(1, -1), font: "Consolas" }));
+      runs.push(new TextRun({ text: token.slice(1, -1), font: "Consolas", size: defaultSize }));
       continue;
     }
     const link = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(token);
     if (link) {
-      runs.push(new TextRun({ text: link[1], style: "Hyperlink" }));
+      runs.push(new TextRun({ text: link[1], style: "Hyperlink", font: defaultFont, size: defaultSize }));
       if (link[2] && link[2] !== link[1]) {
-        runs.push(new TextRun({ text: ` (${link[2]})`, color: "6B7280", size: 18 }));
+        runs.push(
+          new TextRun({ text: ` (${link[2]})`, color: "6B7280", font: defaultFont, size: Math.min(defaultSize, 18) }),
+        );
       }
       continue;
     }
     if (/^\*[\s\S]+\*$/.test(token)) {
-      runs.push(new TextRun({ text: token.slice(1, -1), italics: true }));
+      runs.push(
+        new TextRun({ text: token.slice(1, -1), italics: true, font: defaultFont, size: defaultSize }),
+      );
       continue;
     }
-    runs.push(new TextRun({ text: token }));
+    runs.push(new TextRun({ text: token, font: defaultFont, size: defaultSize }));
   }
-  return runs.length > 0 ? runs : [new TextRun({ text })];
+  return runs.length > 0
+    ? runs
+    : [new TextRun({ text, font: defaultFont, size: defaultSize })];
 }
 
-function tableRowsToDocx(table: MarkdownTable): Table {
+function tableRowsToDocx(
+  table: MarkdownTable,
+  typography: { font?: string; size?: number } = {},
+): Table {
   const allRows = [table.headers, ...table.rows];
   const columnCount = Math.max(...allRows.map((row) => row.length), 1);
   return new Table({
@@ -259,7 +321,12 @@ function tableRowsToDocx(table: MarkdownTable): Table {
           children: Array.from({ length: columnCount }, (_, column) => {
             const value = row[column] ?? "";
             return new TableCell({
-              children: [new Paragraph({ children: markdownToDocxRuns(value) })],
+              children: [
+                new Paragraph({
+                  alignment: docxAlignment(undefined),
+                  children: markdownToDocxRuns(value, typography),
+                }),
+              ],
             });
           }),
         }),
@@ -267,7 +334,18 @@ function tableRowsToDocx(table: MarkdownTable): Table {
   });
 }
 
-async function markdownToDocx(content: string): Promise<Uint8Array> {
+async function markdownToDocx(
+  content: string,
+  title?: string,
+  style?: ExportStyle,
+): Promise<Uint8Array> {
+  const safeStyle = normalizeExportStyle(style);
+  const font = safeStyle.fontFamily || "Arial";
+  const fontSize = Math.round((safeStyle.fontSizePt ?? 11) * 2);
+  const titleSize = Math.round((safeStyle.titleFontSizePt ?? 18) * 2);
+  const bodyAlign = docxAlignment(safeStyle.bodyAlign);
+  const titleAlign = docxAlignment(safeStyle.titleAlign);
+  const typography = { font, size: fontSize };
   const lines = normalizeNewlines(content).split("\n");
   const children: Array<Paragraph | Table> = [];
   let inCode = false;
@@ -277,6 +355,7 @@ async function markdownToDocx(content: string): Promise<Uint8Array> {
     for (const line of codeLines) {
       children.push(
         new Paragraph({
+          alignment: AlignmentType.LEFT,
           children: [new TextRun({ text: line || " ", font: "Consolas", size: 18 })],
         }),
       );
@@ -300,21 +379,29 @@ async function markdownToDocx(content: string): Promise<Uint8Array> {
       while (cursor < lines.length && lines[cursor].includes("|") && lines[cursor].trim()) cursor += 1;
       const table = parseMarkdownTables(lines.slice(index, cursor).join("\n"))[0];
       if (table) {
-        children.push(tableRowsToDocx(table));
+        children.push(tableRowsToDocx(table, typography));
         index = cursor - 1;
         continue;
       }
     }
     if (!line.trim()) {
-      children.push(new Paragraph({ text: "" }));
+      children.push(new Paragraph({ text: "", alignment: bodyAlign }));
       continue;
     }
     const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     if (heading) {
+      const headingSize =
+        heading[1].length === 1
+          ? titleSize
+          : Math.max(fontSize, Math.round(titleSize * 0.8));
       children.push(
         new Paragraph({
           heading: HEADING_LEVELS[heading[1].length] ?? HeadingLevel.HEADING_6,
-          children: markdownToDocxRuns(heading[2]),
+          alignment: titleAlign,
+          children: markdownToDocxRuns(heading[2], {
+            font,
+            size: headingSize,
+          }),
         }),
       );
       continue;
@@ -322,7 +409,7 @@ async function markdownToDocx(content: string): Promise<Uint8Array> {
     if (/^\s*(---+|\*\*\*+|___+)\s*$/.test(line)) {
       children.push(
         new Paragraph({
-          children: [new TextRun({ text: "────────────────────────", color: "D1D5DB" })],
+          children: [new TextRun({ text: "────────────────────────", color: "D1D5DB", font, size: fontSize })],
           alignment: AlignmentType.CENTER,
         }),
       );
@@ -333,7 +420,8 @@ async function markdownToDocx(content: string): Promise<Uint8Array> {
       children.push(
         new Paragraph({
           bullet: { level: 0 },
-          children: markdownToDocxRuns(bullet[1]),
+          alignment: bodyAlign,
+          children: markdownToDocxRuns(bullet[1], typography),
         }),
       );
       continue;
@@ -342,9 +430,10 @@ async function markdownToDocx(content: string): Promise<Uint8Array> {
     if (numbered) {
       children.push(
         new Paragraph({
+          alignment: bodyAlign,
           children: [
-            new TextRun({ text: `${numbered[1]}. `, bold: true }),
-            ...markdownToDocxRuns(numbered[2]),
+            new TextRun({ text: `${numbered[1]}. `, bold: true, font, size: fontSize }),
+            ...markdownToDocxRuns(numbered[2], typography),
           ],
         }),
       );
@@ -353,22 +442,44 @@ async function markdownToDocx(content: string): Promise<Uint8Array> {
     if (/^\s*>\s?/.test(line)) {
       children.push(
         new Paragraph({
-          children: markdownToDocxRuns(line.replace(/^\s*>\s?/, "")),
+          alignment: bodyAlign,
+          children: markdownToDocxRuns(line.replace(/^\s*>\s?/, ""), typography),
           style: "Quote",
         }),
       );
       continue;
     }
-    children.push(new Paragraph({ children: markdownToDocxRuns(line) }));
+    children.push(
+      new Paragraph({
+        alignment: bodyAlign,
+        children: markdownToDocxRuns(line, typography),
+      }),
+    );
   }
   if (inCode) flushCode();
+
+  const trimmedTitle = title?.trim();
+  if (trimmedTitle) {
+    const firstText = lines.find((line) => line.trim())?.trim() ?? "";
+    const headingMatch = /^#{1,6}\s+(.*)$/.exec(firstText);
+    const firstHeading = headingMatch ? headingMatch[1].trim() : firstText.replace(/\*\*/g, "").trim();
+    if (firstHeading !== trimmedTitle.replace(/\*\*/g, "").trim()) {
+      children.unshift(
+        new Paragraph({
+          heading: HeadingLevel.HEADING_1,
+          alignment: titleAlign,
+          children: [new TextRun({ text: trimmedTitle, bold: true, font, size: titleSize })],
+        }),
+      );
+    }
+  }
 
   const document = new Document({
     styles: {
       default: {
         document: {
-          run: { font: "Arial", size: 22, color: "1F2937" },
-          paragraph: { spacing: { after: 120, line: 300 } },
+          run: { font, size: fontSize, color: "1F2937" },
+          paragraph: { alignment: bodyAlign, spacing: { after: 120, line: 300 } },
         },
       },
     },
@@ -560,12 +671,18 @@ function slideBulletChunks(bullets: string[], maxPerSlide = 7): string[][] {
 
 async function markdownToPptx(input: ExportInput): Promise<Uint8Array> {
   const pptx = new PptxGenJS();
+  const style = normalizeExportStyle(input.style);
+  const fontFace = style.fontFamily || "Microsoft YaHei";
+  const titleAlign =
+    style.titleAlign === "right" ? "right" : style.titleAlign === "center" ? "center" : "left";
+  const bodyAlign =
+    style.bodyAlign === "justify" ? "justify" : style.bodyAlign || "left";
   pptx.layout = "LAYOUT_WIDE";
   pptx.author = "Lume";
   pptx.title = input.title || "Lume 导出";
   pptx.theme = {
-    headFontFace: "Microsoft YaHei",
-    bodyFontFace: "Microsoft YaHei",
+    headFontFace: fontFace,
+    bodyFontFace: fontFace,
   };
 
   const title = input.title?.trim() || "Lume 导出";
@@ -581,7 +698,8 @@ async function markdownToPptx(input: ExportInput): Promise<Uint8Array> {
     fontSize: 38,
     bold: true,
     color: "1F2937",
-    fontFace: "Microsoft YaHei",
+    fontFace,
+    align: titleAlign,
     breakLine: false,
   });
   titleSlide.addText("由 Lume 导出", {
@@ -591,7 +709,8 @@ async function markdownToPptx(input: ExportInput): Promise<Uint8Array> {
     h: 0.5,
     fontSize: 15,
     color: "6B7280",
-    fontFace: "Microsoft YaHei",
+    fontFace,
+    align: titleAlign,
   });
   titleSlide.addShape("rect", {
     x: 0.8,
@@ -623,7 +742,8 @@ async function markdownToPptx(input: ExportInput): Promise<Uint8Array> {
         fontSize: 28,
         bold: true,
         color: "1F2937",
-        fontFace: "Microsoft YaHei",
+        fontFace,
+        align: titleAlign,
       });
       if (chunk.length > 0) {
         slide.addText(
@@ -637,7 +757,8 @@ async function markdownToPptx(input: ExportInput): Promise<Uint8Array> {
             w: 11.7,
             h: 5.5,
             valign: "top",
-            fontFace: "Microsoft YaHei",
+            fontFace,
+            align: bodyAlign,
             fit: "shrink",
           },
         );
@@ -649,7 +770,7 @@ async function markdownToPptx(input: ExportInput): Promise<Uint8Array> {
           h: 1,
           fontSize: 18,
           color: "9CA3AF",
-          fontFace: "Microsoft YaHei",
+          fontFace,
         });
       }
     });
@@ -711,7 +832,7 @@ async function renderPdfWithOfficePlugin(
     let source: Uint8Array;
     let inputName: string;
     if (content.trim()) {
-      source = await markdownToDocx(content);
+      source = await markdownToDocx(content, title, input.style);
       inputName = "lume-export.docx";
     } else if (input.sheets && input.sheets.length > 0) {
       source = workbookFromTables(sheetsFromMarkdown(content, title, input.sheets));
@@ -749,7 +870,7 @@ export async function renderExport(input: ExportInput): Promise<RenderedExport> 
   } else if (format === "md") {
     bytes = new TextEncoder().encode(content);
   } else if (format === "docx") {
-    bytes = await markdownToDocx(content);
+    bytes = await markdownToDocx(content, title, input.style);
   } else if (format === "xlsx") {
     bytes = workbookFromTables(sheetsFromMarkdown(content, title, input.sheets));
   } else if (format === "pptx") {
@@ -770,9 +891,15 @@ export async function renderExport(input: ExportInput): Promise<RenderedExport> 
       bytes = officeBytes;
     } else {
       const { LumeFiles } = await import("@/lib/client/files");
+      const style = normalizeExportStyle(input.style);
+      const pdfAlign = (value: ExportAlign | undefined) =>
+        value === "center" || value === "right" ? value : "left";
       const rendered = await LumeFiles.renderPdfBase64({
         title,
         content: markdownToPlainText(content),
+        fontSize: style.fontSizePt,
+        align: pdfAlign(style.bodyAlign),
+        titleAlign: pdfAlign(style.titleAlign),
       });
       bytes = base64ToBytes(rendered.base64);
     }
