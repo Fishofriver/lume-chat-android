@@ -45,8 +45,8 @@ const officeRootfsByAbi = {
   x86_64: process.env.LUME_OFFICE_ROOTFS_X86_64 || path.join(stage5, "office-rootfs-amd64.tar.gz"),
 };
 const officeInstalledSizeByAbi = {
-  arm64: 640_000_000,
-  x86_64: 610_000_000,
+  arm64: 720_000_000,
+  x86_64: 690_000_000,
 };
 
 const privateKey = createPrivateKey(readFileSync(keyPath, "utf8"));
@@ -154,10 +154,15 @@ if (only === "all" || only === "office") {
         name: "LibreOffice / 办公文件能力",
         type: "office",
         abi,
-        pluginVersion: officeVersion,
+          pluginVersion: officeVersion,
         rootfsPath: rootfs,
         description: "LibreOffice headless 办公文档能力（Writer/Calc/Impress）",
-        changelog: ["首个版本：LibreOffice headless 文档读写与格式转换，依赖虚拟运行环境。"],
+          changelog:
+            officeVersion === "1.0.0"
+              ? ["首个版本：LibreOffice headless 文档读写与格式转换，依赖虚拟运行环境。"]
+              : [
+                  "新增 LibreOffice UNO 富文档合成能力：公式、彩色文字/高亮、粗斜体/下划线/上下标、表格、图片、页眉页脚页码、目录与分页。",
+                ],
         entryDescription: "使用 LibreOffice headless 进行复杂 Office 文档的读取与格式转换，不重复内置 Ubuntu 基础系统。",
         dependencies: [`lume.runtime.linux>=${runtimeVersion}`],
         permissions: ["runtime.execute"],

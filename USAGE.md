@@ -79,7 +79,7 @@ Lume 是一个本地优先的 AI 工作台：支持多服务商的聊天、生�
 对话中，模型可按需调用本机工具；优先使用原生工具调用（tool calling / function calling / tool use），如果服务商拒绝 tools 参数，会自动改用文本工具标记重试：
 
 - **文件访问**：查看目录、读取文本文件、搜索文件、写入文本文件、创建文件夹、删除、重命名、复制、移动；只能在已授权目录内进行
-- **生成内容**：生成图片、生成视频、生成文档（`txt` / `md` / `docx` / `xlsx` / `pptx` / `pdf` / `csv`），结果会以卡片形式直接显示在对话中；你明确要求标题/正文对齐、字体或字号时，模型会在生成文档时填写 `style` 排版参数（Docx/PPTX/PDF 生效）
+- **生成内容**：生成图片、生成视频、生成文档（`txt` / `md` / `docx` / `xlsx` / `pptx` / `pdf` / `csv`），结果会以卡片形式直接显示在对话中；你明确要求标题/正文对齐、字体或字号时，模型会在生成文档时填写 `style` 排版参数（Docx/PPTX/PDF 生效）。安装办公文件插件（v1.1.0+）后，模型可在 `create_document` 中填写 `document` 富文档规范，由 LibreOffice UNO 合成彩色文字、文字高亮、粗体/斜体/下划线/删除线/上下标、LaTeX 公式、表格（表头底色/单元格样式）、图片（base64/data URL）、页眉页脚与页码、目录与分页；xlsx 支持公式、单元格样式与列宽。该能力用于生成新文档或转换格式，不直接编辑已有 Office 文档
 - **授权目录**：进入「设置 → 权限」→「添加目录」，通过系统文件选择器（SAF）选一个文件夹并允许访问；Lume 不申请“所有文件访问权限”，只能看到你授权的目录。可点「校验授权」检查目录是否仍有效，也可移除目录
 - **权限策略**：在同一设置页选择读取本地文件、修改与保存文件的策略：每次询问 / 始终允许 / 禁止。默认每次询问
 - **授权弹窗**：模型调用需要授权的工具时会出现“允许工具操作？”：
@@ -88,7 +88,7 @@ Lume 是一个本地优先的 AI 工作台：支持多服务商的聊天、生�
   - 拒绝：拒绝本次调用，模型会收到“被拒绝”并继续回答
   - 关闭弹窗/返回：等同拒绝；也可以点「停止生成」立即中断整轮回答
 - **生成并保存到目录**：生成图片/视频/文档本身不需要目录权限；如果模型请求把结果保存到某个已授权目录（例如 `save_directory: "Lume"`），会再向你申请该目录的写入权限
-- **限制**：一轮回答最多连续执行 8 步工具调用；对话历史发送给模型的上下文上限为最近 300 条、单条 1.2 万字、总计约 50 万字，更早的记录仍保留在本机但不参与上下文；`docx` / `xlsx` / `pptx` 为纯 JS 基础排版生成，`pdf` 优先使用 LibreOffice 插件高保真转换、未安装或失败时回退 Android 原生 PDF 绘制，`csv` 为 UTF-8（带 BOM）文本
+- **限制**：一轮回答最多连续执行 8 步工具调用；对话历史发送给模型的上下文上限为最近 300 条、单条 1.2 万字、总计约 50 万字，更早的记录仍保留在本机但不参与上下文；`docx` / `xlsx` / `pptx` 为纯 JS 基础排版生成，`pdf` 优先使用 LibreOffice 插件高保真转换、未安装或失败时回退 Android 原生 PDF 绘制（`csv` 为 UTF-8 带 BOM 文本）；富文档合成（`document` 参数）依赖办公文件插件，插件未安装时会报「办公文件插件尚未安装」，不会自动降级为完整样式
 - **常见模型**：OpenAI Chat Completions、OpenAI Responses、Anthropic Messages 三种接口下的工具调用均已适配；不支持 tools 的模型会自动尝试文本标记方式，但具体是否支持及效果仍以服务商/模型为准
 
 ### 插件、虚拟运行环境与 LibreOffice
@@ -101,14 +101,14 @@ Lume 是一个本地优先的 AI 工作台：支持多服务商的聊天、生�
 4. 安装完成后会校验索引签名（Ed25519）、安装包 SHA-256 与 Ed25519 签名、设备 ABI、应用版本和依赖，再解压到应用私有目录
 5. 点「测试运行环境」会在本机启动一次受控 Linux 运行时并显示 Ubuntu 版本、内核与耗时；成功显示「运行环境正常」和 `lume-runtime-ok`
 6. 有更新版本时可点「更新」；更新后旧版本会保留，可在卡片上点「切换到 v旧版本」回滚；点「卸载」删除插件文件（若有其他插件依赖它，会提示先卸载依赖插件）
-7. 安装虚拟运行环境后，在「LibreOffice / 办公文件能力」卡片上点「安装」（x86_64 约 234.4 MB、arm64 约 231.2 MB，安装后约 600 MB）；它依赖 `lume.runtime.linux>=1.0.1`，未安装或版本不满足时会提示先更新虚拟运行环境
+7. 安装虚拟运行环境后，在「LibreOffice / 办公文件能力」卡片上点「安装」（x86_64 约 244.4 MB、arm64 约 241.1 MB，安装后约 633 MB）；它依赖 `lume.runtime.linux>=1.0.1`，未安装或版本不满足时会提示先更新虚拟运行环境
 8. 安装完成后点「测试办公插件」，成功会显示「办公插件正常」、LibreOffice 版本（如 24.2.2.2）与耗时；同样支持更新、切换回滚与卸载
 
 说明：
 
 - **虚拟运行环境**（`lume.runtime.linux`）包含 PRoot + Ubuntu 24.04.5 LTS 最小 rootfs，不含 LibreOffice；它只向其他插件提供受控 Linux 运行时，应用内不提供终端或任意命令入口
-- **LibreOffice / 办公文件能力**（`lume.office.libreoffice`）只包含 LibreOffice headless（Writer/Calc/Impress）、字体与配置的 overlay；安装时与虚拟运行环境 Base 合并，通过受控 PRoot 进程执行 `soffice --headless --convert-to`，支持 doc/docx/xls/xlsx/ppt/pptx 等与 PDF 等格式互转；两个插件可分别安装、更新、卸载，卸载虚拟运行环境前必须先卸载 LibreOffice 插件
-- 安装 LibreOffice 插件后，对话导出与工具生成的 PDF 会优先使用 LibreOffice 转换；未安装或转换失败时自动回退内置导出/Android 原生 PDF 绘制，不会阻塞聊天
+- **LibreOffice / 办公文件能力**（`lume.office.libreoffice`）包含 LibreOffice headless（Writer/Calc/Impress/Math）、Python 3 与 `python3-uno`、字体与配置的 overlay；安装时与虚拟运行环境 Base 合并，通过受控 PRoot 进程执行 `soffice --headless --convert-to` 完成格式互转，或运行 `/usr/share/lume/office/compose.py` 受控脚本调用 UNO 合成富文档（只接受固定 schema 的数据）；两个插件可分别安装、更新、卸载，卸载虚拟运行环境前必须先卸载 LibreOffice 插件
+- 安装 LibreOffice 插件后，对话导出与工具生成的 PDF 会优先使用 LibreOffice 转换；未安装或转换失败时自动回退内置导出/Android 原生 PDF 绘制，不会阻塞聊天。富文档（`document` 参数）通过 UNO 直接合成 docx/pdf/xlsx/csv，不依赖系统的 `convert-to` 排版；插件未安装或版本过旧时会明确提示，需要先安装/更新插件
 - 插件包与索引均须经过 Ed25519 签名校验；默认源由 `Fishofriver/lume-chat-plugins` 管理仓库发布，每个插件由独立子仓库（`lume-plugin-runtime`、`lume-plugin-office`）的 Release 托管安装包；索引地址与状态存在本机；不支持任意第三方未签名包
 - 插件安装包与解压后的 rootfs 会占用手机存储（例如 x86_64 模拟器包约 28.6 MB，安装后约 78 MB），安装前会检查剩余空间
 

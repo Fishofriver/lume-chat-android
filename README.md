@@ -4,7 +4,7 @@ Lume 是一个 **本地优先、支持多服务商的大模型聊天、生图和
 
 本仓库是原 Lume Chat 的 Android 独立运行改造版：界面使用 Capacitor 打包进 APK，手机直接访问你配置的模型服务商，不再需要自托管服务器、Node 服务或浏览器 PWA。模型接口地址、API Key 和模型列表都由你在应用内自行配置。
 
-> **开发中版本 v1.1.0**：当前分支按阶段推进 v1.1.0（尚未发布，正式发布前需完成用户验收）。已包含统一风格模型/参数选择器与推理强度、手势与返回层级优化、首次启动引导与附件分类、模型能力识别/手动覆盖与诊断日志导出、IndexedDB 会话存储、上下文占用与摘要压缩、备份导入导出、会话搜索/置顶/标签/批量管理、继续生成与分支、自动重试与备用模型、长对话可变高度虚拟列表、对话级多技能选择/多技能叠加/「总结为技能」与 `save_skill` 工具，以及文档自定义排版（标题/正文对齐、字体与字号）与导出预览、文件中心、PDF/Office/文本/音视频原生预览和缓存清理；本 README 下载区仍为已发布的 v1.0.2。
+> **开发中版本 v1.1.0**：当前分支按阶段推进 v1.1.0（尚未发布，正式发布前需完成用户验收）。已包含统一风格模型/参数选择器与推理强度、手势与返回层级优化、首次启动引导与附件分类、模型能力识别/手动覆盖与诊断日志导出、IndexedDB 会话存储、上下文占用与摘要压缩、备份导入导出、会话搜索/置顶/标签/批量管理、继续生成与分支、自动重试与备用模型、长对话可变高度虚拟列表、对话级多技能选择/多技能叠加/「总结为技能」与 `save_skill` 工具，文档自定义排版（标题/正文对齐、字体与字号）与导出预览、文件中心、PDF/Office/文本/音视频原生预览和缓存清理，以及基于 LibreOffice UNO 的富文档生成（彩色文字/高亮/粗斜体/下划线/删除线/上下标/公式/表格/图片/页眉页脚页码/目录）；本 README 下载区仍为已发布的 v1.0.2。
 
 > 详细操作见 **[使用教程（USAGE.md）](./USAGE.md)**。
 >
@@ -57,13 +57,13 @@ Lume 是一个 **本地优先、支持多服务商的大模型聊天、生图和
 - **模型能力与跨模型切换**：服务商编辑页可为每个模型覆盖「视觉 / 工具 / 推理」能力（自动 / 支持 / 不支持）；DeepSeek V4 / V4.1 Flash 等模型自动识别为视觉模型，图片附件直接以图片输入而非经视觉模型转述；生成中切换模型会取消上一请求；切到不支持工具的模型时，历史工具调用会转换为普通文本说明，避免接口报错
 - **本机工具调用与文件访问**：支持原生工具调用的模型可按需调用本机工具（查看/读取/搜索文本文件，写入/创建文件夹/删除/重命名/复制/移动，生成图片/视频/Word/Excel/PPT/PDF/CSV/TXT/MD 文档）；只在用户通过系统文件选择器（SAF）授权的目录内操作，按“每次询问 / 始终允许 / 禁止”的读写策略授权；模型不支持原生 tools 协议时自动降级为文本工具标记重试；工具卡片、权限弹窗、停止生成与结果预览都在对话中展示
 - **对话内生成文件与媒体**：生成结果直接以图片/视频/文档卡片出现在对话里；生成的图片/视频进入全局媒体库；文档用纯 JS 在设备端生成，可选保存到已授权的目录
-- **插件与虚拟运行环境**：侧栏「插件」页内置 Lume 官方插件源（`lume-chat-plugins` Release，Ed25519 签名），也支持填写自定义插件索引（自托管/局域网），可查看设备架构/存储、安装/更新/回滚/卸载插件；「虚拟运行环境」插件（PRoot + Ubuntu 24.04.5 LTS arm64/x86_64 最小 rootfs，不含 LibreOffice）可独立安装并测试；「LibreOffice / 办公文件能力」插件依赖虚拟运行环境，提供 headless Writer/Calc/Impress 文档转换与高保真 PDF 导出（两个插件可分别安装、更新、卸载）
+- **插件与虚拟运行环境**：侧栏「插件」页内置 Lume 官方插件源（`lume-chat-plugins` Release，Ed25519 签名），也支持填写自定义插件索引（自托管/局域网），可查看设备架构/存储、安装/更新/回滚/卸载插件；「虚拟运行环境」插件（PRoot + Ubuntu 24.04.5 LTS arm64/x86_64 最小 rootfs，不含 LibreOffice）可独立安装并测试；「LibreOffice / 办公文件能力」插件依赖虚拟运行环境，提供 headless Writer/Calc/Impress 文档转换、高保真 PDF 导出，以及基于 Python UNO 的受控富文档合成（docx/pdf/xlsx/csv）（两个插件可分别安装、更新、卸载）
 - **对话 / 生图 / 生视频三分区**：按模型能力显示比例、尺寸、质量、清晰度、时长、张数、参考图与首尾帧参数；支持连续修改上一张图片 / 上一段视频（Grok Imagine Video）
 - **聊天附件**：回形针菜单提供「图片」「文件」「拍照」三个入口（系统照片选择器 / SAF 文件选择器 / 系统相机），图片、PDF、DOCX、XLSX、PPTX、TXT/Markdown/CSV/JSON、音频、视频均在手机本地解析，不经过自建服务器
 - **首次启动引导**：首次打开应用显示三步引导：隐私与本地优先说明、通知/电池优化/自启动等权限主动请求与状态显示、服务商配置入口；可在「设置 → 关于与更新 → 新手引导」重新查看
 - **图片理解兜底**：当前对话模型不支持视觉时，自动调用已配置的视觉模型生成图片描述
 - **音视频理解**：本地提取 WAV 音轨和关键帧，调用已配置的语音转写模型 / 视觉模型；音轨最多转写前 5 分钟
-- **文件导出与排版**：回答可导出为 `txt` / `md` / `docx` / `xlsx` / `pptx` / `pdf` / `csv`；导出前会弹出预览与排版面板，可为 Docx / PDF / PPTX 设置标题与正文对齐（左/居中/右/两端对齐）、字体与字号，并在白纸预览中确认后保存到 `Download/Lume/`；模型「生成文档」工具也支持 `style` 排版参数（需用户明确要求）。安装 LibreOffice 插件后，PDF 优先通过 LibreOffice 高保真转换，插件未安装或转换失败时自动回退到内置 PDF 绘制（会应用对齐与字号）
+- **文件导出与排版**：回答可导出为 `txt` / `md` / `docx` / `xlsx` / `pptx` / `pdf` / `csv`；导出前会弹出预览与排版面板，可为 Docx / PDF / PPTX 设置标题与正文对齐（左/居中/右/两端对齐）、字体与字号，并在白纸预览中确认后保存到 `Download/Lume/`；模型「生成文档」工具也支持 `style` 排版参数（需用户明确要求）。安装 LibreOffice 插件后，PDF 优先通过 LibreOffice 高保真转换，插件未安装或转换失败时自动回退到内置 PDF 绘制（会应用对齐与字号）；模型「生成文档」工具的 `document` 参数经 LibreOffice 插件合成富文档：彩色文字、高亮、粗斜体、下划线、删除线、上下标、LaTeX 公式、表格、图片、页眉页脚与页码、目录、分页，xlsx 支持公式、单元格样式与列宽（仅支持生成与转换，不编辑已有 Office 文档）
 - **文件中心**：侧栏「文件」页汇总对话生成文件、全局媒体库与用户附件；支持按名称/对话/提示词/模型搜索，按类型与来源筛选、排序，查看占用统计、预览、下载、系统分享、删除与清理未被引用的本机媒体缓存。图片/视频/音频可直接播放，PDF 用原生渲染分页预览（最多 8 页），Office 文档需在 App 内通过虚拟运行环境 + LibreOffice 插件转为 PDF 后预览，TXT/MD/CSV/JSON 等文本直接阅读；聊天中的文档/附件/生成文件卡片也可点开预览
 - **诊断日志**：「设置 → 关于与更新 → 诊断日志」可导出最近 200 条前端错误、网络失败、工具失败与模型切换记录到 `Download/Lume/lume-diagnostics-*.txt`；导出前自动隐藏 API Key、令牌、密码、Authorization 与 base64 数据，仅保存在本机
 - **界面与手势**：浅色 / 深色 / 跟随系统（状态栏和导航栏同步）、电脑版宽度视图、软键盘适配；全屏页与设置栏目标签平滑切换、设置紫色指示块跟随手指滑动并尽量居中；主界面非边缘横滑切换模式、侧栏跟手拖拽、应用内右滑返回按页面层级逐级返回（插件/技能/设置返回侧栏），系统返回键与系统侧边手势同样逐级返回；仅电脑版允许缩放，手机版禁用缩放；图片卡片/附件/聊天图片支持全屏预览
@@ -77,7 +77,7 @@ Lume 是一个 **本地优先、支持多服务商的大模型聊天、生图和
 - **不需要** Node 服务端、`ffmpeg`、Python/PyMuPDF；附件解析与导出均在设备端完成（pdf.js、mammoth、xlsx、jszip、Android MediaCodec / MediaMetadataRetriever）
 - 仅支持 **Android 8.0 及以上**（`minSdk 26`）；不支持 iOS，不提供网页版/服务端版部署
 - 当前交付为 **release 构建 + release 自签名 APK**（`minifyEnabled=false`，非 `debuggable`）；签名 keystore 与 `keystore.properties` 保存在仓库外/本地且不提交，正式发布前请替换为你自己的 release keystore，并妥善备份
-- 限制：本机文件读写仅限用户在「设置 → 权限」中通过 SAF 授权的目录，不申请“所有文件访问权限”；内置文档生成覆盖 txt / md / docx / xlsx / pptx / pdf / csv 的基础结构，复杂 Office 排版与格式转换由可选的 LibreOffice 插件处理（未安装或失败时回退内置生成）；优先使用原生工具调用（function calling / tool use），被服务商拒绝时降级为文本工具标记重试，但模型仍可能不遵循标记格式
+- 限制：本机文件读写仅限用户在「设置 → 权限」中通过 SAF 授权的目录，不申请“所有文件访问权限”；内置文档生成覆盖 txt / md / docx / xlsx / pptx / pdf / csv 的基础结构，复杂 Office 排版、富文档生成（document 参数，需办公插件 v1.1.0+ 与虚拟运行环境）与格式转换由可选的 LibreOffice 插件处理（未安装或富合成失败时不回退完整样式，仅提示安装/使用基础导出）；优先使用原生工具调用（function calling / tool use），被服务商拒绝时降级为文本工具标记重试，但模型仍可能不遵循标记格式
 
 ## 技术栈
 
@@ -160,7 +160,7 @@ node scripts/serve-plugins.mjs   # 本地测试：http://127.0.0.1:8766/index.js
 
 虚拟运行环境插件 `lume.runtime.linux` 由 PRoot 5.1.107.105（Termux proot 包，GPL-2.0+）、libtalloc 2.5.0（LGPL-3.0）、libandroid-shmem 0.7 与 Ubuntu Base 24.04.5 LTS 最小 rootfs 构成。为让 Android 将 `libtalloc` 作为原生库打包，随 APK 的 `libproot.so` 的 `DT_NEEDED` 已从 `libtalloc.so.2` 改写为 `libtalloc.so`（文件长度不变）。本插件不包含 LibreOffice，也不会向对话暴露终端或任意命令入口。
 
-办公文件插件 `lume.office.libreoffice` 只包含 LibreOffice headless（Writer/Calc/Impress）、所需字体与配置的 overlay（x86_64 安装包约 234.4 MB，arm64 约 231.2 MB，安装后约 600 MB），依赖 `lume.runtime.linux>=1.0.1`；安装时原生端会把虚拟运行环境 Base 合并到插件 rootfs 中，再以 PRoot 受控启动 `soffice --headless --convert-to` 完成文档转换。LibreOffice 以 MPL-2.0 发布，字体（Noto CJK 为 OFL-1.1，DejaVu 为 Bitstream Vera 许可）及其他 Ubuntu 包遵循各自许可证；本仓库不分发插件二进制，需要按上述脚本在本地自行构建并配置签名/托管。由于 Android 应用沙箱中 LibreOffice 的 Debian postinst 不会执行，overlay 构建脚本会在 rootfs 中补齐 `/etc/libreoffice/registry` 下指向 `usr/lib/libreoffice/share/.registry` 的符号链接；同时为兼容 Android 的 `/proc/version` 限制，运行 PRoot 时会把应用生成的版本文件绑定到 `/proc/version`。
+办公文件插件 `lume.office.libreoffice` 包含 LibreOffice headless（Writer/Calc/Impress/Math）、Python 3 + `python3-uno`、所需字体与配置的 overlay（x86_64 安装包约 244.4 MB，arm64 约 241.1 MB，安装后约 633 MB），依赖 `lume.runtime.linux>=1.0.1`；安装时原生端会把虚拟运行环境 Base 合并到插件 rootfs 中，再以 PRoot 受控启动 `soffice --headless --convert-to` 完成文档转换，或经 `/usr/share/lume/office/compose.py` 受控脚本调用 UNO 合成富文档（仅接受固定 schema 的数据，不向模型暴露任意命令或终端）。LibreOffice 以 MPL-2.0 发布，字体（Noto CJK 为 OFL-1.1，DejaVu 为 Bitstream Vera 许可）及其他 Ubuntu 包遵循各自许可证；本仓库不分发插件二进制，需要按上述脚本在本地自行构建并配置签名/托管。由于 Android 应用沙箱中 LibreOffice 的 Debian postinst 不会执行，overlay 构建脚本会在 rootfs 中补齐 `/etc/libreoffice/registry` 下指向 `usr/lib/libreoffice/share/.registry` 的符号链接；同时为兼容 Android 的 `/proc/version` 限制，运行 PRoot 时会把应用生成的版本文件绑定到 `/proc/version`。
 
 ## 安装与签名
 

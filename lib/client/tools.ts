@@ -205,7 +205,7 @@ const TOOLS: UpstreamTool[] = [
   {
     name: TOOL_NAMES.createDocument,
     description:
-      "根据内容在本机生成办公/文档文件（docx、xlsx、pptx、pdf、csv、md、txt），并作为文件卡片显示在对话中。docx 适合完整排版文档，xlsx/csv 适合表格（sheets），pptx 适合演示文稿（slides），pdf 适合打印/分享的正文排版，md/txt 适合纯文本。生成结果可另存到已授权目录。",
+      "根据内容在本机生成办公/文档文件（docx、xlsx、pptx、pdf、csv、md、txt），并作为文件卡片显示在对话中。docx 适合完整排版文档，xlsx/csv 适合表格（sheets），pptx 适合演示文稿（slides），pdf 适合打印/分享的正文排版，md/txt 适合纯文本。若用户要求彩色文字、文字高亮、粗斜体、上下标、复杂公式、表格、图片、页眉页脚页码或目录等富排版，请使用 document 对象（仅 docx/pdf/xlsx/csv，由本机 LibreOffice 插件合成，要求已安装办公文件插件）。生成结果可另存到已授权目录。",
     parameters: {
       type: "object",
       properties: {
@@ -218,11 +218,31 @@ const TOOLS: UpstreamTool[] = [
         title: { type: "string", description: "可选文档标题。" },
         content: {
           type: "string",
-          description: "文档正文（txt/md/docx 使用 Markdown/纯文本）。",
+          description: "文档正文（txt/md/docx 使用 Markdown/纯文本）；使用 document 时不需要填写。",
+        },
+        document: {
+          type: "object",
+          description:
+            "可选：LibreOffice 富文档规范（docx/pdf/xlsx/csv 生效）。kind=writer 时用 blocks 数组：paragraph{text 或 runs, align, indent}/heading{level,text}/list{ordered,items}/formula{formula 或 math（LaTeX 或 LibreOffice Math 语法）, align, size}/table{headers,rows,header_background,cell_align}/image{data（base64 或 data URL）,mime,width,height（cm）,alt}/toc{title,levels}/page_break；runs 为 {text,bold,italic,underline,strike,superscript,subscript,font,size,color,highlight,link} 数组。style 支持 font_family、font_size_pt、title_font_size_pt、color、body_align、line_spacing；page 支持 size(A4/A3/A5/Letter/Legal)、orientation、margin{left,right,top,bottom}、background、header/footer{text,runs,align,pageNumber,pageCount}；properties 支持 title/author/subject/description。xlsx/csv 用 kind=calc 与 sheets[{name,rows,header?}]，单元格可为文本/数字/布尔或 {value|text,formula（=开头）,bold,italic,color,background,size,align}。",
+          properties: {
+            kind: { type: "string", enum: ["writer", "calc"] },
+            title: { type: "string" },
+            blocks: {
+              type: "array",
+              items: { type: "object" },
+            },
+            sheets: {
+              type: "array",
+              items: { type: "object" },
+            },
+            style: { type: "object" },
+            page: { type: "object" },
+            properties: { type: "object" },
+          },
         },
         sheets: {
           type: "array",
-          description: "xlsx 的工作表列表：每个表包含 name 与 rows（二维数组）。",
+          description: "xlsx 的简单工作表列表：每个表包含 name 与 rows（二维数组）；富表格请用 document。",
           items: {
             type: "object",
             properties: {
@@ -439,6 +459,7 @@ export function buildToolSystemPrompt(directories: AuthorizedDirectory[]): strin
   );
   lines.push(
     "调用 create_document 时，如果用户明确要求对齐方式（如居中/右对齐）、字体或字号，请在 style 中填写 title_align/body_align/font_family/font_size_pt/title_font_size_pt；docx/pptx/pdf 支持样式，其他格式会忽略。用户未指定样式时不要臆测具体字体或字号。",
+    "调用 create_document 时，如果用户要求彩色文字、文字高亮、粗斜体、下划线、删除线、上下标、复杂公式、表格、图片、页眉页脚页码或目录等富排版，请使用 document（docx/pdf/xlsx/csv，经本机 LibreOffice 插件合成）：paragraph 可写 text 或 runs（每个 run 支持 text/bold/italic/underline/strike/superscript/subscript/font/size/color/highlight/link），公式用 formula（LaTeX 兼容语法），表格用 table{headers,rows}，图片用 image{data,width,height}（宽高单位 cm），目录用 toc，另可设置 page 的 size/orientation/margin/header/footer 和 style 的 font_family/font_size_pt/title_font_size_pt/body_align/line_spacing。document 需要用户已安装「办公文件（LibreOffice）」插件；插件未安装时不要调用 document，可改用 content + style 的简单导出。",
   );
   lines.push(
     "当用户明确要求把某种方法、流程或经验保存成可复用的技能时，调用 save_skill 工具提交名称、关键词和提示词，由用户在确认框里检查并保存；不要在用户未要求时主动创建技能。",

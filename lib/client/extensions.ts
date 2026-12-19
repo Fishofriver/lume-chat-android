@@ -78,6 +78,16 @@ export interface OfficeConvertResult {
   output: string;
 }
 
+export interface OfficeComposeResult {
+  ok: boolean;
+  fileName: string;
+  mime: string;
+  base64: string;
+  exitCode: number;
+  durationMs: number;
+  output: string;
+}
+
 interface LumeExtensionsPlugin {
   fetchIndex(options: { url: string; token?: string }): Promise<{
     plugins: PluginIndexEntry[];
@@ -103,6 +113,11 @@ interface LumeExtensionsPlugin {
     inputBase64: string;
     target: string;
   }): Promise<OfficeConvertResult>;
+  composeWithOffice(options: {
+    specJson: string;
+    format: string;
+    fileName?: string;
+  }): Promise<OfficeComposeResult>;
   addListener(
     eventName: "downloadProgress",
     listener: (data: PluginDownloadProgress) => void,

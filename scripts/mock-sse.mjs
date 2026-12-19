@@ -158,7 +158,7 @@ function turnToolResultCount(data) {
 }
 
 function toolSpecFromPrompt(prompt) {
-  const match = /(?:^|\s)tool\s*[:：]\s*(list|write|read|img|imgsave|doc|video|chain|copy|move|csv|pdf|styledoc|office|fallback|skill)\b/i.exec(prompt);
+  const match = /(?:^|\s)tool\s*[:：]\s*(list|write|read|img|imgsave|doc|video|chain|copy|move|csv|pdf|styledoc|office|richdoc|richxlsx|fallback|skill)\b/i.exec(prompt);
   if (!match) return null;
   const command = match[1].toLowerCase();
   if (command === "chain") {
@@ -260,6 +260,124 @@ function toolSpecFromPrompt(prompt) {
           font_family: "SimSun",
           font_size_pt: 12,
           title_font_size_pt: 18,
+        },
+      },
+    };
+  }
+  if (command === "richdoc") {
+    return {
+      name: "create_document",
+      arguments: {
+        format: "docx",
+        file_name: "LibreOffice 富文档测试.docx",
+        title: "LibreOffice 富文档测试",
+        document: {
+          kind: "writer",
+          title: "LibreOffice 富文档测试",
+          properties: { author: "Lume", subject: "富文档合成验收" },
+          style: {
+            font_family: "SimSun",
+            font_size_pt: 12,
+            title_font_size_pt: 18,
+            body_align: "left",
+            line_spacing: 1.25,
+          },
+          page: {
+            size: "A4",
+            orientation: "portrait",
+            margin: { left: 2, right: 2, top: 2, bottom: 2 },
+            header: { text: "Lume LibreOffice 富文档", align: "center" },
+            footer: {
+              runs: [{ text: "第 " }, { pageNumber: true }, { text: " / " }, { pageCount: true }, { text: " 页" }],
+              align: "center",
+            },
+          },
+          blocks: [
+            { type: "heading", level: 1, text: "LibreOffice 富文档测试", align: "center" },
+            {
+              type: "paragraph",
+              align: "left",
+              space_after: 0.25,
+              runs: [
+                { text: "富文本：" },
+                { text: "粗体", bold: true, color: "#C0392B" },
+                { text: "、" },
+                { text: "斜体", italic: true },
+                { text: "、" },
+                { text: "下划线", underline: true },
+                { text: "、" },
+                { text: "删除线", strike: true },
+                { text: "、" },
+                { text: "高亮", highlight: "#FFF176" },
+                { text: "、H" },
+                { text: "2", subscript: true },
+                { text: "O 与 x" },
+                { text: "2", superscript: true },
+                { text: "。" },
+              ],
+            },
+            {
+              type: "paragraph",
+              align: "center",
+              runs: [
+                { text: "蓝色楷体大字", color: "#1F5FBF", font: "KaiTi", size: 16, bold: true },
+              ],
+            },
+            {
+              type: "paragraph",
+              align: "left",
+              text: "下面是公式、表格、图片和目录：",
+            },
+            { type: "formula", latex: "\\mathcal{E} = \\frac{\\mu_0 I v}{2\\pi} \\ln\\frac{a+b}{a}", align: "center", size: 14 },
+            {
+              type: "table",
+              headers: ["项目", "数值", "说明"],
+              rows: [
+                ["苹果", 3, "红色"],
+                ["香蕉", 5, "黄色"],
+                ["合计", 8, { text: "汇总", bold: true }],
+              ],
+              header_background: "#DCE6F1",
+              cell_align: "center",
+            },
+            { type: "heading", level: 2, text: "图片与目录" },
+            {
+              type: "image",
+              data: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAADCAIAAADZSiLoAAAAF0lEQVR4nGP8z8DAwMDAxMDAwMDAwAAAAwAB/1u6nQAAAABJRU5ErkJggg==",
+              mime: "image/png",
+              width: 4,
+              height: 4,
+              alt: "测试图片",
+            },
+            { type: "toc", title: "目录", levels: 3 },
+            { type: "page_break" },
+            { type: "heading", level: 1, text: "第二页" },
+            { type: "list", ordered: true, items: ["第一项", "第二项", "第三项"] },
+          ],
+        },
+      },
+    };
+  }
+  if (command === "richxlsx") {
+    return {
+      name: "create_document",
+      arguments: {
+        format: "xlsx",
+        file_name: "LibreOffice 富表格测试.xlsx",
+        title: "LibreOffice 富表格测试",
+        document: {
+          kind: "calc",
+          sheets: [
+            {
+              name: "销售数据",
+              rows: [
+                [{ text: "产品", bold: true, background: "#DCE6F1", align: "center" }, { text: "数量", bold: true, background: "#DCE6F1", align: "center" }, { text: "合计", bold: true, background: "#DCE6F1", align: "center" }],
+                ["苹果", 3, { formula: "=B2*2", color: "#C0392B" }],
+                ["香蕉", 5, { formula: "=SUM(B2:B3)", bold: true }],
+              ],
+              col_widths: [4, 3, 4],
+            },
+          ],
         },
       },
     };

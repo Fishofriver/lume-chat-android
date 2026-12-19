@@ -36,6 +36,7 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -77,6 +78,7 @@ public class LumeExtensionsPlugin extends Plugin {
     private static final long MAX_PACKAGE_BYTES = 600L * 1024L * 1024L;
     private static final long MAX_INSTALLED_BYTES = 2500L * 1024L * 1024L;
     private static final long MIN_FREE_BYTES = 96L * 1024L * 1024L;
+    private static final long MAX_COMPOSE_SPEC_BYTES = 32L * 1024L * 1024L;
     private static final long MAX_PLUGIN_JSON_BYTES = 1024L * 1024L;
     private static final Pattern VERSION_PATTERN = Pattern.compile("(\\d+)(?:\\.(\\d+))?(?:\\.(\\d+))?");
     private static final Pattern DEPENDENCY_PATTERN = Pattern.compile("^\\s*([A-Za-z0-9._-]+)(?:\\s*>=\\s*([0-9]+(?:\\.[0-9]+)*))?\\s*$");
@@ -1487,6 +1489,113 @@ public class LumeExtensionsPlugin extends Plugin {
                 call.resolve(out);
             } catch (Exception e) {
                 call.reject(messageOf(e));
+            } finally {
+                deleteRecursive(work);
+                stopTaskNotification();
+                try {
+                    call.setKeepAlive(false);
+                } catch (Exception ignored) {
+                }
+            }
+        });
+    }
+
+    /**
+     * Builds a rich document from a declarative JSON spec with a controlled
+     * LibreOffice UNO/Python script bundled in the Office plugin rootfs. No
+     * caller-supplied code is ever executed.
+     */
+    @PluginMethod
+    public void composeWithOffice(PluginCall call) {
+        String specJson = call.getString("specJson", "");
+        String target = call.getString("format", "docx");
+        String requestedName = call.getString("fileName", "document");
+        if (target == null) target = "docx";
+        target = target.trim().toLowerCase(Locale.US);
+        if (!OFFICE_TARGETS.contains(target)) {
+            call.reject("不支持的输出格式");
+            return;
+        }
+        if (specJson == null || specJson.trim().isEmpty()) {
+            call.reject("缺少文档内容");
+            return;
+        }
+        if (specJson.getBytes(StandardCharsets.UTF_8).length > MAX_COMPOSE_SPEC_BYTES) {
+            call.reject("文档内容过大（最大 32MB）");
+            return;
+        }
+        final String outputTarget = target;
+        final String specBody = specJson;
+        String cleanName = requestedName == null ? "document" : requestedName.trim();
+        int slash = Math.max(cleanName.lastIndexOf('/'), cleanName.lastIndexOf('\\'));
+        if (slash >= 0) cleanName = cleanName.substring(slash + 1);
+        if (cleanName.isEmpty()) cleanName = "document";
+        if (!cleanName.toLowerCase(Locale.US).endsWith("." + outputTarget)) {
+            cleanName = cleanName + "." + outputTarget;
+        }
+        final String resultName = cleanName;
+        final String displayBase = resultName.substring(0, resultName.length() - outputTarget.length() - 1);
+        call.setKeepAlive(true);
+        executor.execute(() -> {
+            File work = new File(getContext().getCacheDir(), "office-compose-" + UUID.randomUUID());
+            try {
+                if (!work.mkdirs()) throw new IOException("无法创建文档生成临时目录");
+                File specFile = new File(work, "spec.json");
+                Files.write(specFile.toPath(), specBody.getBytes(StandardCharsets.UTF_8));
+                File rootfs = requireOfficeRootfs();
+                File scriptFile = new File(rootfs, "usr/share/lume/office/compose.py");
+                if (!scriptFile.isFile()) {
+                    throw new IOException("办公插件版本过旧，请重新安装新版办公文件插件");
+                }
+                String script =
+                    "/usr/bin/python3 /usr/share/lume/office/compose.py /tmp/spec.json /tmp/output." +
+                    outputTarget + " 2>&1";
+                Map<String, String> env = new HashMap<>();
+                env.put("SAL_USE_VCLPLUGIN", "svp");
+                env.put("HOME", "/tmp");
+                JSONObject officeEntry = requireInstalled(OFFICE_PLUGIN_ID, "办公文件插件尚未安装");
+                String officeName = officeEntry.optJSONObject("manifest") != null
+                    ? officeEntry.optJSONObject("manifest").optString("name", OFFICE_PLUGIN_ID) : OFFICE_PLUGIN_ID;
+                startTaskNotification("正在生成文档", officeName + " · " + displayBase + " → " + outputTarget);
+                ProcessResult result;
+                synchronized (OFFICE_LOCK) {
+                    result = runProot(rootfs, 300000,
+                        Collections.singletonList(work.getAbsolutePath() + ":/tmp"), script, env);
+                }
+                if (result.timedOut) throw new IOException("文档生成超时（LibreOffice 未能及时完成）");
+                File outputFile = new File(work, "output." + outputTarget);
+                if (!outputFile.isFile()) {
+                    File[] files = work.listFiles();
+                    if (files != null) {
+                        for (File f : files) {
+                            if (f.isFile() && f.getName().toLowerCase(Locale.US).endsWith("." + outputTarget)) {
+                                outputFile = f;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (result.exitCode != 0 || !outputFile.isFile()) {
+                    String out = result.output == null ? "" : result.output;
+                    if (out.length() > 1800) out = out.substring(out.length() - 1800);
+                    throw new IOException("文档生成失败" + (out.trim().isEmpty() ? "" : "：" + out.trim()));
+                }
+                if (outputFile.length() > 100L * 1024L * 1024L) throw new IOException("生成结果过大");
+                byte[] outBytes = Files.readAllBytes(outputFile.toPath());
+                JSObject out = new JSObject();
+                out.put("ok", true);
+                out.put("fileName", resultName);
+                out.put("mime", mimeForOfficeTarget(outputTarget));
+                out.put("base64", Base64.encodeToString(outBytes, Base64.NO_WRAP));
+                out.put("exitCode", result.exitCode);
+                out.put("durationMs", result.durationMs);
+                String log = result.output == null ? "" : result.output;
+                out.put("output", log.length() > 2000 ? log.substring(0, 2000) : log);
+                call.resolve(out);
+            } catch (Exception e) {
+                String raw = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                if (raw.length() > 1400) raw = raw.substring(raw.length() - 1400);
+                call.reject(raw);
             } finally {
                 deleteRecursive(work);
                 stopTaskNotification();
