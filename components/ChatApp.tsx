@@ -8,7 +8,15 @@ import {
   useState,
   type UIEvent,
 } from "react";
-import { AlertTriangle, ArrowDown, RefreshCw } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowDown,
+  Check,
+  ChevronDown,
+  LoaderCircle,
+  RefreshCw,
+  Sparkles,
+} from "lucide-react";
 import { Capacitor } from "@capacitor/core";
 
 import { Composer } from "@/components/Composer";
@@ -72,7 +80,15 @@ import {
 } from "@/lib/client/onboarding";
 import { buildSystemPrompt } from "@/lib/client/presets";
 import { getModelsResponse } from "@/lib/client/providers";
-import { loadSkills, matchSkillTrigger, saveSkills } from "@/lib/client/skills";
+import {
+  loadSkills,
+  normalizeSkillKeywords,
+  parseSkillDraft,
+  resolveSkillsForMessage,
+  saveSkills,
+  validateSkillDraft,
+  type SkillDraft,
+} from "@/lib/client/skills";
 import {
   checkAuthorizedDirectories,
   findAuthorizedDirectory,
@@ -81,7 +97,11 @@ import {
   removeAuthorizedDirectory,
   saveAuthorizedDirectories,
 } from "@/lib/client/directories";
-import { executeToolCall } from "@/lib/client/tool-executor";
+import {
+  executeToolCall,
+  type SaveSkillInput,
+  type SaveSkillResult,
+} from "@/lib/client/tool-executor";
 import {
   buildFallbackToolInstruction,
   buildToolSystemPrompt,
@@ -166,7 +186,21 @@ interface ToolPermissionRequest {
   needs: ToolPermissionNeed[];
 }
 
+interface SkillSaveRequest {
+  conversationId: string;
+  messageId: string;
+  callId: string | null;
+  resolve?: (result: SaveSkillResult) => void;
+}
+
 const MAX_TOOL_STEPS = 8;
+
+const SKILL_DISTILL_PROMPT = [
+  "你是 Lume 的技能整理助手。用户提供了一段助手回复，请从中提炼出一个以后可以复用的『技能』。",
+  "只输出一个 JSON 对象，不要输出 Markdown 代码块或多余解释，字段如下：",
+  '{"name":"技能名称（简短，不含斜杠和空格，最多40字）","description":"一句话用途说明，最多200字","keywords":["触发关键词1","触发关键词2"],"prompt":"以后遇到这类任务时应遵循的可复用指令，不要包含本次对话的具体内容或结果"}',
+  "要求：prompt 用清晰、通用的步骤或规则表述，保留方法、格式、约束与注意事项；keywords 给 2–8 个用户在相关任务中可能提到的短词。",
+].join("\n");
 
 function isToolProtocolError(error: string | undefined, status?: number): boolean {
   if (status && [400, 404, 405, 422].includes(status)) return true;
@@ -229,10 +263,24 @@ export default function ChatApp() {
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [compacting, setCompacting] = useState(false);
   const [historyTruncated, setHistoryTruncated] = useState(false);
+  const [skillPickerOpen, setSkillPickerOpen] = useState(false);
+  const [summarizingSkillId, setSummarizingSkillId] = useState<string | null>(null);
+  const [skillSaveRequest, setSkillSaveRequest] = useState<SkillSaveRequest | null>(null);
+  const [skillDraft, setSkillDraft] = useState<SkillDraft>({
+    name: "",
+    description: "",
+    prompt: "",
+    keywords: [],
+  });
+  const [skillDraftKeywords, setSkillDraftKeywords] = useState("");
+  const [skillSaveError, setSkillSaveError] = useState("");
+  const [skillNotice, setSkillNotice] = useState("");
 
   const isDesktop = useMediaQuery("(min-width: 1024px)");
   const abortRef = useRef<AbortController | null>(null);
   const permissionResolverRef = useRef<((decision: "once" | "turn" | "deny") => void) | null>(null);
+  const skillSaveResolverRef = useRef<((result: SaveSkillResult) => void) | null>(null);
+  const skillNoticeTimerRef = useRef<number | null>(null);
   const pageSeqRef = useRef(0);
   const turnAllowedRef = useRef<Set<string>>(new Set());
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -305,6 +353,29 @@ export default function ChatApp() {
         selectedModel.capabilities,
       )
     : false;
+  const enabledSkills = useMemo(() => skills.filter((skill) => skill.enabled), [skills]);
+  const activeSkillIds = activeConversation?.skillIds ?? [];
+  const activeSelectedSkills = useMemo(
+    () => resolveSkillsForMessage("", skills, activeSkillIds).skills,
+    [skills, activeConversation?.skillIds],
+  );
+
+  const showSkillNotice = useCallback((message: string) => {
+    setSkillNotice(message);
+    if (skillNoticeTimerRef.current !== null) {
+      window.clearTimeout(skillNoticeTimerRef.current);
+    }
+    skillNoticeTimerRef.current = window.setTimeout(() => setSkillNotice(""), 4500);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (skillNoticeTimerRef.current !== null) {
+        window.clearTimeout(skillNoticeTimerRef.current);
+      }
+    },
+    [],
+  );
 
   // --- local persistence ---------------------------------------------------
   useEffect(() => {
@@ -630,28 +701,25 @@ export default function ChatApp() {
 
   function prepareGeneration(
     text: string,
-    explicitSkillId?: string | null,
+    explicitSkillIds?: string[] | null,
     conversationOverride?: Conversation | null,
   ) {
     const summaryConversation =
       conversationOverride === undefined ? activeConversation : conversationOverride;
-    const triggered = explicitSkillId
-      ? (() => {
-          const skill = skills.find((item) => item.id === explicitSkillId);
-          return skill ? { skill, content: text } : matchSkillTrigger(text, skills);
-        })()
-      : matchSkillTrigger(text, skills);
+    const selectedSkillIds = explicitSkillIds ?? summaryConversation?.skillIds ?? [];
+    const resolved = resolveSkillsForMessage(text, skills, selectedSkillIds);
+    const primarySkill = resolved.skills[0] ?? null;
     let providerId = selectedModel?.providerId ?? "";
     let model = selectedModel?.model ?? "";
     if (
-      triggered?.skill.defaultProviderId &&
-      triggered.skill.defaultModel &&
+      primarySkill?.defaultProviderId &&
+      primarySkill.defaultModel &&
       modelsInfo
     ) {
       const found = findSelectedModel(
         modelsInfo.providers,
-        triggered.skill.defaultProviderId,
-        triggered.skill.defaultModel,
+        primarySkill.defaultProviderId,
+        primarySkill.defaultModel,
       );
       if (found) {
         providerId = found.providerId;
@@ -661,7 +729,7 @@ export default function ChatApp() {
     const basePrompt = buildSystemPrompt({
       globalPrompt: settings.systemPrompt,
       replyStyle: settings.replyStyle,
-      skill: triggered?.skill ?? null,
+      skills: resolved.skills,
     });
     const summaryPrompt = summaryConversation?.summary
       ? `以下是本对话更早内容的摘要，请在回答时参考：\n${summaryConversation.summary}`
@@ -681,7 +749,8 @@ export default function ChatApp() {
       providerId,
       model,
       systemPrompt,
-      skill: triggered?.skill ?? null,
+      skill: primarySkill,
+      skills: resolved.skills,
       capabilities,
     };
   }
@@ -728,6 +797,155 @@ export default function ChatApp() {
       setPermissionRequest(request);
       signal.addEventListener("abort", () => finish("deny"), { once: true });
     });
+  }
+
+  function settleSkillSave(result: SaveSkillResult) {
+    const resolve = skillSaveResolverRef.current;
+    skillSaveResolverRef.current = null;
+    setSkillSaveRequest(null);
+    setSkillSaveError("");
+    resolve?.(result);
+  }
+
+  function cancelSkillSave() {
+    settleSkillSave({ ok: false, error: "用户取消了保存技能。" });
+  }
+
+  function requestSaveSkillFromTool(
+    input: SaveSkillInput,
+    conversationId: string,
+    messageId: string,
+    callId: string,
+  ): Promise<SaveSkillResult> {
+    return new Promise((resolve) => {
+      skillSaveResolverRef.current = resolve;
+      setSkillSaveError("");
+      setSkillDraft({
+        name: input.name.slice(0, 40),
+        description: input.description.slice(0, 200),
+        prompt: input.prompt.slice(0, 8000),
+        keywords: input.keywords,
+      });
+      setSkillDraftKeywords(input.keywords.slice(0, 20).join("，"));
+      setSkillSaveRequest({ conversationId, messageId, callId });
+    });
+  }
+
+  function confirmSkillSave() {
+    const request = skillSaveRequest;
+    if (!request) return;
+    const check = validateSkillDraft(
+      {
+        ...skillDraft,
+        keywords: normalizeSkillKeywords(skillDraftKeywords),
+      },
+      skills,
+    );
+    if (!check.ok) {
+      setSkillSaveError(check.error);
+      return;
+    }
+    const now = Date.now();
+    const skill: Skill = {
+      id: newId(),
+      name: check.draft.name,
+      description: check.draft.description,
+      prompt: check.draft.prompt,
+      keywords: check.draft.keywords,
+      enabled: true,
+      createdAt: now,
+      updatedAt: now,
+    };
+    setSkills((previous) => [...previous, skill]);
+    setConversations((previous) =>
+      previous.map((conversation) =>
+        conversation.id === request.conversationId
+          ? {
+              ...conversation,
+              skillIds: Array.from(
+                new Set([...(conversation.skillIds ?? []), skill.id]),
+              ).slice(0, 12),
+              updatedAt: Math.max(conversation.updatedAt, now),
+            }
+          : conversation,
+      ),
+    );
+    showSkillNotice(`已保存技能「${skill.name}」并加入当前对话。`);
+    settleSkillSave({ ok: true, name: skill.name });
+  }
+
+  function toggleConversationSkill(skillId: string) {
+    if (!activeConversation) return;
+    setConversations((previous) =>
+      previous.map((conversation) => {
+        if (conversation.id !== activeConversation.id) return conversation;
+        const current = conversation.skillIds ?? [];
+        const next = current.includes(skillId)
+          ? current.filter((id) => id !== skillId)
+          : [...current, skillId];
+        return {
+          ...conversation,
+          ...(next.length > 0 ? { skillIds: next.slice(0, 12) } : { skillIds: undefined }),
+          updatedAt: Math.max(conversation.updatedAt, Date.now()),
+        };
+      }),
+    );
+  }
+
+  async function handleSummarizeSkill(messageId: string) {
+    if (!activeConversation || summarizingSkillId || busy) return;
+    const message = activeConversation.messages.find((item) => item.id === messageId);
+    if (!message || message.role !== "assistant" || !message.content.trim()) return;
+    if (!selectedModel || !modelsInfo?.configured) {
+      showSkillNotice("请先配置并选择对话模型。");
+      return;
+    }
+    const controller = new AbortController();
+    setSummarizingSkillId(messageId);
+    showSkillNotice("正在把这条回复总结为技能…");
+    try {
+      let raw = "";
+      const result = await streamChat(
+        {
+          providerId: selectedModel.providerId,
+          model: selectedModel.model,
+          messages: [
+            {
+              role: "user",
+              content: `请从下面这段助手回复中提炼一个可复用的技能：\n\n${message.content.slice(0, 20000)}`,
+            },
+          ],
+          systemPrompt: SKILL_DISTILL_PROMPT,
+          temperature: 0.2,
+        },
+        {
+          signal: controller.signal,
+          idleTimeoutMs: (settings.chatIdleTimeoutSec ?? 120) * 1000,
+          onDelta: (text) => {
+            raw += text;
+          },
+        },
+      );
+      if (!result.ok) throw new Error(result.error || "模型没有返回内容。");
+      const draft = parseSkillDraft(raw);
+      if (!draft) throw new Error("模型没有返回可用的技能草稿，请重试。");
+      setSkillDraft(draft);
+      setSkillDraftKeywords(draft.keywords.join("，"));
+      setSkillSaveError("");
+      setSkillSaveRequest({
+        conversationId: activeConversation.id,
+        messageId,
+        callId: null,
+      });
+      showSkillNotice("");
+    } catch (error) {
+      logDiagnosticError("chat", error);
+      showSkillNotice(
+        error instanceof Error ? error.message : "总结技能失败，请重试。",
+      );
+    } finally {
+      setSummarizingSkillId(null);
+    }
   }
 
   function updateToolRecord(
@@ -1190,6 +1408,13 @@ export default function ChatApp() {
               directories,
               mediaModels: mediaInfo,
               signal: controller.signal,
+              requestSaveSkill: (input) =>
+                requestSaveSkillFromTool(
+                  input,
+                  conversationId,
+                  assistantId,
+                  call.id,
+                ),
             },
           );
           if (!isCurrent()) return;
@@ -1802,9 +2027,14 @@ export default function ChatApp() {
       }
     }
     turnAllowedRef.current.clear();
-    const triggered = text ? matchSkillTrigger(text, skills) : null;
-    const userContent = triggered ? triggered.content : text;
-    const triggeredSkill = triggered?.skill ?? null;
+    const resolved = resolveSkillsForMessage(
+      text,
+      skills,
+      workingConversation.skillIds,
+    );
+    const triggeredSkills = resolved.skills;
+    const userContent = resolved.content;
+    const triggeredSkill = triggeredSkills[0] ?? null;
     const interjecting = activeGenerating && generating !== null;
     if (interjecting) abortRef.current?.abort();
 
@@ -1825,6 +2055,9 @@ export default function ChatApp() {
       status: "done",
       ...(interjecting ? { interjected: true } : {}),
       ...(triggeredSkill ? { skillId: triggeredSkill.id } : {}),
+      ...(triggeredSkills.length > 0
+        ? { skillIds: triggeredSkills.map((skill) => skill.id) }
+        : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
     };
     const assistantMessage: ChatMessage = {
@@ -1875,7 +2108,7 @@ export default function ChatApp() {
     );
     const generation = prepareGeneration(
       userContent,
-      triggeredSkill?.id ?? null,
+      triggeredSkills.map((skill) => skill.id),
       workingConversation,
     );
     void runGeneration(
@@ -1888,6 +2121,7 @@ export default function ChatApp() {
 
   function handleStop() {
     if (!generating) return;
+    if (skillSaveRequest) cancelSkillSave();
     setLiveStatus("正在停止生成。");
     patchMessage(generating.conversationId, generating.messageId, (message) => ({
       ...message,
@@ -1903,6 +2137,7 @@ export default function ChatApp() {
 
   function handlePermissionStop() {
     const request = permissionRequest;
+    if (skillSaveRequest) cancelSkillSave();
     answerPermission("deny");
     if (request) {
       patchMessage(request.conversationId, request.messageId, (message) => ({
@@ -1924,11 +2159,12 @@ export default function ChatApp() {
     const content = text.trim();
     if (!request || !content || !activeConversation || !canChat) return;
     if (request.conversationId !== activeConversation.id) return;
+    if (skillSaveRequest) cancelSkillSave();
     answerPermission("deny");
     abortRef.current?.abort();
     turnAllowedRef.current.clear();
-    const triggered = matchSkillTrigger(content, skills);
-    const userContent = triggered ? triggered.content : content;
+    const resolved = resolveSkillsForMessage(content, skills, activeConversation.skillIds);
+    const userContent = resolved.content;
     const now = Date.now();
     const baseMessages = activeConversation.messages.map((message) =>
       message.id === request.messageId
@@ -1956,7 +2192,10 @@ export default function ChatApp() {
       createdAt: now,
       status: "done",
       interjected: true,
-      ...(triggered?.skill ? { skillId: triggered.skill.id } : {}),
+      ...(resolved.skills[0] ? { skillId: resolved.skills[0].id } : {}),
+      ...(resolved.skills.length > 0
+        ? { skillIds: resolved.skills.map((skill) => skill.id) }
+        : {}),
     };
     const assistantMessage: ChatMessage = {
       id: newId(),
@@ -1978,7 +2217,11 @@ export default function ChatApp() {
     const apiMessages = trimHistory(
       apiMessagesForConversation(activeConversation, updatedMessages),
     );
-    const generation = prepareGeneration(userContent, triggered?.skill.id ?? null);
+    const generation = prepareGeneration(
+      userContent,
+      resolved.skills.map((skill) => skill.id),
+      activeConversation,
+    );
     void runGeneration(
       activeConversation.id,
       assistantMessage.id,
@@ -1996,9 +2239,11 @@ export default function ChatApp() {
     const lastUser = prior[prior.length - 1];
     if (!lastUser || lastUser.role !== "user") return;
     turnAllowedRef.current.clear();
-    const triggeredSkill = lastUser.skillId
-      ? skills.find((skill) => skill.id === lastUser.skillId) ?? null
-      : matchSkillTrigger(lastUser.content, skills)?.skill ?? null;
+    const resolvedSkills = resolveSkillsForMessage(
+      lastUser.content,
+      skills,
+      lastUser.skillIds ?? lastUser.skillId ?? activeConversation.skillIds,
+    );
 
     const assistantMessage: ChatMessage = {
       id: newId(),
@@ -2017,7 +2262,11 @@ export default function ChatApp() {
     );
     setNearBottom(true);
     const apiMessages = trimHistory(apiMessagesForConversation(activeConversation, prior));
-    const generation = prepareGeneration(lastUser.content, triggeredSkill?.id ?? null);
+    const generation = prepareGeneration(
+      lastUser.content,
+      resolvedSkills.skills.map((skill) => skill.id),
+      activeConversation,
+    );
     void runGeneration(
       activeConversation.id,
       assistantMessage.id,
@@ -2035,9 +2284,14 @@ export default function ChatApp() {
     const target = activeConversation.messages[index];
     if (target.role !== "user") return;
     turnAllowedRef.current.clear();
-    const triggered = matchSkillTrigger(content, skills);
-    const editedContent = triggered ? triggered.content : content;
-    const editedSkillId = triggered?.skill.id;
+    const resolved = resolveSkillsForMessage(
+      content,
+      skills,
+      activeConversation.skillIds,
+    );
+    const editedContent = resolved.content;
+    const editedSkillIds = resolved.skills.map((skill) => skill.id);
+    const editedSkillId = editedSkillIds[0];
 
     const before = activeConversation.messages.slice(0, index);
     const editedUser: ChatMessage = {
@@ -2047,6 +2301,7 @@ export default function ChatApp() {
       status: "done",
       error: undefined,
       skillId: editedSkillId,
+      skillIds: editedSkillIds.length > 0 ? editedSkillIds : undefined,
     };
     const assistantMessage: ChatMessage = {
       id: newId(),
@@ -2081,7 +2336,11 @@ export default function ChatApp() {
     const apiMessages = trimHistory(
       apiMessagesForConversation(activeConversation, updatedMessages),
     );
-    const generation = prepareGeneration(editedContent, editedSkillId ?? null);
+    const generation = prepareGeneration(
+      editedContent,
+      editedSkillIds,
+      activeConversation,
+    );
     void runGeneration(
       activeConversation.id,
       assistantMessage.id,
@@ -2276,6 +2535,7 @@ export default function ChatApp() {
 
   function cancelActiveForModelSwitch() {
     if (!abortRef.current) return;
+    if (skillSaveRequest) cancelSkillSave();
     logDiagnostic("info", "model", "Active generation cancelled due to model switch.");
     turnAllowedRef.current.clear();
     abortRef.current.abort();
@@ -2736,6 +2996,7 @@ export default function ChatApp() {
         onOpenSettings={(group) => openSettings(group ?? "appearance")}
         onToggleTheme={handleToggleTheme}
         onToggleDesktopMode={handleToggleDesktopMode}
+        skillsCount={enabledSkills.length}
       />
 
       <main
@@ -2811,6 +3072,20 @@ export default function ChatApp() {
           </div>
         ) : null}
 
+        {skillNotice ? (
+          <div
+            role="status"
+            className="flex items-center gap-2 border-b border-accent/20 bg-accent-soft px-4 py-2 text-xs leading-5 text-accent sm:px-6"
+          >
+            {summarizingSkillId ? (
+              <LoaderCircle className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            )}
+            <span className="min-w-0 flex-1">{skillNotice}</span>
+          </div>
+        ) : null}
+
         <div className="relative min-h-0 flex-1 overflow-hidden">
           <div
             ref={scrollRef}
@@ -2832,6 +3107,8 @@ export default function ChatApp() {
                   onEditSubmit={handleEditSubmit}
                   onContinue={handleContinueMessage}
                   onBranch={handleBranchMessage}
+                  onSummarizeSkill={handleSummarizeSkill}
+                  summarizingSkillId={summarizingSkillId}
                 />
               ) : (
                 <EmptyState onPick={handlePickSuggestion} />
@@ -2903,6 +3180,27 @@ export default function ChatApp() {
               Capacitor.isNativePlatform() ? handlePickAttachments : undefined
             }
             onRemoveAttachment={handleRemoveAttachment}
+          skillSelector={
+            <button
+              type="button"
+              onClick={() => setSkillPickerOpen(true)}
+              disabled={mediaBusy}
+              aria-label="选择对话技能"
+              title="选择当前对话使用的技能"
+              className={
+                activeSelectedSkills.length > 0
+                  ? "inline-flex h-8 shrink-0 items-center gap-1 rounded-full bg-accent-soft px-2 text-xs font-medium text-accent transition hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
+                  : "inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-2 text-xs text-muted transition hover:bg-black/5 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-white/[0.08]"
+              }
+            >
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="whitespace-nowrap">
+                {activeSelectedSkills.length > 0
+                  ? `技能 ${activeSelectedSkills.length}`
+                  : "技能"}
+              </span>
+            </button>
+          }
           modelSelector={
             <ModelSelect
               id="lume-model"
@@ -2913,7 +3211,7 @@ export default function ChatApp() {
               disabled={modelsLoading || mediaBusy}
               placeholder={modelsLoading ? "加载模型中…" : "未配置模型"}
               ariaLabel="选择模型"
-              className="h-8 w-full px-2.5 text-xs font-medium"
+              className="h-8 w-full px-2.5 text-[11px] font-medium"
             />
           }
           reasoningSelector={
@@ -2933,7 +3231,7 @@ export default function ChatApp() {
               disabled={modelsLoading || mediaBusy || !selectedModel}
               ariaLabel="选择推理强度"
               title="推理强度"
-              className="h-8 w-full px-2 text-xs font-medium"
+              className="h-8 w-full px-2 text-[11px] font-medium"
             />
           }
         />
@@ -3157,6 +3455,173 @@ export default function ChatApp() {
             </div>
           </div>
         ) : null}
+      </Modal>
+
+      <Modal
+        open={skillPickerOpen}
+        title="对话技能"
+        onClose={() => setSkillPickerOpen(false)}
+      >
+        <div className="px-5 py-4">
+          <p className="text-xs leading-5 text-muted">
+            勾选参与当前对话的技能；在消息开头输入 /技能名 可临时指定，消息包含技能关键词时也会自动触发。
+          </p>
+          {skills.length > 0 ? (
+            <div className="mt-3 max-h-72 space-y-2 overflow-y-auto pr-1">
+              {skills.map((skill) => {
+                const checked = (activeConversation?.skillIds ?? []).includes(skill.id);
+                return (
+                  <label
+                    key={skill.id}
+                    className={
+                      skill.enabled
+                        ? "flex cursor-pointer items-start gap-2.5 rounded-xl border border-line/70 bg-canvas px-3 py-2.5 transition hover:border-accent/40"
+                        : "flex cursor-not-allowed items-start gap-2.5 rounded-xl border border-line/50 bg-canvas/50 px-3 py-2.5 opacity-60"
+                    }
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={!skill.enabled}
+                      onChange={() => toggleConversationSkill(skill.id)}
+                      className="mt-0.5 h-4 w-4 shrink-0 accent-[rgb(var(--accent))]"
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-sm font-medium text-ink">{skill.name}</span>
+                        {!skill.enabled ? (
+                          <span className="rounded-full bg-black/5 px-1.5 py-0.5 text-[10px] text-muted dark:bg-white/10">
+                            已停用
+                          </span>
+                        ) : null}
+                      </span>
+                      {skill.description ? (
+                        <span className="mt-0.5 block text-xs leading-5 text-muted">
+                          {skill.description}
+                        </span>
+                      ) : null}
+                      {skill.keywords.length > 0 ? (
+                        <span className="mt-1 block text-[10px] text-faint">
+                          关键词：{skill.keywords.join("、")}
+                        </span>
+                      ) : null}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="mt-4 rounded-xl border border-dashed border-line px-3 py-5 text-center text-xs text-muted">
+              还没有技能。可以在「技能」页新建，或在助手回复下方点击「总结为技能」。
+            </p>
+          )}
+          <div className="mt-4 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setSkillPickerOpen(false);
+                pushPage("skills");
+              }}
+              className="rounded-xl px-3 py-2 text-sm font-medium text-accent transition hover:bg-accent-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              管理技能
+            </button>
+            <button
+              type="button"
+              onClick={() => setSkillPickerOpen(false)}
+              className="rounded-xl bg-accent px-3.5 py-2 text-sm font-medium text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              完成
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={skillSaveRequest !== null}
+        title="保存技能"
+        onClose={cancelSkillSave}
+      >
+        <div className="max-h-[80dvh] overflow-y-auto px-5 py-4">
+          <p className="text-xs leading-5 text-muted">
+            {skillSaveRequest?.callId
+              ? "模型请求把下面的内容保存为技能。请检查名称、简介、关键词与提示词，确认后才会加入技能栏。"
+              : "模型已总结出一份技能草稿。请检查并调整后保存到技能栏。"}
+          </p>
+          <label className="mt-3 block text-xs font-medium text-muted">
+            技能名称
+            <input
+              value={skillDraft.name}
+              onChange={(event) =>
+                setSkillDraft((previous) => ({ ...previous, name: event.target.value }))
+              }
+              maxLength={40}
+              className="mt-1 h-10 w-full rounded-xl border border-line bg-canvas px-3 text-sm text-ink outline-none focus:border-accent"
+            />
+          </label>
+          <label className="mt-3 block text-xs font-medium text-muted">
+            简介（可选）
+            <input
+              value={skillDraft.description}
+              onChange={(event) =>
+                setSkillDraft((previous) => ({
+                  ...previous,
+                  description: event.target.value,
+                }))
+              }
+              maxLength={200}
+              className="mt-1 h-10 w-full rounded-xl border border-line bg-canvas px-3 text-sm text-ink outline-none focus:border-accent"
+            />
+          </label>
+          <label className="mt-3 block text-xs font-medium text-muted">
+            触发关键词（可选，用逗号分隔）
+            <input
+              value={skillDraftKeywords}
+              onChange={(event) => setSkillDraftKeywords(event.target.value)}
+              placeholder="例如：翻译、译成"
+              className="mt-1 h-10 w-full rounded-xl border border-line bg-canvas px-3 text-sm text-ink outline-none placeholder:text-faint focus:border-accent"
+            />
+          </label>
+          <label className="mt-3 block text-xs font-medium text-muted">
+            技能提示词
+            <textarea
+              value={skillDraft.prompt}
+              onChange={(event) =>
+                setSkillDraft((previous) => ({
+                  ...previous,
+                  prompt: event.target.value,
+                }))
+              }
+              rows={8}
+              maxLength={8000}
+              className="mt-1 w-full resize-y rounded-xl border border-line bg-canvas px-3 py-2 text-sm leading-6 text-ink outline-none focus:border-accent"
+            />
+          </label>
+          {skillSaveError ? (
+            <p
+              role="alert"
+              className="mt-2 rounded-xl border border-danger/25 bg-danger/[0.05] px-3 py-2 text-xs leading-5 text-danger"
+            >
+              {skillSaveError}
+            </p>
+          ) : null}
+          <div className="mt-4 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={cancelSkillSave}
+              className="rounded-xl px-3.5 py-2 text-sm font-medium text-muted transition hover:bg-black/5 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/[0.06]"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={confirmSkillSave}
+              className="rounded-xl bg-accent px-3.5 py-2 text-sm font-medium text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              保存到技能栏
+            </button>
+          </div>
+        </div>
       </Modal>
 
       {showOnboarding ? (

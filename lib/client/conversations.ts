@@ -4,6 +4,7 @@ import {
   newId,
   sanitizeMessage,
 } from "@/lib/client/storage";
+import { normalizeSkillIds } from "@/lib/client/skills";
 import type {
   ChatMessage,
   Conversation,
@@ -154,6 +155,7 @@ export function sanitizeConversation(
       ? Math.min(messages.length, Math.max(0, Math.round(value.compactedCount)))
       : 0;
   const tags = normalizeTags(value.tags);
+  const skillIds = normalizeSkillIds(value.skillIds);
   return {
     id: value.id,
     kind,
@@ -163,6 +165,7 @@ export function sanitizeConversation(
     archived: value.archived === true,
     ...(value.pinned === true ? { pinned: true } : {}),
     ...(tags.length > 0 ? { tags } : {}),
+    ...(skillIds.length > 0 ? { skillIds } : {}),
     ...(summary ? { summary } : {}),
     ...(compactedCount > 0 ? { compactedCount } : {}),
     messages,

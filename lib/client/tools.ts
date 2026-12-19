@@ -22,6 +22,7 @@ export const TOOL_NAMES = {
   generateImage: "generate_image",
   generateVideo: "generate_video",
   createDocument: "create_document",
+  saveSkill: "save_skill",
 } as const;
 
 const TOOLS: UpstreamTool[] = [
@@ -254,6 +255,28 @@ const TOOLS: UpstreamTool[] = [
       required: ["format"],
     },
   },
+  {
+    name: TOOL_NAMES.saveSkill,
+    description:
+      "把用户要沉淀的可复用方法整理成一个技能（名称、简介、触发关键词、提示词）。该工具会弹出可编辑确认框，用户确认后才保存到技能库并启用。仅在用户明确要求把某种方法、流程或经验保存为技能时调用；如果只是普通问答，不要主动调用。",
+    parameters: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "技能名称，简短、不含斜杠或空格，最多 40 字。" },
+        description: { type: "string", description: "一句话说明技能的用途，最多 200 字。" },
+        keywords: {
+          type: "array",
+          items: { type: "string" },
+          description: "触发关键词，最多 20 个；用户消息包含关键词时会自动附加此技能。",
+        },
+        prompt: {
+          type: "string",
+          description: "可复用的技能提示词（告诉模型以后遇到这类任务应如何做），不要包含本次对话的具体内容。",
+        },
+      },
+      required: ["name", "prompt"],
+    },
+  },
 ];
 
 export function getToolDefinitions(): UpstreamTool[] {
@@ -328,6 +351,7 @@ const TOOL_TITLES: Record<string, string> = {
   [TOOL_NAMES.generateImage]: "生成图片",
   [TOOL_NAMES.generateVideo]: "生成视频",
   [TOOL_NAMES.createDocument]: "生成文档",
+  [TOOL_NAMES.saveSkill]: "保存技能",
 };
 
 export function describeToolCall(
@@ -339,8 +363,10 @@ export function describeToolCall(
   const path = stringArg(args, "path") ?? stringArg(args, "save_path");
   const prompt = stringArg(args, "prompt");
   const format = stringArg(args, "format");
+  const name = stringArg(args, "name");
   let detail = "";
-  if (prompt) detail = prompt;
+  if (toolName === TOOL_NAMES.saveSkill) detail = name ?? prompt ?? "";
+  else if (prompt) detail = prompt;
   else if (path) detail = directory ? `${directory}/${path}` : path;
   else if (directory) detail = directory;
   else if (format) detail = format.toUpperCase();
@@ -381,6 +407,9 @@ export function buildToolSystemPrompt(directories: AuthorizedDirectory[]): strin
   );
   lines.push(
     "文件路径一律使用授权目录内的相对路径，不要使用 / 开头或 ..；不要假设目录外的文件可访问。图片/视频生成使用 Lume 中已配置的媒体模型；生成的媒体和文档会自动显示在对话中并可下载。",
+  );
+  lines.push(
+    "当用户明确要求把某种方法、流程或经验保存成可复用的技能时，调用 save_skill 工具提交名称、关键词和提示词，由用户在确认框里检查并保存；不要在用户未要求时主动创建技能。",
   );
   if (directories.length > 0) {
     lines.push("已授权目录（directory 参数请使用名称或 uri）：");

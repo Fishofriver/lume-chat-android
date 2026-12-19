@@ -13,6 +13,8 @@ interface MessageListProps {
   onEditSubmit: (messageId: string, content: string) => void;
   onContinue?: (messageId: string) => void;
   onBranch?: (messageId: string) => void;
+  onSummarizeSkill?: (messageId: string) => void;
+  summarizingSkillId?: string | null;
 }
 
 const VISIBLE_WINDOW = 40;
@@ -25,6 +27,8 @@ export function MessageList({
   onEditSubmit,
   onContinue,
   onBranch,
+  onSummarizeSkill,
+  summarizingSkillId,
 }: MessageListProps) {
   const [visibleCount, setVisibleCount] = useState(VISIBLE_WINDOW);
   useEffect(() => {
@@ -68,6 +72,8 @@ export function MessageList({
                 : undefined
             }
             onBranch={onBranch && !busy ? onBranch : undefined}
+            onSummarizeSkill={onSummarizeSkill}
+            summarizingSkill={summarizingSkillId === message.id}
           />
         );
       })}

@@ -38,6 +38,7 @@ interface ComposerProps {
   onRemoveAttachment: (fileId: string) => void;
   modelSelector?: ReactNode;
   reasoningSelector?: ReactNode;
+  skillSelector?: ReactNode;
 }
 
 const ATTACHMENT_ACCEPT =
@@ -76,6 +77,7 @@ export function Composer({
   onRemoveAttachment,
   modelSelector,
   reasoningSelector,
+  skillSelector,
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const attachmentInputRef = useRef<HTMLInputElement>(null);
@@ -322,13 +324,14 @@ export function Composer({
                 ) : null}
               </div>
             </div>
+            {skillSelector ? <div className="shrink-0">{skillSelector}</div> : null}
             {modelSelector || reasoningSelector ? (
-              <div className="flex min-w-0 flex-1 items-center justify-center gap-1.5">
+              <div className="flex min-w-0 flex-1 items-center justify-center gap-1">
                 {modelSelector ? (
-                  <div className="min-w-0 flex-1 sm:max-w-[15rem]">{modelSelector}</div>
+                  <div className="min-w-0 flex-1 sm:max-w-[12rem]">{modelSelector}</div>
                 ) : null}
                 {reasoningSelector ? (
-                  <div className="w-[6.5rem] shrink-0 sm:w-[8rem]">{reasoningSelector}</div>
+                  <div className="w-[5.4rem] shrink-0 sm:w-[7rem]">{reasoningSelector}</div>
                 ) : null}
               </div>
             ) : (

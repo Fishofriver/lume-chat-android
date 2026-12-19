@@ -25,6 +25,7 @@ import {
   Play,
   Presentation,
   RotateCcw,
+  Sparkles,
   Video as VideoIcon,
   Wrench,
   X,
@@ -50,6 +51,8 @@ interface MessageItemProps {
   onEditSubmit: (messageId: string, content: string) => void;
   onContinue?: (messageId: string) => void;
   onBranch?: (messageId: string) => void;
+  onSummarizeSkill?: (messageId: string) => void;
+  summarizingSkill?: boolean;
 }
 
 const EXPORT_FORMATS = [
@@ -133,7 +136,7 @@ function fileIcon(file: { name: string; mime: string }) {
 
 function copyButtonClass(extra?: string) {
   return clsx(
-    "inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[11px] text-muted transition hover:bg-black/[0.05] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/[0.07]",
+    "inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[11px] text-muted transition hover:bg-black/[0.05] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/[0.07]",
     extra,
   );
 }
@@ -467,6 +470,8 @@ export const MessageItem = memo(function MessageItem({
   onEditSubmit,
   onContinue,
   onBranch,
+  onSummarizeSkill,
+  summarizingSkill,
 }: MessageItemProps) {
   const [copied, setCopied] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -839,7 +844,7 @@ export const MessageItem = memo(function MessageItem({
         )}
 
         {!isStreaming && (
-          <div className="mt-2 flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
+          <div className="mt-2 flex flex-wrap items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
             {message.content.trim() && (
               <button
                 type="button"
@@ -934,6 +939,27 @@ export const MessageItem = memo(function MessageItem({
                 <span>分支</span>
               </button>
             )}
+            {onSummarizeSkill &&
+            !busy &&
+            message.role === "assistant" &&
+            message.content.trim() &&
+            message.status !== "streaming" ? (
+              <button
+                type="button"
+                onClick={() => onSummarizeSkill(message.id)}
+                disabled={summarizingSkill}
+                aria-label="把这条回复总结为技能"
+                title="把这条回复的方法总结成可复用技能"
+                className={copyButtonClass("disabled:cursor-wait disabled:opacity-60")}
+              >
+                {summarizingSkill ? (
+                  <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>{summarizingSkill ? "总结中" : "总结为技能"}</span>
+              </button>
+            ) : null}
           </div>
         )}
       </div>

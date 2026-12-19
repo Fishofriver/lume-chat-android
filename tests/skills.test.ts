@@ -5,8 +5,13 @@ import {
   SKILL_PLUGIN_OPTIONS,
   loadSkills,
   matchSkillTrigger,
+  normalizeSkillIds,
+  normalizeSkillKeywords,
+  parseSkillDraft,
+  resolveSkillsForMessage,
   sanitizeSkill,
   saveSkills,
+  validateSkillDraft,
 } from "@/lib/client/skills";
 import type { Skill } from "@/lib/types";
 
@@ -126,5 +131,76 @@ describe("matchSkillTrigger", () => {
     expect(matchSkillTrigger("xxabcdefxx", [short, long])?.skill.id).toBe("long");
     expect(matchSkillTrigger("停用 abc", [disabled])).toBeNull();
     expect(matchSkillTrigger("anything", [])).toBeNull();
+  });
+});
+
+describe("conversation skills resolution", () => {
+  const translate = skill({ id: "translate", name: "翻译", keywords: ["翻译", "译成"] });
+  const polish = skill({ id: "polish", name: "润色", keywords: ["润色"] });
+  const code = skill({ id: "code", name: "代码", prompt: "Review code", keywords: ["代码"] });
+  const disabled = skill({ id: "disabled", name: "停用", keywords: ["停用"], enabled: false });
+
+  it("strips a /name prefix and prefers it over conversation selection", () => {
+    const result = resolveSkillsForMessage("/翻译 hello", [translate, polish], ["polish"]);
+    expect(result.content).toBe("hello");
+    expect(result.primaryId).toBe("translate");
+    expect(result.skills.map((item) => item.id)).toEqual(["translate", "polish"]);
+  });
+
+  it("adds keyword matches only when no slash command is present", () => {
+    const result = resolveSkillsForMessage("请帮我润色这段代码", [translate, polish, code], []);
+    expect(result.content).toBe("请帮我润色这段代码");
+    expect(result.skills.map((item) => item.id)).toEqual(["polish", "code"]);
+    expect(result.skills[0].id).toBe("polish");
+  });
+
+  it("skips disabled and unknown selected skills", () => {
+    expect(
+      resolveSkillsForMessage("hello", [translate, disabled], ["disabled", "missing", "translate"])
+        .skills.map((item) => item.id),
+    ).toEqual(["translate"]);
+    expect(resolveSkillsForMessage("停用", [disabled], ["disabled"]).skills).toEqual([]);
+  });
+
+  it("deduplicates normalized skill ids", () => {
+    expect(normalizeSkillIds(["a", "a", " b ", "", 1, null])).toEqual(["a", "b"]);
+    expect(normalizeSkillIds("a")).toEqual(["a"]);
+  });
+});
+
+describe("skill drafts", () => {
+  it("parses a fenced JSON draft and validates it", () => {
+    const draft = parseSkillDraft(
+      '```json\n{"name":"周报助手","description":"整理周报","keywords":["周报","总结"],"prompt":"按模板输出周报"}\n```',
+    );
+    expect(draft).toMatchObject({
+      name: "周报助手",
+      description: "整理周报",
+      keywords: ["周报", "总结"],
+      prompt: "按模板输出周报",
+    });
+    expect(validateSkillDraft(draft!, [])).toEqual({ ok: true, draft });
+  });
+
+  it("rejects invalid drafts and duplicate or malformed names", () => {
+    expect(parseSkillDraft("not json")).toBeNull();
+    expect(
+      parseSkillDraft('{"name":"","prompt":""}'),
+    ).toBeNull();
+    const draft = { name: "翻译", description: "", keywords: [], prompt: "do it" };
+    expect(
+      validateSkillDraft(draft, [skill({ id: "translate", name: "翻译" })]),
+    ).toMatchObject({ ok: false });
+    expect(
+      validateSkillDraft({ ...draft, name: "a/b" }, []),
+    ).toMatchObject({ ok: false });
+    expect(
+      validateSkillDraft({ ...draft, name: "周报" }, [], "other"),
+    ).toMatchObject({ ok: true });
+  });
+
+  it("normalizes comma separated keywords", () => {
+    expect(normalizeSkillKeywords(" 周报, 总结,报告 ")).toEqual(["周报", "总结", "报告"]);
+    expect(normalizeSkillKeywords(",,")).toEqual([]);
   });
 });

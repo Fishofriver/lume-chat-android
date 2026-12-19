@@ -56,4 +56,23 @@ describe("buildSystemPrompt", () => {
       "温和友善",
     );
   });
+
+  it("stacks multiple skills in order without duplicates", () => {
+    const polish: Skill = {
+      ...skill,
+      id: "s2",
+      name: "润色",
+      prompt: "Polish the answer.",
+    };
+    const prompt = buildSystemPrompt({
+      globalPrompt: "Global rules",
+      skills: [skill, polish, skill],
+    });
+    expect(prompt.indexOf("[当前技能：翻译]")).toBeLessThan(
+      prompt.indexOf("[当前技能：润色]"),
+    );
+    expect(prompt.split("[当前技能：翻译]")).toHaveLength(2);
+    expect(prompt).toContain("Translate everything.");
+    expect(prompt).toContain("Polish the answer.");
+  });
 });

@@ -23,6 +23,7 @@ describe("tool catalogue and permissions", () => {
     expect(names).toContain("generate_image");
     expect(names).toContain("generate_video");
     expect(names).toContain("create_document");
+    expect(names).toContain("save_skill");
     expect(isToolName("write_text_file")).toBe(true);
     expect(isToolName("shell_exec")).toBe(false);
   });
@@ -39,6 +40,7 @@ describe("tool catalogue and permissions", () => {
     expect(permissionCategoryOf("copy_path")).toBe("write");
     expect(permissionCategoryOf("generate_image")).toBe("none");
     expect(permissionCategoryOf("create_document")).toBe("none");
+    expect(permissionCategoryOf("save_skill")).toBe("none");
     expect(permissionCategoryOf("unknown")).toBe("none");
   });
 
@@ -73,6 +75,16 @@ describe("tool catalogue and permissions", () => {
     });
     expect(describeToolCall("read_text_file", { path: "x".repeat(200) }).detail).toHaveLength(121);
     expect(describeToolCall("mystery_tool", {})).toEqual({ title: "mystery_tool", detail: "" });
+    expect(describeToolCall("save_skill", { name: "周报助手" })).toEqual({
+      title: "保存技能",
+      detail: "周报助手",
+    });
+  });
+
+  it("mentions saving skills in the tool system prompt and fallback instruction", () => {
+    expect(buildToolSystemPrompt([])).toContain("save_skill");
+    expect(buildToolSystemPrompt([])).toContain("技能");
+    expect(buildFallbackToolInstruction([])).toContain("save_skill");
   });
 
   it("derives permission needs from tool arguments and save_directory", () => {

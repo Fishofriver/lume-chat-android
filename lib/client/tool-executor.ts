@@ -42,6 +42,21 @@ export interface ToolExecutionContext {
   directories: AuthorizedDirectory[];
   mediaModels: MediaModelsResponse | null;
   signal?: AbortSignal;
+  /** Opens the editable save-skill confirmation; resolves after the user confirms or cancels. */
+  requestSaveSkill?: (input: SaveSkillInput) => Promise<SaveSkillResult>;
+}
+
+export interface SaveSkillInput {
+  name: string;
+  description: string;
+  keywords: string[];
+  prompt: string;
+}
+
+export interface SaveSkillResult {
+  ok: boolean;
+  error?: string;
+  name?: string;
 }
 
 const MAX_MODEL_TEXT_CHARS = 24000;
@@ -227,6 +242,46 @@ export async function executeToolCall(
   try {
     const args = parseToolArguments(rawArguments);
     let summary = describeToolCall(toolName, args).title;
+
+    if (toolName === TOOL_NAMES.saveSkill) {
+      if (!context.requestSaveSkill) {
+        throw new Error("当前无法打开技能保存确认框。");
+      }
+      const name = typeof args.name === "string" ? args.name.trim() : "";
+      const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
+      if (!name || !prompt) {
+        throw new Error("技能名称和提示词不能为空。");
+      }
+      const description =
+        typeof args.description === "string" ? args.description.trim() : "";
+      const keywords = Array.isArray(args.keywords)
+        ? args.keywords.filter(
+            (item): item is string => typeof item === "string" && item.trim().length > 0,
+          )
+        : typeof args.keywords === "string"
+          ? args.keywords.split(/[,，、\n]/).filter((item) => item.trim().length > 0)
+          : [];
+      const result = await context.requestSaveSkill({
+        name,
+        description,
+        keywords,
+        prompt,
+      });
+      if (!result.ok) {
+        return {
+          ok: false,
+          summary: `保存技能 ${name}`,
+          error: result.error ?? "用户未保存该技能。",
+          resultText: `未保存技能「${name}」：${result.error ?? "用户取消了保存。"}`,
+        };
+      }
+      const savedName = result.name ?? name;
+      return {
+        ok: true,
+        summary: `保存技能 ${savedName}`,
+        resultText: `已把「${savedName}」保存到技能库，并启用为当前对话的技能。`,
+      };
+    }
 
     if (toolName === TOOL_NAMES.listDirectory) {
       const directory = needsDirectory(

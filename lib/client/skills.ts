@@ -115,16 +115,46 @@ export function saveSkills(skills: Skill[]): void {
   }
 }
 
+export function normalizeSkillIds(value: unknown): string[] {
+  const raw = Array.isArray(value)
+    ? value
+    : typeof value === "string"
+      ? [value]
+      : [];
+  const result: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const id = item.trim();
+    if (id && !result.includes(id)) result.push(id);
+    if (result.length >= 12) break;
+  }
+  return result;
+}
+
+export interface ResolvedSkills {
+  skills: Skill[];
+  /** Message text with an explicit leading `/技能名` command stripped. */
+  content: string;
+  primaryId?: string;
+}
+
 /**
- * Find a skill triggered by a leading `/name` command or a keyword in the
- * message. Returns the stripped message for command triggers.
+ * Resolve all skills for one message: explicit `/技能名` command first, then
+ * conversation-selected skills, then automatic keyword matches (unless a slash
+ * command was given). The result is ordered with the primary skill first.
  */
-export function matchSkillTrigger(
+export function resolveSkillsForMessage(
   text: string,
   skills: Skill[],
-): { skill: Skill; content: string } | null {
+  selectedIds?: unknown,
+): ResolvedSkills {
   const enabled = skills.filter((skill) => skill.enabled);
-  if (enabled.length === 0) return null;
+  const byId = new Map(enabled.map((skill) => [skill.id, skill]));
+  const selected = normalizeSkillIds(selectedIds)
+    .map((id) => byId.get(id))
+    .filter((skill): skill is Skill => Boolean(skill));
+  let primary: Skill | undefined;
+  let content = text;
   const trimmed = text.trimStart();
   const byCommand = [...enabled].sort((a, b) => b.name.length - a.name.length);
   for (const skill of byCommand) {
@@ -134,20 +164,140 @@ export function matchSkillTrigger(
       trimmed.slice(0, command.length).toLowerCase() === command.toLowerCase() &&
       (trimmed.length === command.length || /\s/.test(trimmed[command.length]))
     ) {
-      const rest = trimmed.slice(command.length).trimStart();
-      return { skill, content: rest || text };
+      primary = skill;
+      content = trimmed.slice(command.length).trimStart() || text;
+      break;
     }
   }
-  let best: { skill: Skill; keywordLength: number } | null = null;
-  const lower = text.toLowerCase();
-  for (const skill of enabled) {
-    for (const keyword of skill.keywords) {
-      const normalized = keyword.trim().toLowerCase();
-      if (!normalized || !lower.includes(normalized)) continue;
-      if (!best || normalized.length > best.keywordLength) {
-        best = { skill, keywordLength: normalized.length };
+  const resolved: Skill[] = [];
+  const add = (skill: Skill) => {
+    if (!resolved.some((item) => item.id === skill.id)) resolved.push(skill);
+  };
+  if (primary) add(primary);
+  for (const skill of selected) add(skill);
+  if (!primary) {
+    const lower = text.toLowerCase();
+    const matches: { skill: Skill; length: number; index: number }[] = [];
+    for (const skill of enabled) {
+      if (resolved.some((item) => item.id === skill.id)) continue;
+      let bestLength = 0;
+      let bestIndex = Number.POSITIVE_INFINITY;
+      for (const keyword of skill.keywords) {
+        const normalized = keyword.trim().toLowerCase();
+        if (!normalized) continue;
+        const index = lower.indexOf(normalized);
+        if (index < 0) continue;
+        if (
+          normalized.length > bestLength ||
+          (normalized.length === bestLength && index < bestIndex)
+        ) {
+          bestLength = normalized.length;
+          bestIndex = index;
+        }
+      }
+      if (bestLength > 0) {
+        matches.push({ skill, length: bestLength, index: bestIndex });
       }
     }
+    matches.sort((a, b) => b.length - a.length || a.index - b.index);
+    for (const match of matches) add(match.skill);
   }
-  return best ? { skill: best.skill, content: text } : null;
+  return {
+    skills: resolved,
+    content,
+    primaryId: primary?.id ?? resolved[0]?.id,
+  };
+}
+
+/**
+ * Find a skill triggered by a leading `/name` command or a keyword in the
+ * message. Returns the stripped message for command triggers.
+ */
+export function matchSkillTrigger(
+  text: string,
+  skills: Skill[],
+): { skill: Skill; content: string } | null {
+  const resolved = resolveSkillsForMessage(text, skills);
+  if (resolved.skills.length === 0) return null;
+  return { skill: resolved.skills[0], content: resolved.content };
+}
+
+export interface SkillDraft {
+  name: string;
+  description: string;
+  prompt: string;
+  keywords: string[];
+}
+
+export function normalizeSkillKeywords(value: unknown): string[] {
+  const raw = Array.isArray(value)
+    ? value
+    : typeof value === "string"
+      ? value.split(/[,，、\n]/)
+      : [];
+  const keywords: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const keyword = item.trim();
+    if (keyword && !keywords.includes(keyword)) keywords.push(keyword);
+    if (keywords.length >= 20) break;
+  }
+  return keywords;
+}
+
+/**
+ * Parse the JSON produced by a summarization model (tolerating code fences and
+ * stray prose around the object). Returns null when no usable draft is found.
+ */
+export function parseSkillDraft(raw: string): SkillDraft | null {
+  let text = raw.trim();
+  text = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start < 0 || end <= start) return null;
+  let data: unknown;
+  try {
+    data = JSON.parse(text.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+  if (!isRecord(data)) return null;
+  const name = typeof data.name === "string" ? data.name.trim().slice(0, 40) : "";
+  const prompt = typeof data.prompt === "string" ? data.prompt.trim().slice(0, 8000) : "";
+  if (!name || !prompt) return null;
+  return {
+    name,
+    description:
+      typeof data.description === "string" ? data.description.trim().slice(0, 200) : "",
+    prompt,
+    keywords: normalizeSkillKeywords(data.keywords),
+  };
+}
+
+export function validateSkillDraft(
+  draft: SkillDraft,
+  existing: Skill[],
+  ignoreId?: string,
+): { ok: true; draft: SkillDraft } | { ok: false; error: string } {
+  const name = draft.name.trim().slice(0, 40);
+  const prompt = draft.prompt.trim().slice(0, 8000);
+  if (!name) return { ok: false, error: "请填写技能名称。" };
+  if (name.includes("/") || /\s/.test(name)) {
+    return { ok: false, error: "技能名称不能包含斜杠或空格。" };
+  }
+  if (!prompt) return { ok: false, error: "请填写技能提示词。" };
+  const duplicate = existing.some(
+    (skill) =>
+      skill.id !== ignoreId && skill.name.trim().toLowerCase() === name.toLowerCase(),
+  );
+  if (duplicate) return { ok: false, error: "已有同名技能，请换一个名称。" };
+  return {
+    ok: true,
+    draft: {
+      name,
+      description: draft.description.trim().slice(0, 200),
+      prompt,
+      keywords: normalizeSkillKeywords(draft.keywords),
+    },
+  };
 }

@@ -158,7 +158,7 @@ function turnToolResultCount(data) {
 }
 
 function toolSpecFromPrompt(prompt) {
-  const match = /(?:^|\s)tool\s*[:：]\s*(list|write|read|img|imgsave|doc|video|chain|copy|move|csv|pdf|fallback)\b/i.exec(prompt);
+  const match = /(?:^|\s)tool\s*[:：]\s*(list|write|read|img|imgsave|doc|video|chain|copy|move|csv|pdf|fallback|skill)\b/i.exec(prompt);
   if (!match) return null;
   const command = match[1].toLowerCase();
   if (command === "chain") {
@@ -248,6 +248,17 @@ function toolSpecFromPrompt(prompt) {
   }
   if (command === "fallback") {
     return null;
+  }
+  if (command === "skill") {
+    return {
+      name: "save_skill",
+      arguments: {
+        name: "周报助手",
+        description: "把对话内容整理成简洁的周报。",
+        keywords: ["周报", "写周报"],
+        prompt: "你是一名周报助手。请按「本周完成 / 进行中 / 风险与待办」三部分整理内容，语言简洁。",
+      },
+    };
   }
   if (command === "video") {
     return {
@@ -644,7 +655,22 @@ function log(line) {
     log(`POST ${url} fallback-test -> marker`);
     return;
   }
-  const events = toolResultRound && !toolSpec
+  const skillSummary = !toolSpec && prompt.includes("提炼一个可复用的技能");
+  const events = skillSummary
+    ? [
+        {
+          delay: 150,
+          text: JSON.stringify({
+            name: "周报助手",
+            description: "把对话内容整理成简洁的周报。",
+            keywords: ["周报", "写周报"],
+            prompt:
+              "你是一名周报助手。请按「本周完成 / 进行中 / 风险与待办」三部分整理内容，语言简洁。",
+          }),
+        },
+        { delay: 80, done: true },
+      ]
+    : toolResultRound && !toolSpec
     ? [
         { delay: 250, text: '工具调用已完成，结果已处理。' },
         { delay: 100, done: true },
@@ -841,6 +867,8 @@ function log(line) {
   const attachmentNote = noteIndex >= 0;
   const mode = toolSpec
     ? `tool:${toolSpec.name}`
+    : skillSummary
+      ? "skill-summary"
     : toolResultRound
       ? "tool-result"
       : prompt.toLowerCase().includes("stall")

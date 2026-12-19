@@ -59,6 +59,8 @@ export interface ChatMessage {
   interjected?: boolean;
   /** Skill used for this user message, if any. */
   skillId?: string;
+  /** All skills applied to this message (primary first), for regeneration. */
+  skillIds?: string[];
   timing?: ChatTiming;
   files?: ChatFile[];
   attachments?: ChatFile[];
@@ -77,6 +79,8 @@ export interface Conversation {
   pinned?: boolean;
   /** Free-form user labels used by sidebar search and filtering. */
   tags?: string[];
+  /** Skill ids explicitly selected for this conversation (in priority order). */
+  skillIds?: string[];
   /** Rolling summary of messages before compactedCount (plain text). */
   summary?: string;
   /** Number of leading messages already folded into summary. */

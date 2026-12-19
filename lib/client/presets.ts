@@ -22,6 +22,8 @@ export interface SystemPromptLayers {
   globalPrompt: string;
   replyStyle?: ReplyStyle;
   skill?: Skill | null;
+  /** Additional ordered skills (multi-skill conversations). */
+  skills?: Skill[];
 }
 
 /**
@@ -33,8 +35,14 @@ export interface SystemPromptLayers {
 export function buildSystemPrompt(layers: SystemPromptLayers): string {
   const base = layers.globalPrompt.trim() || CLIENT_CONFIG.defaultSystemPrompt;
   const parts: string[] = [];
-  if (layers.skill?.prompt.trim()) {
-    parts.push(`[当前技能：${layers.skill.name}]\n${layers.skill.prompt.trim()}`);
+  const skills: Skill[] = [];
+  for (const skill of [layers.skill ?? null, ...(layers.skills ?? [])]) {
+    if (!skill || !skill.prompt.trim()) continue;
+    if (skills.some((item) => item.id === skill.id)) continue;
+    skills.push(skill);
+  }
+  for (const skill of skills) {
+    parts.push(`[当前技能：${skill.name}]\n${skill.prompt.trim()}`);
   }
   if (layers.replyStyle && layers.replyStyle !== "default") {
     parts.push(STYLE_INSTRUCTIONS[layers.replyStyle]);

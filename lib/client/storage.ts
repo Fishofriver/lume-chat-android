@@ -214,6 +214,17 @@ export function sanitizeMessage(value: unknown): ChatMessage | null {
     ...(typeof value.skillId === "string" && value.skillId
       ? { skillId: value.skillId }
       : {}),
+    ...(Array.isArray(value.skillIds)
+      ? {
+          skillIds: Array.from(
+            new Set(
+              value.skillIds.filter(
+                (item): item is string => typeof item === "string" && item.trim().length > 0,
+              ).map((item) => item.trim()),
+            ),
+          ).slice(0, 12),
+        }
+      : {}),
     ...(timing ? { timing } : {}),
     ...(files.length > 0 ? { files } : {}),
     ...(attachments.length > 0 ? { attachments } : {}),
