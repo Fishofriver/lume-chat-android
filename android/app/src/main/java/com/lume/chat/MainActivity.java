@@ -1,12 +1,39 @@
 package com.lume.chat;
 
 import android.os.Bundle;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import androidx.activity.EdgeToEdge;
 import androidx.activity.OnBackPressedCallback;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
+    private volatile boolean jsBackAvailable = false;
+
+    /**
+     * JS calls this synchronously whenever its back-handler stack changes.
+     * That lets the system back gesture decide immediately whether the app
+     * handles it, instead of waiting for an async WebView JS round-trip.
+     */
+    public class LumeBackBridge {
+        @JavascriptInterface
+        public void setBackAvailable(boolean available) {
+            jsBackAvailable = available;
+        }
+    }
+
+    private void runUnhandledBack(OnBackPressedCallback callback) {
+        if (bridge == null || bridge.getWebView() == null) {
+            finish();
+            return;
+        }
+        if (bridge.getWebView().canGoBack()) {
+            bridge.getWebView().goBack();
+        } else {
+            callback.setEnabled(false);
+            getOnBackPressedDispatcher().onBackPressed();
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -24,9 +51,12 @@ public class MainActivity extends BridgeActivity {
             // enabled, which is what makes the responsive desktop layout work.
             webSettings.setUseWideViewPort(true);
             webSettings.setLoadWithOverviewMode(true);
-            webSettings.setSupportZoom(true);
-            webSettings.setBuiltInZoomControls(true);
+            // Phone layout is fixed; the desktop mode toggles zoom through
+            // LumeShell.setDesktopMode().
+            webSettings.setSupportZoom(false);
+            webSettings.setBuiltInZoomControls(false);
             webSettings.setDisplayZoomControls(false);
+            bridge.getWebView().addJavascriptInterface(new LumeBackBridge(), "LumeBackBridge");
         }
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
@@ -35,16 +65,15 @@ public class MainActivity extends BridgeActivity {
                     finish();
                     return;
                 }
+                if (!jsBackAvailable) {
+                    runUnhandledBack(this);
+                    return;
+                }
                 bridge.getWebView().evaluateJavascript(
                     "(function(){try{return !!(window.__lumeHandleBack && window.__lumeHandleBack());}catch(e){return false;}})()",
                     value -> {
                         if ("true".equals(value)) return;
-                        if (bridge.getWebView().canGoBack()) {
-                            bridge.getWebView().goBack();
-                        } else {
-                            setEnabled(false);
-                            getOnBackPressedDispatcher().onBackPressed();
-                        }
+                        runUnhandledBack(this);
                     }
                 );
             }

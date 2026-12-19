@@ -39,7 +39,12 @@ const THEME_INIT_SCRIPT = `(function () {
     }
     var viewport = document.querySelector('meta[name="viewport"]');
     if (viewport) {
-      viewport.setAttribute("content", desktopMode ? "width=1024" : "width=device-width, initial-scale=1");
+      viewport.setAttribute(
+        "content",
+        desktopMode
+          ? "width=1024"
+          : "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"
+      );
     }
     root.dataset.viewMode = desktopMode ? "desktop" : "mobile";
   } catch (error) {}

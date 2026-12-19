@@ -10,7 +10,10 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.provider.Settings;
+import android.view.WindowInsets;
+import android.webkit.WebSettings;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
@@ -59,6 +62,48 @@ public class LumeShellPlugin extends Plugin {
         String color = dark ? "#0A0A0E" : "#F7F7F8";
         getActivity().runOnUiThread(() -> getActivity().getWindow().getDecorView().setBackgroundColor(Color.parseColor(color)));
         call.resolve();
+    }
+
+    /** Only the desktop layout allows pinch-zoom; the phone layout stays fixed. */
+    @PluginMethod
+    public void setDesktopMode(PluginCall call) {
+        boolean desktop = Boolean.TRUE.equals(call.getBoolean("desktop", false));
+        getActivity().runOnUiThread(() -> {
+            if (getBridge() == null || getBridge().getWebView() == null) return;
+            WebSettings settings = getBridge().getWebView().getSettings();
+            settings.setSupportZoom(desktop);
+            settings.setBuiltInZoomControls(desktop);
+            settings.setDisplayZoomControls(false);
+        });
+        call.resolve();
+    }
+
+    /** Horizontal system-gesture insets (dp/CSS px) so JS swipes can avoid the back edge. */
+    @PluginMethod
+    public void getSystemGestureInsets(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            JSObject result = new JSObject();
+            double density = getContext().getResources().getDisplayMetrics().density;
+            int left = 0;
+            int right = 0;
+            int top = 0;
+            int bottom = 0;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && density > 0) {
+                WindowInsets insets = getActivity().getWindow().getDecorView().getRootWindowInsets();
+                if (insets != null) {
+                    Insets gestures = insets.getInsets(WindowInsets.Type.systemGestures());
+                    left = Math.round(gestures.left / (float) density);
+                    right = Math.round(gestures.right / (float) density);
+                    top = Math.round(gestures.top / (float) density);
+                    bottom = Math.round(gestures.bottom / (float) density);
+                }
+            }
+            result.put("left", left);
+            result.put("right", right);
+            result.put("top", top);
+            result.put("bottom", bottom);
+            call.resolve(result);
+        });
     }
 
     @PluginMethod

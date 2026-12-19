@@ -18,7 +18,7 @@ import {
   type UpstreamTool,
   type UpstreamToolCall,
 } from "@/lib/client/upstream";
-import type { ApiChatMessage, ChatTiming } from "@/lib/types";
+import type { ApiChatMessage, ChatTiming, ReasoningEffort } from "@/lib/types";
 
 export interface ChatRequest {
   messages: ApiChatMessage[];
@@ -27,6 +27,7 @@ export interface ChatRequest {
   temperature?: number;
   systemPrompt?: string;
   tools?: UpstreamTool[];
+  reasoningEffort?: ReasoningEffort;
 }
 
 export type ChatStreamResult =
@@ -208,6 +209,7 @@ export async function streamChat(
     temperature,
     CLIENT_CONFIG.maxOutputTokens,
     request.tools,
+    request.reasoningEffort,
   );
   const requestId = newRequestId("chat");
   let buffer = "";

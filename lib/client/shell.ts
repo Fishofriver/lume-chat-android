@@ -4,6 +4,8 @@ export type SystemSettingsSection = "app" | "battery" | "autostart" | "notificat
 
 interface LumeShellPlugin {
   setBackground(options: { dark: boolean }): Promise<void>;
+  setDesktopMode(options: { desktop: boolean }): Promise<void>;
+  getSystemGestureInsets(): Promise<{ left: number; right: number; top: number; bottom: number }>;
   openSystemSettings(options: { section: SystemSettingsSection }): Promise<{ opened: boolean }>;
   batteryOptimizationStatus(): Promise<{ ignoring: boolean; sdk: number }>;
   requestNotificationPermission(): Promise<{ granted: boolean }>;
@@ -16,6 +18,37 @@ const LumeShell = registerPlugin<LumeShellPlugin>("LumeShell");
 export async function setShellBackground(dark: boolean): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
   await LumeShell.setBackground({ dark });
+}
+
+export async function setShellDesktopMode(desktop: boolean): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await LumeShell.setDesktopMode({ desktop });
+  } catch {
+    /* Old shell builds keep the default zoom behaviour. */
+  }
+}
+
+export async function getSystemGestureInsets(): Promise<{
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}> {
+  if (!Capacitor.isNativePlatform()) {
+    return { left: 0, right: 0, top: 0, bottom: 0 };
+  }
+  try {
+    const insets = await LumeShell.getSystemGestureInsets();
+    return {
+      left: Number(insets?.left) || 0,
+      right: Number(insets?.right) || 0,
+      top: Number(insets?.top) || 0,
+      bottom: Number(insets?.bottom) || 0,
+    };
+  } catch {
+    return { left: 0, right: 0, top: 0, bottom: 0 };
+  }
 }
 
 export async function openSystemSettings(section: SystemSettingsSection): Promise<void> {

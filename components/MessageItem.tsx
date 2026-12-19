@@ -7,6 +7,7 @@ import {
   useState,
   type KeyboardEvent,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertCircle,
   Check,
@@ -64,6 +65,52 @@ function formatBytes(value: number): string {
   if (value < 1024) return `${value} B`;
   if (value < 1024 * 1024) return `${Math.round(value / 102.4) / 10} KB`;
   return `${Math.round(value / (1024 * 102.4)) / 10} MB`;
+}
+
+function ImagePreviewOverlay({
+  src,
+  name,
+  onClose,
+}: {
+  src: string;
+  name: string;
+  onClose: () => void;
+}) {
+  if (typeof document === "undefined") return null;
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[100] flex flex-col bg-black/95"
+      role="dialog"
+      aria-modal="true"
+      aria-label={name}
+      onClick={onClose}
+    >
+      <div
+        className="flex items-center justify-between gap-3 px-4 pb-2 pt-[max(0.75rem,env(safe-area-inset-top))] text-white"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <span className="min-w-0 truncate text-sm">{name}</span>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="关闭图片预览"
+          className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-white/10 text-white transition hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+        >
+          <X className="h-4 w-4" aria-hidden="true" />
+        </button>
+      </div>
+      <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-4">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={src}
+          alt={name}
+          className="max-h-full max-w-full object-contain"
+          onClick={(event) => event.stopPropagation()}
+        />
+      </div>
+    </div>,
+    document.body,
+  );
 }
 
 function fileIcon(file: { name: string; mime: string }) {
@@ -287,32 +334,11 @@ function GeneratedFileCard({ file, index }: { file: ChatFile; index: number }) {
         </p>
       ) : null}
       {preview ? (
-        <div
-          className="fixed inset-0 z-[100] flex flex-col bg-black/95"
-          role="dialog"
-          aria-modal="true"
-          aria-label={file.name}
-        >
-          <div className="flex items-center justify-between gap-3 px-4 pb-2 pt-[max(0.75rem,env(safe-area-inset-top))] text-white">
-            <span className="min-w-0 truncate text-sm">{file.name}</span>
-            <button
-              type="button"
-              onClick={() => setPreview(false)}
-              aria-label="关闭图片预览"
-              className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-white/10 text-white"
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </button>
-          </div>
-          <div className="flex min-h-0 flex-1 items-center justify-center p-4">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={file.url}
-              alt={file.name}
-              className="max-h-full max-w-full object-contain"
-            />
-          </div>
-        </div>
+        <ImagePreviewOverlay
+          src={file.url}
+          name={file.name}
+          onClose={() => setPreview(false)}
+        />
       ) : null}
     </div>
   );
@@ -417,32 +443,11 @@ function UserAttachment({ file }: { file: ChatFile }) {
         </p>
       ) : null}
       {preview ? (
-        <div
-          className="fixed inset-0 z-[100] flex flex-col bg-black/95"
-          role="dialog"
-          aria-modal="true"
-          aria-label={file.name}
-        >
-          <div className="flex items-center justify-between gap-3 px-4 pb-2 pt-[max(0.75rem,env(safe-area-inset-top))] text-white">
-            <span className="min-w-0 truncate text-sm">{file.name}</span>
-            <button
-              type="button"
-              onClick={() => setPreview(false)}
-              aria-label="关闭图片预览"
-              className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-white/10 text-white transition hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </button>
-          </div>
-          <div className="min-h-0 flex-1 overflow-auto p-4">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={file.url}
-              alt={file.name}
-              className="mx-auto h-auto max-h-full max-w-full object-contain"
-            />
-          </div>
-        </div>
+        <ImagePreviewOverlay
+          src={file.url}
+          name={file.name}
+          onClose={() => setPreview(false)}
+        />
       ) : null}
     </div>
   );

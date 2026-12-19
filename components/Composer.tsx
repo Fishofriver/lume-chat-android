@@ -35,6 +35,7 @@ interface ComposerProps {
   onPickAttachments?: () => void;
   onRemoveAttachment: (fileId: string) => void;
   modelSelector?: ReactNode;
+  reasoningSelector?: ReactNode;
 }
 
 const ATTACHMENT_ACCEPT =
@@ -72,6 +73,7 @@ export function Composer({
   onPickAttachments,
   onRemoveAttachment,
   modelSelector,
+  reasoningSelector,
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const attachmentInputRef = useRef<HTMLInputElement>(null);
@@ -205,7 +207,7 @@ export function Composer({
             aria-label="输入消息"
           />
           <div className="flex items-center justify-between gap-2 px-3 pb-2.5 sm:px-4">
-            <div className="flex min-w-0 items-center gap-1.5">
+            <div className="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
                 onClick={() =>
@@ -221,11 +223,22 @@ export function Composer({
                 <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
                 <span className="hidden sm:inline">附件</span>
               </button>
+            </div>
+            {modelSelector || reasoningSelector ? (
+              <div className="flex min-w-0 flex-1 items-center justify-center gap-1.5">
+                {modelSelector ? (
+                  <div className="min-w-0 flex-1 sm:max-w-[15rem]">{modelSelector}</div>
+                ) : null}
+                {reasoningSelector ? (
+                  <div className="w-[6.5rem] shrink-0 sm:w-[8rem]">{reasoningSelector}</div>
+                ) : null}
+              </div>
+            ) : (
               <span className="hidden truncate text-[11px] text-faint sm:inline">
                 Enter 发送 · Shift + Enter 换行
               </span>
-            </div>
-            <div className="ml-auto flex items-center gap-2">
+            )}
+            <div className="flex shrink-0 items-center gap-2">
               {activeGenerating ? (
                 <>
                   <button
@@ -273,11 +286,6 @@ export function Composer({
               )}
             </div>
           </div>
-          {modelSelector ? (
-            <div className="border-t border-line/60 px-3 py-2 sm:px-4">
-              {modelSelector}
-            </div>
-          ) : null}
         </div>
         <p className="mt-2 text-center text-[11px] leading-5 text-faint">
           Lume 可能会出错，请核对重要信息。

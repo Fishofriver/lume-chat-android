@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Check, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
 
 import { FullScreenPage } from "@/components/FullScreenPage";
+import { Select } from "@/components/Select";
 import { newId } from "@/lib/client/storage";
 import { SKILL_PLUGIN_OPTIONS } from "@/lib/client/skills";
 import type { ModelsResponse, Skill } from "@/lib/types";
@@ -223,10 +224,9 @@ export function SkillsPage({ skills, modelsInfo, onChange, onClose }: SkillsPage
             </label>
             <label className="block text-xs font-medium text-muted">
               默认模型（可选）
-              <select
+              <Select
                 value={draft.providerId && draft.model ? `${draft.providerId}\n${draft.model}` : ""}
-                onChange={(event) => {
-                  const value = event.target.value;
+                onChange={(value) => {
                   if (!value) {
                     setDraft({ ...draft, providerId: "", model: "" });
                     return;
@@ -234,19 +234,19 @@ export function SkillsPage({ skills, modelsInfo, onChange, onClose }: SkillsPage
                   const [providerId, ...rest] = value.split("\n");
                   setDraft({ ...draft, providerId, model: rest.join("\n") });
                 }}
-                className="mt-1.5 w-full rounded-xl border border-line bg-canvas px-3 py-2.5 text-sm text-ink outline-none focus:border-accent/60 focus:ring-2 focus:ring-accent/15"
-              >
-                <option value="">使用当前对话模型</option>
-                {providers.map((provider) => (
-                  <optgroup key={provider.id} label={provider.name}>
-                    {provider.models.map((model) => (
-                      <option key={`${provider.id}:${model.id}`} value={`${provider.id}\n${model.id}`}>
-                        {model.label}
-                      </option>
-                    ))}
-                  </optgroup>
-                ))}
-              </select>
+                options={[
+                  { value: "", label: "使用当前对话模型" },
+                  ...providers.flatMap((provider) =>
+                    provider.models.map((model) => ({
+                      value: `${provider.id}\n${model.id}`,
+                      label: model.label,
+                      group: provider.name,
+                    })),
+                  ),
+                ]}
+                title="默认模型"
+                className="mt-1.5 h-10 px-3 text-sm font-normal tracking-normal"
+              />
             </label>
             <div className="text-xs font-medium text-muted">
               依赖插件（可选）

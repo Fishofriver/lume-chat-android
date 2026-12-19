@@ -1,5 +1,6 @@
 "use client";
 
+import { Select, type SelectOption } from "@/components/Select";
 import {
   findSelectedModel,
   modelSelectionValue,
@@ -20,9 +21,8 @@ interface ModelSelectProps {
 }
 
 /**
- * A native select grouped by provider. The native control keeps keyboard
- * navigation and screen-reader semantics; optgroups make the provider split
- * explicit.
+ * Grouped model picker built on the shared app Select sheet. Keeps the same
+ * provider/model value encoding and props as the former native select.
  */
 export function ModelSelect({
   id,
@@ -33,46 +33,41 @@ export function ModelSelect({
   className,
   disabled,
   placeholder = "未配置模型",
-  ariaLabel,
+  ariaLabel = "选择模型",
 }: ModelSelectProps) {
   const selected = findSelectedModel(providers, providerId, model);
   const value = selected ? modelSelectionValue(selected.providerId, selected.model) : "";
 
+  const options: SelectOption[] = providers.length === 0
+    ? [{ value: "", label: placeholder, disabled: true }]
+    : [
+        ...(selected
+          ? []
+          : [{ value: "", label: placeholder, disabled: true }]),
+        ...providers.flatMap((provider) =>
+          provider.models.map((item) => ({
+            value: modelSelectionValue(provider.id, item.id),
+            label: item.label,
+            description: item.description,
+            group: provider.name,
+          })),
+        ),
+      ];
+
   return (
-    <select
+    <Select
       id={id}
-      aria-label={ariaLabel}
       value={value}
-      disabled={disabled || providers.length === 0}
-      onChange={(event) => {
-        const next = parseModelSelectionValue(event.target.value);
-        if (next) onChange(next.providerId, next.model);
+      options={options}
+      onChange={(next) => {
+        const parsed = parseModelSelectionValue(next);
+        if (parsed) onChange(parsed.providerId, parsed.model);
       }}
+      ariaLabel={ariaLabel}
+      title="选择模型"
+      placeholder={placeholder}
+      disabled={disabled || providers.length === 0}
       className={className}
-    >
-      {providers.length === 0 ? (
-        <option value="">{placeholder}</option>
-      ) : (
-        <>
-          {!selected && (
-            <option value="" disabled>
-              选择模型
-            </option>
-          )}
-          {providers.map((provider) => (
-            <optgroup key={provider.id} label={provider.name}>
-              {provider.models.map((item) => (
-                <option
-                  key={`${provider.id}:${item.id}`}
-                  value={modelSelectionValue(provider.id, item.id)}
-                >
-                  {item.label}
-                </option>
-              ))}
-            </optgroup>
-          ))}
-        </>
-      )}
-    </select>
+    />
   );
 }

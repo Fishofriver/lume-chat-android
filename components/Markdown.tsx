@@ -4,6 +4,7 @@ import {
   Children,
   isValidElement,
   memo,
+  useMemo,
   useEffect,
   useRef,
   useState,
@@ -11,7 +12,8 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, X } from "lucide-react";
+import { createPortal } from "react-dom";
 import ReactMarkdown, {
   defaultUrlTransform,
   type Components,
@@ -24,6 +26,7 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 
 import { copyText } from "@/lib/client/storage";
+import { useBackHandler } from "@/lib/client/back";
 import { normalizeMathDelimiters } from "@/lib/markdown-math";
 
 const sanitizeSchema = {
@@ -119,20 +122,6 @@ const markdownComponents: Components = {
       </a>
     );
   },
-  img: ({ node: _node, src, alt, ...props }) => (
-    // Remote images can leak an IP address via the Referer header; do not send
-    // one, and load lazily. The URL transformer/sanitizer has already limited
-    // protocols to safe schemes.
-    // eslint-disable-next-line @next/next/no-img-element
-    <img
-      src={src}
-      alt={alt ?? ""}
-      {...props}
-      loading="lazy"
-      referrerPolicy="no-referrer"
-      className="my-3 max-w-full rounded-xl border border-line"
-    />
-  ),
   table: ({ node: _node, children, ...props }) => (
     <div className="my-4 w-full overflow-x-auto">
       <table {...props} className="w-full border-collapse text-left text-sm">
@@ -150,21 +139,91 @@ export const Markdown = memo(function Markdown({
   className?: string;
 }) {
   const normalizedContent = normalizeMathDelimiters(content);
+  const [preview, setPreview] = useState<{ src: string; alt: string } | null>(null);
+  useBackHandler(() => {
+    setPreview(null);
+  }, Boolean(preview));
+  const components = useMemo<Components>(
+    () => ({
+      ...markdownComponents,
+      img: ({ node: _node, src, alt, ...props }) => {
+        if (typeof src !== "string" || !src) return null;
+        const label = typeof alt === "string" && alt ? alt : "图片";
+        return (
+          <button
+            type="button"
+            onClick={() => setPreview({ src, alt: label })}
+            aria-label={`查看图片 ${label}`}
+            className="my-3 block max-w-full cursor-zoom-in rounded-xl border border-line text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            {/* Remote images can leak an IP address via the Referer header; do
+                not send one, and load lazily. The sanitizer already limited
+                protocols to safe schemes. */}
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={src}
+              alt={label}
+              {...props}
+              loading="lazy"
+              referrerPolicy="no-referrer"
+              className="max-w-full rounded-xl border border-line"
+            />
+          </button>
+        );
+      },
+    }),
+    [],
+  );
   return (
-    <div className={`markdown text-[15px] leading-7 text-ink ${className ?? ""}`}>
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkMath]}
-        rehypePlugins={[
-          [rehypeSanitize, sanitizeSchema],
-          [rehypeKatex, { throwOnError: false, strict: false }],
-          [rehypeHighlight, { detect: false, ignoreMissing: true }],
-        ]}
-        urlTransform={defaultUrlTransform}
-        skipHtml
-        components={markdownComponents}
-      >
-        {normalizedContent}
-      </ReactMarkdown>
-    </div>
+    <>
+      <div className={`markdown text-[15px] leading-7 text-ink ${className ?? ""}`}>
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm, remarkMath]}
+          rehypePlugins={[
+            [rehypeSanitize, sanitizeSchema],
+            [rehypeKatex, { throwOnError: false, strict: false }],
+            [rehypeHighlight, { detect: false, ignoreMissing: true }],
+          ]}
+          urlTransform={defaultUrlTransform}
+          skipHtml
+          components={components}
+        >
+          {normalizedContent}
+        </ReactMarkdown>
+      </div>
+      {preview && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              className="fixed inset-0 z-[100] flex flex-col bg-black/95"
+              role="dialog"
+              aria-modal="true"
+              aria-label={preview.alt}
+              onClick={() => setPreview(null)}
+            >
+              <div className="flex items-center justify-between gap-3 px-4 pb-2 pt-[max(0.75rem,env(safe-area-inset-top))] text-white">
+                <span className="min-w-0 truncate text-sm">{preview.alt}</span>
+                <button
+                  type="button"
+                  onClick={() => setPreview(null)}
+                  aria-label="关闭图片预览"
+                  className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-white/10 text-white transition hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
+              <div className="flex min-h-0 flex-1 items-center justify-center p-4">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={preview.src}
+                  alt={preview.alt}
+                  className="max-h-full max-w-full object-contain"
+                  onClick={(event) => event.stopPropagation()}
+                />
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
+    </>
   );
 });

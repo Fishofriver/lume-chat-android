@@ -1,4 +1,4 @@
-import type { ProviderApiStyle } from "@/lib/types";
+import type { ProviderApiStyle, ReasoningEffort } from "@/lib/types";
 
 export type ApiStyle = ProviderApiStyle;
 
@@ -155,11 +155,20 @@ export function buildUpstreamBody(
   temperature: number,
   maxOutputTokens: number,
   tools: UpstreamTool[] = [],
+  reasoningEffort: ReasoningEffort = "auto",
 ): Record<string, unknown> {
+  const effort = reasoningEffort === "auto" ? null : reasoningEffort;
   if (style === "messages") {
+    const budget = effort
+      ? effort === "low"
+        ? 1024
+        : effort === "high"
+          ? 8192
+          : 4096
+      : 0;
     return {
       model,
-      max_tokens: maxOutputTokens,
+      max_tokens: budget > 0 ? Math.max(maxOutputTokens, budget + 1024) : maxOutputTokens,
       ...(systemPrompt ? { system: systemPrompt } : {}),
       messages: normalizeAnthropicMessages(messages),
       ...(tools.length
@@ -171,8 +180,11 @@ export function buildUpstreamBody(
             })),
           }
         : {}),
+      ...(budget > 0
+        ? { thinking: { type: "enabled", budget_tokens: budget } }
+        : {}),
       stream: true,
-      temperature,
+      ...(budget > 0 ? {} : { temperature }),
     };
   }
   if (style === "responses") {
@@ -190,8 +202,9 @@ export function buildUpstreamBody(
             })),
           }
         : {}),
+      ...(effort ? { reasoning: { effort } } : {}),
       stream: true,
-      temperature,
+      ...(effort ? {} : { temperature }),
       max_output_tokens: maxOutputTokens,
     };
   }
@@ -236,8 +249,9 @@ export function buildUpstreamBody(
           })),
         }
       : {}),
+    ...(effort ? { reasoning_effort: effort } : {}),
     stream: true,
-    temperature,
+    ...(effort ? {} : { temperature }),
     max_tokens: maxOutputTokens,
   };
 }

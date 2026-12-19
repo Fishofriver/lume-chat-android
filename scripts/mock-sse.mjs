@@ -303,6 +303,15 @@ function buildEvents(prompt) {
       { delay: 100, done: true },
     ];
   }
+  if (lower.includes("mdimg")) {
+    return [
+      {
+        delay: 200,
+        text: "![橘猫图片](http://127.0.0.1:8765/assets/mock-image.png)\n\n这是一张测试图片。",
+      },
+      { delay: 100, done: true },
+    ];
+  }
   return [
     ...pieces.map((text, index) => ({
       delay: index === 0 ? 250 : 250,

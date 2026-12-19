@@ -23,6 +23,7 @@ import { clsx } from "clsx";
 
 import { LogoMark } from "@/components/Logo";
 import { useBackHandler } from "@/lib/client/back";
+import { useHorizontalSwipe, ZERO_GESTURE_INSETS, type GestureInsets } from "@/lib/client/use-swipe-gesture";
 import { useMediaQuery } from "@/lib/client/use-media-query";
 import type { Conversation, ConversationKind, Theme } from "@/lib/types";
 
@@ -37,6 +38,7 @@ interface SidebarProps {
   desktopMode: boolean;
   desktopDisabled?: boolean;
   updateAvailable?: boolean;
+  gestureInsets?: GestureInsets;
   onClose: () => void;
   onSelect: (id: string) => void;
   onNewChat: () => void;
@@ -78,6 +80,7 @@ export function Sidebar({
   desktopMode,
   desktopDisabled = false,
   updateAvailable = false,
+  gestureInsets = ZERO_GESTURE_INSETS,
   onClose,
   onSelect,
   onNewChat,
@@ -111,6 +114,13 @@ export function Sidebar({
   })).filter((group) => group.items.length > 0);
 
   useBackHandler(onClose, !isDesktop && open);
+  const swipeHandlers = useHorizontalSwipe({
+    enabled: !isDesktop && open,
+    insets: gestureInsets,
+    onSwipe: ({ direction }) => {
+      if (direction === "left") onClose();
+    },
+  });
 
   useEffect(() => {
     setRenamingId(null);
@@ -156,6 +166,7 @@ export function Sidebar({
 
       <aside
         aria-label="会话侧栏"
+        {...swipeHandlers}
         aria-hidden={!interactive}
         inert={!interactive}
         className={clsx(

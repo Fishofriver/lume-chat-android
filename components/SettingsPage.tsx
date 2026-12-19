@@ -24,10 +24,16 @@ import { clsx } from "clsx";
 import { FullScreenPage } from "@/components/FullScreenPage";
 import { ModelSelect } from "@/components/ModelSelect";
 import { ProviderManager } from "@/components/ProviderManager";
+import { Select } from "@/components/Select";
 import { findSelectedModel } from "@/lib/model-selection";
 import { APP_AUTHOR, APP_VERSION, DEFAULT_UPDATE_SOURCE, UPDATE_CHANNEL_OPTIONS } from "@/lib/client/app-info";
 import { CLIENT_CONFIG } from "@/lib/client/config";
 import { REPLY_STYLE_OPTIONS } from "@/lib/client/presets";
+import {
+  isReasoningEffort,
+  modelSupportsReasoningEffort,
+  REASONING_EFFORT_OPTIONS,
+} from "@/lib/reasoning";
 import { saveMediaToDownloads } from "@/lib/client/media-service";
 import {
   getBatteryOptimizationStatus,
@@ -363,6 +369,35 @@ export function SettingsPage({
                   当前：{selected.providerName} / {selected.modelLabel}
                 </p>
               ) : null}
+              <div className="mt-3 flex items-center justify-between gap-3 rounded-2xl border border-line bg-surface px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-ink">默认推理强度</p>
+                  <p className="mt-0.5 text-[11px] leading-5 text-faint">
+                    可在输入栏随时调整；仅对支持的模型生效。
+                  </p>
+                </div>
+                <Select
+                  value={settings.reasoningEffort ?? "auto"}
+                  options={REASONING_EFFORT_OPTIONS.map((option) => ({
+                    value: option.value,
+                    label: option.label,
+                    description: option.description,
+                    disabled:
+                      option.value !== "auto" &&
+                      !(
+                        selected &&
+                        modelSupportsReasoningEffort(selected.model, selected.modelLabel)
+                      ),
+                  }))}
+                  onChange={(value) => {
+                    if (isReasoningEffort(value)) onChange({ reasoningEffort: value });
+                  }}
+                  disabled={loadingModels || !selected}
+                  ariaLabel="默认推理强度"
+                  title="默认推理强度"
+                  className="h-9 w-auto min-w-[5.5rem] px-2.5 text-xs font-medium"
+                />
+              </div>
             </Section>
             <Section title="生成参数">
               <div className="rounded-2xl border border-line bg-surface px-3.5 py-3">
@@ -562,19 +597,21 @@ export function SettingsPage({
                     。
                   </div>
                   <div className="flex items-center gap-2">
-                    <select
-                      aria-label="媒体库排序"
+                    <Select
+                      ariaLabel="媒体库排序"
                       value={settings.mediaLibraryOrder ?? "newest"}
-                      onChange={(event) =>
+                      onChange={(value) =>
                         onChange({
-                          mediaLibraryOrder: event.target.value === "oldest" ? "oldest" : "newest",
+                          mediaLibraryOrder: value === "oldest" ? "oldest" : "newest",
                         })
                       }
-                      className="h-8 rounded-lg border border-line bg-canvas px-2 text-[11px] text-ink outline-none focus:border-accent"
-                    >
-                      <option value="newest">最新优先</option>
-                      <option value="oldest">最早优先</option>
-                    </select>
+                      options={[
+                        { value: "newest", label: "最新优先" },
+                        { value: "oldest", label: "最早优先" },
+                      ]}
+                      title="媒体库排序"
+                      className="h-8 w-auto px-2 text-[11px]"
+                    />
                     {mediaLibrary.length > 0 ? (
                       <button
                         type="button"
@@ -773,35 +810,33 @@ export function SettingsPage({
                 </p>
               <label className="flex items-center justify-between gap-3 text-xs text-ink">
                 读取本地文件
-                <select
+                <Select
                   value={settings.fileReadPolicy ?? "ask"}
-                  onChange={(event) =>
-                    onChange({ fileReadPolicy: event.target.value as PermissionPolicy })
+                  onChange={(value) =>
+                    onChange({ fileReadPolicy: value as PermissionPolicy })
                   }
-                  className="h-9 rounded-xl border border-line bg-canvas px-2 text-xs text-ink outline-none focus:border-accent"
-                >
-                  {POLICY_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
+                  options={POLICY_OPTIONS.map((option) => ({
+                    value: option.value,
+                    label: option.label,
+                  }))}
+                  title="读取本地文件"
+                  className="h-9 w-auto px-2.5 text-xs"
+                />
               </label>
               <label className="flex items-center justify-between gap-3 text-xs text-ink">
                 修改与保存文件
-                <select
+                <Select
                   value={settings.fileWritePolicy ?? "ask"}
-                  onChange={(event) =>
-                    onChange({ fileWritePolicy: event.target.value as PermissionPolicy })
+                  onChange={(value) =>
+                    onChange({ fileWritePolicy: value as PermissionPolicy })
                   }
-                  className="h-9 rounded-xl border border-line bg-canvas px-2 text-xs text-ink outline-none focus:border-accent"
-                >
-                  {POLICY_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
+                  options={POLICY_OPTIONS.map((option) => ({
+                    value: option.value,
+                    label: option.label,
+                  }))}
+                  title="修改与保存文件"
+                  className="h-9 w-auto px-2.5 text-xs"
+                />
               </label>
               <p className="text-[11px] leading-5 text-faint">
                 「始终允许」只对已授权目录内的对应操作生效；「禁止」会拒绝所有此类工具调用。删除和重命名也属于写操作。
@@ -904,20 +939,19 @@ export function SettingsPage({
                 >
                   版本渠道
                 </label>
-                <select
+                <Select
                   id="settings-update-channel"
                   value={settings.updateChannel ?? "stable"}
-                  onChange={(event) =>
-                    onChange({ updateChannel: event.target.value === "beta" ? "beta" : "stable" })
+                  onChange={(value) =>
+                    onChange({ updateChannel: value === "beta" ? "beta" : "stable" })
                   }
-                  className="w-full rounded-xl border border-line bg-surface px-3 py-2.5 text-xs leading-5 text-ink outline-none transition focus:border-accent focus-visible:ring-2 focus-visible:ring-accent"
-                >
-                  {UPDATE_CHANNEL_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}（{option.hint}）
-                    </option>
-                  ))}
-                </select>
+                  options={UPDATE_CHANNEL_OPTIONS.map((option) => ({
+                    value: option.value,
+                    label: `${option.label}（${option.hint}）`,
+                  }))}
+                  title="版本渠道"
+                  className="h-10 px-3 text-xs leading-5"
+                />
                 <p className="mt-2 text-[11px] leading-5 text-faint">
                   默认 GitHub 源会按渠道筛选：正式版只看非预发布，预览版包含预发布。
                 </p>

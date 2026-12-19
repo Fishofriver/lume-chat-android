@@ -17,6 +17,7 @@ import {
   listPublicProviders,
   saveProvider,
 } from "@/lib/client/providers";
+import { Select } from "@/components/Select";
 import type { ProviderApiStyle, ProviderRecord } from "@/lib/types";
 
 interface ProviderManagerProps {
@@ -364,20 +365,20 @@ export function ProviderManager({ onProvidersChanged }: ProviderManagerProps) {
             <label htmlFor="provider-style" className="mb-1 block text-xs font-medium text-muted">
               接口类型
             </label>
-            <select
+            <Select
               id="provider-style"
               value={form.apiStyle}
-              onChange={(event) =>
-                updateForm({ apiStyle: event.target.value as ProviderApiStyle })
+              onChange={(value) =>
+                updateForm({ apiStyle: value as ProviderApiStyle })
               }
-              className="h-10 w-full rounded-xl border border-line bg-canvas px-3 text-sm text-ink outline-none transition focus:border-accent focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              {STYLE_OPTIONS.map((item) => (
-                <option key={item.value} value={item.value}>
-                  {item.label}
-                </option>
-              ))}
-            </select>
+              options={STYLE_OPTIONS.map((item) => ({
+                value: item.value,
+                label: item.label,
+                description: item.hint,
+              }))}
+              title="接口类型"
+              className="h-10 px-3 text-sm"
+            />
             <p className="mt-1 text-[11px] leading-5 text-faint">
               {STYLE_OPTIONS.find((item) => item.value === form.apiStyle)?.hint}
             </p>

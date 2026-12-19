@@ -170,6 +170,38 @@ describe("buildUpstreamBody", () => {
       { type: "image", source: { type: "base64", media_type: "image/png", data: "QUJD" } },
     ]);
   });
+
+  it("maps reasoning effort per API style and omits temperature when enabled", () => {
+    const chat = buildUpstreamBody(
+      "chat", "m", messages, "sys", 0.2, 100, [], "high",
+    );
+    expect(chat.reasoning_effort).toBe("high");
+    expect(chat.temperature).toBeUndefined();
+    expect(chat.max_tokens).toBe(100);
+
+    const responses = buildUpstreamBody(
+      "responses", "m", messages, "sys", 0.2, 100, [], "low",
+    );
+    expect(responses.reasoning).toEqual({ effort: "low" });
+    expect(responses.temperature).toBeUndefined();
+
+    const anthropic = buildUpstreamBody(
+      "messages", "m", messages, "sys", 0.2, 100, [], "medium",
+    );
+    expect(anthropic.thinking).toEqual({ type: "enabled", budget_tokens: 4096 });
+    expect(anthropic.max_tokens).toBe(5120);
+    expect(anthropic.temperature).toBeUndefined();
+
+    const high = buildUpstreamBody(
+      "messages", "m", messages, "sys", 0.2, 100, [], "high",
+    );
+    expect(high.thinking).toEqual({ type: "enabled", budget_tokens: 8192 });
+    expect(high.max_tokens).toBe(9216);
+
+    const auto = buildUpstreamBody("chat", "m", messages, "sys", 0.2, 100, [], "auto");
+    expect(auto.reasoning_effort).toBeUndefined();
+    expect(auto.temperature).toBe(0.2);
+  });
 });
 
 describe("parseUpstreamDelta", () => {

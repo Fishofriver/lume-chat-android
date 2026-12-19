@@ -14,6 +14,7 @@ import { clsx } from "clsx";
 import { Modal } from "@/components/Modal";
 import { ModelSelect } from "@/components/ModelSelect";
 import { ProviderManager } from "@/components/ProviderManager";
+import { Select } from "@/components/Select";
 import {
   APP_AUTHOR,
   APP_VERSION,
@@ -185,23 +186,19 @@ export function SettingsDialog({
               >
                 版本渠道
               </label>
-              <select
+              <Select
                 id="settings-update-channel"
                 value={settings.updateChannel ?? "stable"}
-                onChange={(event) =>
-                  onChange({
-                    updateChannel:
-                      event.target.value === "beta" ? "beta" : "stable",
-                  })
+                onChange={(value) =>
+                  onChange({ updateChannel: value === "beta" ? "beta" : "stable" })
                 }
-                className="w-full rounded-xl border border-line bg-canvas px-3 py-2.5 text-xs leading-5 text-ink outline-none transition focus:border-accent focus-visible:ring-2 focus-visible:ring-accent"
-              >
-                {UPDATE_CHANNEL_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}（{option.hint}）
-                  </option>
-                ))}
-              </select>
+                options={UPDATE_CHANNEL_OPTIONS.map((option) => ({
+                  value: option.value,
+                  label: `${option.label}（${option.hint}）`,
+                }))}
+                title="版本渠道"
+                className="h-10 px-3 text-xs leading-5"
+              />
               <p className="mt-2 text-[11px] leading-5 text-faint">
                 默认 GitHub 源会按渠道筛选：正式版只看非预发布，预览版包含预发布。自定义源可返回发布列表、带 prerelease/channel 字段的 JSON、按渠道分组的 JSON 或版本号文本。
               </p>

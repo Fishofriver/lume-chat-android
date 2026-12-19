@@ -20,6 +20,7 @@ import { ModeTabs } from "@/components/ModeTabs";
 import { Modal } from "@/components/Modal";
 import { ModelSelect } from "@/components/ModelSelect";
 import { PluginsPage } from "@/components/PluginsPage";
+import { Select } from "@/components/Select";
 import { SettingsPage, type SettingsGroup } from "@/components/SettingsPage";
 import { Sidebar } from "@/components/Sidebar";
 import { SkillsPage } from "@/components/SkillsPage";
@@ -35,6 +36,7 @@ import {
   type ActiveByKind,
 } from "@/lib/client/conversations";
 import { LumeFiles, toChatAttachment } from "@/lib/client/files";
+import { getSystemGestureInsets } from "@/lib/client/shell";
 import { loadMediaLibrary, saveMediaLibrary } from "@/lib/client/media-library";
 import { getMediaModelsResponse } from "@/lib/client/media-models";
 import { buildSystemPrompt } from "@/lib/client/presets";
@@ -67,7 +69,17 @@ import {
   type UpdateInfo,
 } from "@/lib/client/update";
 import { useMediaQuery } from "@/lib/client/use-media-query";
+import {
+  useHorizontalSwipe,
+  ZERO_GESTURE_INSETS,
+  type GestureInsets,
+} from "@/lib/client/use-swipe-gesture";
 import { findSelectedModel, firstSelection } from "@/lib/model-selection";
+import {
+  isReasoningEffort,
+  modelSupportsReasoningEffort,
+  REASONING_EFFORT_OPTIONS,
+} from "@/lib/reasoning";
 import {
   applyTheme,
   applyViewportMode,
@@ -100,6 +112,8 @@ interface GenerationState {
   conversationId: string;
   messageId: string;
 }
+
+const MODE_ORDER: AppMode[] = ["chat", "image", "video"];
 
 /** Keep recent turns so long chats and multi-step tool loops stay under the
  * request validation limits. Always start at a user message so tool call /
@@ -167,9 +181,10 @@ export default function ChatApp() {
     video: "",
   });
   const [settings, setSettings] = useState<Settings>({
-    providerId: "",
-    model: "",
-    systemPrompt: "",
+      providerId: "",
+      model: "",
+      reasoningEffort: "auto",
+      systemPrompt: "",
     theme: "system",
     desktopMode: false,
   });
@@ -197,6 +212,8 @@ export default function ChatApp() {
   const [liveStatus, setLiveStatus] = useState("");
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [viewportSwitching, setViewportSwitching] = useState(false);
+  const [gestureInsets, setGestureInsets] =
+    useState<GestureInsets>(ZERO_GESTURE_INSETS);
   const [directories, setDirectories] = useState<AuthorizedDirectory[]>([]);
   const [permissionRequest, setPermissionRequest] =
     useState<ToolPermissionRequest | null>(null);
@@ -250,6 +267,10 @@ export default function ChatApp() {
   const canChat = Boolean(
     sessionId && modelsInfo?.configured && selectedModel && !modelsLoading,
   );
+  const reasoningEffort = settings.reasoningEffort ?? "auto";
+  const reasoningSupported = selectedModel
+    ? modelSupportsReasoningEffort(selectedModel.model, selectedModel.modelLabel)
+    : false;
 
   // --- local persistence ---------------------------------------------------
   useEffect(() => {
@@ -275,6 +296,35 @@ export default function ChatApp() {
       /* Keep the default chat mode. */
     }
     setHydrated(true);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    function refreshInsets() {
+      void getSystemGestureInsets().then((insets) => {
+        if (!cancelled) {
+          setGestureInsets((previous) =>
+            previous.left === insets.left &&
+            previous.right === insets.right &&
+            previous.top === insets.top &&
+            previous.bottom === insets.bottom
+              ? previous
+              : insets,
+          );
+        }
+      });
+    }
+    refreshInsets();
+    // The window insets may become available only after the first layout.
+    const timer = window.setTimeout(refreshInsets, 400);
+    window.addEventListener("resize", refreshInsets);
+    window.addEventListener("orientationchange", refreshInsets);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      window.removeEventListener("resize", refreshInsets);
+      window.removeEventListener("orientationchange", refreshInsets);
+    };
   }, []);
 
   useEffect(() => {
@@ -630,6 +680,7 @@ export default function ChatApp() {
               settings.temperature ?? modelsInfo.defaults.temperature,
             systemPrompt,
             tools: fallbackMode ? undefined : tools,
+            reasoningEffort,
           },
           {
             signal: controller.signal,
@@ -1707,6 +1758,36 @@ export default function ChatApp() {
     );
   }
 
+  const mainSwipeHandlers = useHorizontalSwipe({
+    enabled: hydrated && !isDesktop && page === null,
+    insets: gestureInsets,
+    onSwipe: ({ direction, startX }) => {
+      const currentIndex = MODE_ORDER.indexOf(mode);
+      if (direction === "left") {
+        if (mediaBusy) return;
+        const nextMode = MODE_ORDER[currentIndex + 1];
+        if (!nextMode) return;
+        setSidebarOpen(false);
+        setMode(nextMode);
+        return;
+      }
+      const leftBand = Math.min(
+        96,
+        Math.max(56, Math.round(window.innerWidth * 0.2)),
+      );
+      const startedInLeftBand = startX - gestureInsets.left <= leftBand;
+      if (mode === "chat" || startedInLeftBand) {
+        setSidebarOpen(true);
+        return;
+      }
+      if (mediaBusy) return;
+      const previousMode = MODE_ORDER[currentIndex - 1];
+      if (!previousMode) return;
+      setSidebarOpen(false);
+      setMode(previousMode);
+    },
+  });
+
   // --- render --------------------------------------------------------------
   if (!hydrated) {
     return (
@@ -1747,6 +1828,7 @@ export default function ChatApp() {
         desktopMode={settings.desktopMode}
         desktopDisabled={viewportLocked}
         updateAvailable={updateAvailable}
+        gestureInsets={gestureInsets}
         onClose={() => setSidebarOpen(false)}
         onSelect={handleSelectConversation}
         onNewChat={handleNewChat}
@@ -1760,6 +1842,7 @@ export default function ChatApp() {
       />
 
       <main
+        {...mainSwipeHandlers}
         className="relative flex min-w-0 flex-1 flex-col"
         aria-busy={busy || mediaBusy}
       >
@@ -1882,7 +1965,27 @@ export default function ChatApp() {
               disabled={modelsLoading || busy || mediaBusy}
               placeholder={modelsLoading ? "加载模型中…" : "未配置模型"}
               ariaLabel="选择模型"
-              className="h-8 w-full appearance-none truncate rounded-lg border border-line bg-canvas px-2.5 pr-7 text-xs font-medium text-ink outline-none transition focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
+              className="h-8 w-full px-2.5 text-xs font-medium"
+            />
+          }
+          reasoningSelector={
+            <Select
+              value={reasoningEffort}
+              options={REASONING_EFFORT_OPTIONS.map((option) => ({
+                value: option.value,
+                label: `推理：${option.label}`,
+                description: option.description,
+                disabled: option.value !== "auto" && !reasoningSupported,
+              }))}
+              onChange={(value) => {
+                if (isReasoningEffort(value)) {
+                  setSettings((previous) => ({ ...previous, reasoningEffort: value }));
+                }
+              }}
+              disabled={modelsLoading || busy || mediaBusy || !selectedModel}
+              ariaLabel="选择推理强度"
+              title="推理强度"
+              className="h-8 w-full px-2 text-xs font-medium"
             />
           }
         />

@@ -1,5 +1,5 @@
 import { Capacitor, SystemBars, SystemBarsStyle } from "@capacitor/core";
-import { setShellBackground } from "@/lib/client/shell";
+import { setShellBackground, setShellDesktopMode } from "@/lib/client/shell";
 
 import type {
   ApiChatMessage,
@@ -272,6 +272,7 @@ export function loadSettings(): Settings {
   let settings: Settings = {
     providerId: "",
     model: "",
+    reasoningEffort: "auto",
     systemPrompt: "",
     theme: "system",
     desktopMode: false,
@@ -283,6 +284,14 @@ export function loadSettings(): Settings {
       if (isRecord(parsed)) {
         if (typeof parsed.providerId === "string") settings.providerId = parsed.providerId;
         if (typeof parsed.model === "string") settings.model = parsed.model;
+        if (
+          parsed.reasoningEffort === "auto" ||
+          parsed.reasoningEffort === "low" ||
+          parsed.reasoningEffort === "medium" ||
+          parsed.reasoningEffort === "high"
+        ) {
+          settings.reasoningEffort = parsed.reasoningEffort;
+        }
         if (
           typeof parsed.temperature === "number" &&
           Number.isFinite(parsed.temperature)
@@ -494,8 +503,11 @@ export function applyViewportMode(desktopMode: boolean): void {
   if (viewport) {
     viewport.setAttribute(
       "content",
-      desktopMode ? "width=1024" : "width=device-width, initial-scale=1",
+      desktopMode
+        ? "width=1024"
+        : "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no",
     );
   }
   document.documentElement.dataset.viewMode = desktopMode ? "desktop" : "mobile";
+  void setShellDesktopMode(desktopMode);
 }

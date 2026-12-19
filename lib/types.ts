@@ -149,9 +149,13 @@ export type AppMode = "chat" | "image" | "video";
 
 export type ProviderApiStyle = "chat" | "responses" | "messages";
 
+export type ReasoningEffort = "auto" | "low" | "medium" | "high";
+
 export interface Settings {
   providerId: string;
   model: string;
+  /** Reasoning effort passed to the selected provider when supported. */
+  reasoningEffort?: ReasoningEffort;
   /** Undefined means "use the built-in default". */
   temperature?: number;
   /** Idle timeout while streaming a chat reply, in seconds. */

@@ -8,6 +8,7 @@ import {
   useState,
   type KeyboardEvent,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   ChevronDown,
@@ -27,6 +28,7 @@ import {
 import { clsx } from "clsx";
 
 import { ModelSelect } from "@/components/ModelSelect";
+import { Select } from "@/components/Select";
 import { useBackHandler } from "@/lib/client/back";
 import { streamChat } from "@/lib/client/chat";
 import { CLIENT_CONFIG } from "@/lib/client/config";
@@ -1471,7 +1473,8 @@ export function MediaStudio({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {referencePreview ? (
+      {referencePreview && typeof document !== "undefined"
+        ? createPortal(
         <div
           role="dialog"
           aria-modal="true"
@@ -1504,11 +1507,13 @@ export function MediaStudio({
               onClick={(event) => event.stopPropagation()}
             />
           </div>
-        </div>
-      ) : null}
+        </div>,
+        document.body,
+      )
+        : null}
       <div className="shrink-0 border-b border-line/70 bg-canvas/70 px-4 py-2 sm:px-6">
         <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center gap-2">
-          <div className="relative min-w-[10rem] flex-1 sm:flex-none">
+          <div className="min-w-[10rem] flex-1 sm:flex-none">
             <ModelSelect
               id={`lume-${mode}-model`}
               providers={models.providers}
@@ -1518,11 +1523,7 @@ export function MediaStudio({
               disabled={busy}
               placeholder={`选择${title}模型`}
               ariaLabel={`选择${title}模型`}
-              className="h-9 w-full max-w-[16rem] appearance-none truncate rounded-xl border border-line bg-surface pl-3 pr-8 text-xs font-medium text-ink shadow-sm outline-none transition hover:border-accent/40 focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-60"
-            />
-            <ChevronDown
-              className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted"
-              aria-hidden="true"
+              className="h-9 max-w-[16rem] px-3 text-xs font-medium shadow-sm hover:border-accent/40"
             />
           </div>
 
@@ -2123,136 +2124,130 @@ export function MediaStudio({
                 style={paramsCollapsed ? { display: "none" } : undefined}
               >
                 {mode === "image" && (selectedSpec.ratios.length > 0 || selectedSpec.autoAspect) ? (
-                  <label className="flex items-center gap-1.5 text-[11px] text-muted">
+                  <div className="flex items-center gap-1.5 text-[11px] text-muted">
                     比例
-                    <select
+                    <Select
                       value={effectiveParams.aspect}
-                      onChange={(event) =>
-                        setParams((previous) => ({ ...previous, aspect: event.target.value }))
+                      onChange={(value) =>
+                        setParams((previous) => ({ ...previous, aspect: value }))
                       }
                       disabled={busy}
-                      className="h-8 rounded-lg border border-line bg-canvas px-2 text-[11px] text-ink outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
-                    >
-                      {selectedSpec.autoAspect ? (
-                        <option value="auto">
-                          {willUseImageReference ? "保持参考图比例（自动）" : "自动"}
-                        </option>
-                      ) : null}
-                      {selectedSpec.ratios.map((value) => (
-                        <option key={value} value={value}>{value}</option>
-                      ))}
-                    </select>
-                  </label>
+                      options={[
+                        ...(selectedSpec.autoAspect
+                          ? [{
+                              value: "auto",
+                              label: willUseImageReference ? "保持参考图比例（自动）" : "自动",
+                            }]
+                          : []),
+                        ...selectedSpec.ratios.map((value) => ({ value, label: value })),
+                      ]}
+                      title="比例"
+                      className="h-8 w-auto px-2 text-[11px]"
+                    />
+                  </div>
                 ) : null}
                 {mode === "image" && selectedSpec.ratios.length === 0 && selectedSpec.sizes.length > 0 ? (
-                  <label className="flex items-center gap-1.5 text-[11px] text-muted">
+                  <div className="flex items-center gap-1.5 text-[11px] text-muted">
                     尺寸
-                    <select
+                    <Select
                       value={effectiveParams.size}
-                      onChange={(event) =>
-                        setParams((previous) => ({ ...previous, size: event.target.value }))
+                      onChange={(value) =>
+                        setParams((previous) => ({ ...previous, size: value }))
                       }
                       disabled={busy}
-                      className="h-8 rounded-lg border border-line bg-canvas px-2 text-[11px] text-ink outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
-                    >
-                      {selectedSpec.sizes.map((value) => (
-                        <option key={value} value={value}>{value}</option>
-                      ))}
-                    </select>
-                  </label>
+                      options={selectedSpec.sizes.map((value) => ({ value, label: value }))}
+                      title="尺寸"
+                      className="h-8 w-auto px-2 text-[11px]"
+                    />
+                  </div>
                 ) : null}
                 {mode === "video" && selectedSpec.ratios.length > 0 ? (
-                  <label className="flex items-center gap-1.5 text-[11px] text-muted">
+                  <div className="flex items-center gap-1.5 text-[11px] text-muted">
                     比例
-                    <select
+                    <Select
                       value={hasVideoFrames || isEditingVideo ? "" : effectiveParams.aspect}
-                      onChange={(event) =>
-                        setParams((previous) => ({ ...previous, aspect: event.target.value }))
+                      onChange={(value) =>
+                        setParams((previous) => ({ ...previous, aspect: value }))
                       }
                       disabled={busy || hasVideoFrames || isEditingVideo}
-                      className="h-8 rounded-lg border border-line bg-canvas px-2 text-[11px] text-ink outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
-                    >
-                      {hasVideoFrames ? (
-                        <option value="">保持原图比例（自动）</option>
-                      ) : isEditingVideo ? (
-                        <option value="">继承原视频比例</option>
-                      ) : null}
-                      {selectedSpec.ratios.map((value) => (
-                        <option key={value} value={value}>{value}</option>
-                      ))}
-                    </select>
-                  </label>
+                      options={[
+                        ...(hasVideoFrames
+                          ? [{ value: "", label: "保持原图比例（自动）" }]
+                          : isEditingVideo
+                            ? [{ value: "", label: "继承原视频比例" }]
+                            : []),
+                        ...selectedSpec.ratios.map((value) => ({ value, label: value })),
+                      ]}
+                      title="比例"
+                      className="h-8 w-auto px-2 text-[11px]"
+                    />
+                  </div>
                 ) : null}
                 {selectedSpec.qualities.length > 0 ? (
-                  <label className="flex items-center gap-1.5 text-[11px] text-muted">
+                  <div className="flex items-center gap-1.5 text-[11px] text-muted">
                     质量
-                    <select
+                    <Select
                       value={effectiveParams.quality}
-                      onChange={(event) =>
-                        setParams((previous) => ({ ...previous, quality: event.target.value }))
+                      onChange={(value) =>
+                        setParams((previous) => ({ ...previous, quality: value }))
                       }
                       disabled={busy}
-                      className="h-8 rounded-lg border border-line bg-canvas px-2 text-[11px] text-ink outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
-                    >
-                      {selectedSpec.qualities.map((value) => (
-                        <option key={value} value={value}>{value}</option>
-                      ))}
-                    </select>
-                  </label>
+                      options={selectedSpec.qualities.map((value) => ({ value, label: value }))}
+                      title="质量"
+                      className="h-8 w-auto px-2 text-[11px]"
+                    />
+                  </div>
                 ) : null}
                 {activeVideoResolutions.length > 0 ? (
-                  <label className="flex items-center gap-1.5 text-[11px] text-muted">
+                  <div className="flex items-center gap-1.5 text-[11px] text-muted">
                     清晰度
-                    <select
+                    <Select
                       value={effectiveParams.resolution}
-                      onChange={(event) =>
-                        setParams((previous) => ({ ...previous, resolution: event.target.value }))
+                      onChange={(value) =>
+                        setParams((previous) => ({ ...previous, resolution: value }))
                       }
                       disabled={busy || isEditingVideo}
-                      className="h-8 rounded-lg border border-line bg-canvas px-2 text-[11px] text-ink outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
-                    >
-                      {activeVideoResolutions.map((value) => (
-                        <option key={value} value={value}>{value}</option>
-                      ))}
-                    </select>
-                  </label>
+                      options={activeVideoResolutions.map((value) => ({ value, label: value }))}
+                      title="清晰度"
+                      className="h-8 w-auto px-2 text-[11px]"
+                    />
+                  </div>
                 ) : null}
                 {mode === "image" && selectedSpec.maxN > 1 ? (
-                  <label className="flex items-center gap-1.5 text-[11px] text-muted">
+                  <div className="flex items-center gap-1.5 text-[11px] text-muted">
                     张数
-                    <select
-                      value={effectiveParams.n}
-                      onChange={(event) =>
-                        setParams((previous) => ({ ...previous, n: Number(event.target.value) }))
+                    <Select
+                      value={String(effectiveParams.n)}
+                      onChange={(value) =>
+                        setParams((previous) => ({ ...previous, n: Number(value) }))
                       }
                       disabled={busy}
-                      className="h-8 rounded-lg border border-line bg-canvas px-2 text-[11px] text-ink outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
-                    >
-                      {Array.from({ length: selectedSpec.maxN }, (_, index) => index + 1).map((value) => (
-                        <option key={value} value={value}>{value}</option>
-                      ))}
-                    </select>
-                  </label>
+                      options={Array.from({ length: selectedSpec.maxN }, (_, index) => index + 1).map((value) => ({
+                        value: String(value),
+                        label: String(value),
+                      }))}
+                      title="张数"
+                      className="h-8 w-auto px-2 text-[11px]"
+                    />
+                  </div>
                 ) : null}
                 {mode === "video" && activeVideoDurationRange ? (
-                  <label className="flex items-center gap-1.5 text-[11px] text-muted">
+                  <div className="flex items-center gap-1.5 text-[11px] text-muted">
                     时长
-                    <select
-                      value={effectiveParams.duration}
-                      onChange={(event) =>
-                        setParams((previous) => ({ ...previous, duration: Number(event.target.value) }))
+                    <Select
+                      value={String(effectiveParams.duration)}
+                      onChange={(value) =>
+                        setParams((previous) => ({ ...previous, duration: Number(value) }))
                       }
                       disabled={busy || isEditingVideo}
-                      className="h-8 rounded-lg border border-line bg-canvas px-2 text-[11px] text-ink outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
-                    >
-                      {Array.from(
+                      options={Array.from(
                         { length: activeVideoDurationRange.max - activeVideoDurationRange.min + 1 },
                         (_, index) => activeVideoDurationRange.min + index,
-                      ).map((value) => (
-                        <option key={value} value={value}>{value} 秒</option>
-                      ))}
-                    </select>
-                  </label>
+                      ).map((value) => ({ value: String(value), label: `${value} 秒` }))}
+                      title="时长"
+                      className="h-8 w-auto px-2 text-[11px]"
+                    />
+                  </div>
                 ) : null}
               </div>
             </div>
