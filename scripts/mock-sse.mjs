@@ -158,7 +158,7 @@ function turnToolResultCount(data) {
 }
 
 function toolSpecFromPrompt(prompt) {
-  const match = /(?:^|\s)tool\s*[:：]\s*(list|write|read|img|imgsave|doc|video|chain|copy|move|csv|pdf|styledoc|office|richdoc|richxlsx|fallback|skill)\b/i.exec(prompt);
+  const match = /(?:^|\s)tool\s*[:：]\s*(list|write|read|img|imgsave|doc|video|chain|copy|move|csv|pdf|styledoc|office|richdoc|richcolor|richxlsx|fallback|skill)\b/i.exec(prompt);
   if (!match) return null;
   const command = match[1].toLowerCase();
   if (command === "chain") {
@@ -353,6 +353,42 @@ function toolSpecFromPrompt(prompt) {
             { type: "page_break" },
             { type: "heading", level: 1, text: "第二页" },
             { type: "list", ordered: true, items: ["第一项", "第二项", "第三项"] },
+          ],
+        },
+      },
+    };
+  }
+  if (command === "richcolor") {
+    return {
+      name: "create_document",
+      arguments: {
+        format: "docx",
+        file_name: "字体颜色测试.docx",
+        title: "字体颜色测试",
+        document: {
+          kind: "writer",
+          title: "字体颜色测试",
+          style: { font_family: "SimSun", font_size_pt: 12 },
+          blocks: [
+            { type: "heading", level: 1, text: "字体颜色测试", color: "#1F5FBF" },
+            {
+              type: "paragraph",
+              text: "这一段整段都是蓝色文字（块级颜色）。",
+              color: "#0563C1",
+              bold: true,
+            },
+            {
+              type: "list",
+              items: ["列表项继承绿色", { text: "列表项自己的红色", color: "#C00000" }],
+              color: "green",
+            },
+            {
+              type: "table",
+              headers: ["普通表头", { text: "紫色表头", color: "#7030A0" }],
+              rows: [
+                ["普通单元格", { text: "橙色单元格", color: "orange" }],
+              ],
+            },
           ],
         },
       },

@@ -884,6 +884,18 @@ export function SettingsPage({
   useHorizontalSwipe({
     enabled: true,
     targetRef: bodyRef,
+    ignoreSelector: "[data-settings-tabs]",
+    insets: gestureInsets,
+    threshold: 48,
+    onSwipeStart: handleTabSwipeStart,
+    onSwipeMove: handleTabSwipeMove,
+    onSwipeEnd: handleTabSwipeEnd,
+    onSwipeCancel: handleTabSwipeCancel,
+  });
+
+  useHorizontalSwipe({
+    enabled: true,
+    targetRef: tabScrollRef,
     insets: gestureInsets,
     threshold: 48,
     onSwipeStart: handleTabSwipeStart,
@@ -907,6 +919,7 @@ export function SettingsPage({
           role="tablist"
           aria-label="设置分类"
           data-swipe-allow="true"
+          data-settings-tabs="true"
           className="relative flex overflow-x-auto px-3 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
           <div

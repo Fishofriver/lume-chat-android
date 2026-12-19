@@ -33,6 +33,8 @@ export interface SwipeEndInfo extends SwipeInfo {
 export interface UseHorizontalSwipeOptions {
   enabled: boolean;
   targetRef: RefObject<HTMLElement | null>;
+  /** Ignore touches whose target is inside this selector (e.g. an area handled by another swipe instance). */
+  ignoreSelector?: string;
   insets?: GestureInsets;
   /** Distance (px) needed to commit the swipe. */
   threshold?: number;
@@ -111,6 +113,7 @@ function buildInfo(start: ActiveSwipe, dx: number, dy: number): SwipeInfo {
 export function useHorizontalSwipe({
   enabled,
   targetRef,
+  ignoreSelector,
   insets = ZERO_GESTURE_INSETS,
   threshold = 48,
   minVelocity = 0.35,
@@ -123,6 +126,7 @@ export function useHorizontalSwipe({
   const optionsRef = useRef<UseHorizontalSwipeOptions>({
     enabled,
     targetRef,
+    ignoreSelector,
     insets,
     threshold,
     minVelocity,
@@ -135,6 +139,7 @@ export function useHorizontalSwipe({
   optionsRef.current = {
     enabled,
     targetRef,
+    ignoreSelector,
     insets,
     threshold,
     minVelocity,
@@ -180,6 +185,13 @@ export function useHorizontalSwipe({
       // Leave the system gesture edge zones to Android's predictive back.
       if (edge.left > 0 && touch.clientX < edge.left + 4) return;
       if (edge.right > 0 && touch.clientX > window.innerWidth - edge.right - 4) {
+        return;
+      }
+      if (
+        opts.ignoreSelector &&
+        event.target instanceof Element &&
+        event.target.closest(opts.ignoreSelector)
+      ) {
         return;
       }
       if (shouldIgnoreTouch(event.target, swipeTarget)) return;

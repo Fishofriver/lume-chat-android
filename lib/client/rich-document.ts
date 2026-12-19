@@ -20,6 +20,150 @@ const BLOCK_TYPES = new Set([
   "page_break",
 ]);
 
+const TEXT_STYLE_KEYS = [
+  "color",
+  "text_color",
+  "highlight",
+  "bold",
+  "italic",
+  "italics",
+  "underline",
+  "strike",
+  "strikethrough",
+  "sup",
+  "sub",
+  "superscript",
+  "subscript",
+  "font",
+  "font_family",
+  "size",
+  "font_size",
+  "font_size_pt",
+  "link",
+  "url",
+] as const;
+
+const TEXT_STYLE_ALIASES: Record<string, string> = {
+  textColor: "color",
+  highlightColor: "highlight",
+  fontFamily: "font_family",
+  fontSize: "size",
+  strikethrough: "strike",
+  italics: "italic",
+  superscript: "superscript",
+  subscript: "subscript",
+  href: "link",
+};
+
+function pickTextStyle(record: Record<string, unknown>): Record<string, unknown> {
+  const style: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (value === undefined) continue;
+    if ((TEXT_STYLE_KEYS as readonly string[]).includes(key)) {
+      style[key] = value;
+    } else if (TEXT_STYLE_ALIASES[key]) {
+      style[TEXT_STYLE_ALIASES[key]] = value;
+    }
+  }
+  return style;
+}
+
+function hasTextStyle(style: Record<string, unknown>): boolean {
+  return Object.keys(style).length > 0;
+}
+
+function mergeRuns(
+  runs: unknown[],
+  style: Record<string, unknown>,
+): Record<string, unknown>[] {
+  return runs.map((run) => {
+    if (isRecord(run)) return { ...style, ...run };
+    return { ...style, text: typeof run === "string" ? run : String(run ?? "") };
+  });
+}
+
+function normalizeRichTableCell(
+  cell: unknown,
+  blockStyle: Record<string, unknown>,
+): unknown {
+  if (isRecord(cell)) {
+    const style = { ...blockStyle, ...pickTextStyle(cell) };
+    if (!hasTextStyle(style)) return cell;
+    if (Array.isArray(cell.runs) && cell.runs.length > 0) {
+      return { ...cell, runs: mergeRuns(cell.runs, style) };
+    }
+    if (typeof cell.text === "string") {
+      return { ...cell, runs: [{ ...style, text: cell.text }] };
+    }
+    return cell;
+  }
+  if (!hasTextStyle(blockStyle)) return cell;
+  if (typeof cell === "string" || typeof cell === "number" || typeof cell === "boolean") {
+    const text = String(cell);
+    return { text, runs: [{ ...blockStyle, text }] };
+  }
+  return cell;
+}
+
+/**
+ * Models often put text formatting directly on a paragraph/heading/list item/
+ * table cell instead of inside `runs`. LibreOffice only reads character styles
+ * from runs, so fold those block/cell-level properties into runs here.
+ */
+function normalizeTextStyles(block: Record<string, unknown>): Record<string, unknown> {
+  const blockStyle = pickTextStyle(block);
+  if (block.type === "list" && Array.isArray(block.items)) {
+    return {
+      ...block,
+      items: block.items.map((item) => {
+        if (typeof item === "string") {
+          return hasTextStyle(blockStyle)
+            ? { text: item, runs: [{ ...blockStyle, text: item }] }
+            : item;
+        }
+        if (!isRecord(item)) return item;
+        const style = { ...blockStyle, ...pickTextStyle(item) };
+        if (!hasTextStyle(style)) return item;
+        if (Array.isArray(item.runs) && item.runs.length > 0) {
+          return { ...item, runs: mergeRuns(item.runs, style) };
+        }
+        if (typeof item.text === "string") {
+          return { ...item, runs: [{ ...style, text: item.text }] };
+        }
+        return item;
+      }),
+    };
+  }
+
+  if (block.type === "table") {
+    const next = { ...block };
+    const transformCells = (cells: unknown[]) =>
+      cells.map((cell) => normalizeRichTableCell(cell, blockStyle));
+    if (Array.isArray(block.headers)) next.headers = transformCells(block.headers);
+    if (Array.isArray(block.header)) next.header = transformCells(block.header);
+    if (Array.isArray(block.rows)) {
+      next.rows = block.rows.map((row) =>
+        Array.isArray(row) ? row.map((cell) => normalizeRichTableCell(cell, blockStyle)) : row,
+      );
+    }
+    return next;
+  }
+
+  if (!hasTextStyle(blockStyle)) return block;
+
+  if (block.type === "paragraph" || block.type === "heading") {
+    if (Array.isArray(block.runs) && block.runs.length > 0) {
+      return { ...block, runs: mergeRuns(block.runs, blockStyle) };
+    }
+    if (typeof block.text === "string") {
+      return { ...block, runs: [{ ...blockStyle, text: block.text }] };
+    }
+    return block;
+  }
+
+  return block;
+}
+
 export type RichDocumentSpec = Record<string, unknown>;
 
 export function isRichComposeFormat(format: string): format is RichComposeFormat {
@@ -74,7 +218,7 @@ function normalizeBlock(value: unknown, index: number): Record<string, unknown> 
       if (!Array.isArray(row)) fail(`blocks[${index}].rows 的每一项必须是数组`);
       if (row.length > MAX_COLUMNS) fail(`blocks[${index}] 的表格列数超过 ${MAX_COLUMNS}`);
     }
-    return { ...value, rows };
+    return normalizeTextStyles({ ...value, rows });
   }
   if (type === "formula") {
     const hasFormula =
@@ -89,18 +233,21 @@ function normalizeBlock(value: unknown, index: number): Record<string, unknown> 
     const items = value.items;
     if (!Array.isArray(items)) fail(`blocks[${index}].items 必须是数组`);
     if (items.length > 500) fail(`blocks[${index}] 的列表项超过 500 条`);
-    return { ...value, items };
+    return normalizeTextStyles({ ...value, items });
   }
   if (type === "heading") {
     const level = Number(value.level ?? 1);
     if (!Number.isFinite(level)) fail(`blocks[${index}].level 必须是数字`);
-    return { ...value, level: Math.min(10, Math.max(1, Math.round(level))) };
+    return normalizeTextStyles({
+      ...value,
+      level: Math.min(10, Math.max(1, Math.round(level))),
+    });
   }
   if (type === "toc" && value.levels !== undefined) {
     const levels = Number(value.levels);
     if (!Number.isFinite(levels)) delete value.levels;
   }
-  return { ...value };
+  return normalizeTextStyles({ ...value });
 }
 
 function normalizeCellValue(value: unknown, index: number): unknown {

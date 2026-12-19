@@ -423,9 +423,10 @@ class WriterBuilder:
                 pass
 
     def insert_runs(self, cursor, runs, defaults, prefix="", allow_fields=False):
+        text_obj = cursor.getText()
         if prefix:
             self.apply_run(cursor, {}, defaults)
-            cursor.getText().insertString(cursor, prefix, False)
+            text_obj.insertString(cursor, prefix, False)
         for item in as_runs(runs):
             if isinstance(item, str):
                 item = {"text": item}
@@ -434,31 +435,38 @@ class WriterBuilder:
             text = item.get("text")
             if text is None:
                 text = str(item.get("value", ""))
-            self.apply_run(cursor, item, defaults)
             if allow_fields and (item.get("pageNumber") or item.get("page_number")):
+                self.apply_run(cursor, item, defaults)
                 field = self.doc.createInstance("com.sun.star.text.TextField.PageNumber")
                 try:
                     field.setPropertyValue("NumberingType", 4)
                 except Exception:
                     pass
-                cursor.getText().insertTextContent(cursor, field, False)
+                text_obj.insertTextContent(cursor, field, False)
                 continue
             if allow_fields and (item.get("pageCount") or item.get("page_count")):
+                self.apply_run(cursor, item, defaults)
                 field = self.doc.createInstance("com.sun.star.text.TextField.PageCount")
                 try:
                     field.setPropertyValue("NumberingType", 4)
                 except Exception:
                     pass
-                cursor.getText().insertTextContent(cursor, field, False)
+                text_obj.insertTextContent(cursor, field, False)
                 continue
             if not text:
                 continue
             parts = str(text).split("\n")
             for k, part in enumerate(parts):
                 if k > 0:
-                    cursor.getText().insertControlCharacter(cursor, LINE_BREAK, False)
+                    text_obj.insertControlCharacter(cursor, LINE_BREAK, False)
                 if part:
-                    cursor.getText().insertString(cursor, part, False)
+                    # Format the inserted range after insertion. Setting character
+                    # properties on a collapsed cursor at the start of an empty
+                    # paragraph is not reliably persisted by Writer.
+                    run_cursor = text_obj.createTextCursorByRange(cursor)
+                    text_obj.insertString(run_cursor, part, True)
+                    self.apply_run(run_cursor, item, defaults)
+                    cursor.gotoRange(run_cursor.getEnd(), False)
 
     def add_paragraph(self, block):
         uses_break = self.pending_break
