@@ -1,6 +1,8 @@
 # Lume Chat 更新日志
 
-## v1.1.0（开发中，待验收发布）
+## v1.1.0（2026-12-19 正式发布）
+
+> 发布：tag `v1.1.0`；APK：`Lume-Chat-v1.1.0.apk`（6,893,433 字节，SHA-256 `7DEC4F4C2528783B9EDB1890F9BC52EA0E5A3B663884EDDA9D9531D05E57A36A`）；Release 页面：https://github.com/Fishofriver/lume-chat-android/releases/tag/v1.1.0
 
 ### 新增与改进
 - 模型与推理强度选择器重做：自定义底部弹层、独立选择模型/推理强度、按 Chat Completions / Responses / Messages 协议映射参数。
@@ -36,5 +38,5 @@
 - 插件需自行构建并签名托管；仓库不包含插件二进制。
 - 应用内更新需更新源提供 APK 的 SHA-256（GitHub Release 的 asset `digest` 字段会自动读取）。
 
-## 开发阶段说明
-- 2026-12-18 ～ 2026-12-19：完成阶段 1～阶段 8 的开发并构建 debug 验证包；当前交付物为 debug 签名 `Lume-Chat-v1.1.0-debug.apk`。正式发布需用户验收并明确批准后打 tag `v1.1.0` 并发布 release 签名 `Lume-Chat-v1.1.0.apk`。
+## 发布记录
+- 2026-12-18 ～ 2026-12-19：完成阶段 1～阶段 9 的开发、用户验收与模拟器/真机回归；2026-12-19 用户确认「可以发布正式版」，正式发布 release 签名 `Lume-Chat-v1.1.0.apk` 并打 tag `v1.1.0`。
