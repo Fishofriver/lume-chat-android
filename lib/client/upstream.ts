@@ -1,4 +1,5 @@
 import type { ProviderApiStyle, ReasoningEffort } from "@/lib/types";
+import { friendlyHttpError } from "@/lib/client/errors";
 
 export type ApiStyle = ProviderApiStyle;
 
@@ -745,18 +746,18 @@ export function publicUpstreamMessage(status: number): {
   message: string;
 } {
   if (status === 401 || status === 403) {
-    return { status: 502, message: "服务商鉴权失败，请检查服务商设置中的 API Key 和地址。" };
+    return { status: 502, message: friendlyHttpError(status, undefined, "chat") };
   }
   if (status === 429) {
-    return { status: 429, message: "模型服务当前繁忙，请稍后重试。" };
+    return { status: 429, message: friendlyHttpError(status, undefined, "chat") };
   }
   if (status === 400 || status === 422) {
-    return { status: 400, message: "模型服务拒绝了本次请求，请检查模型参数或输入内容。" };
+    return { status: 400, message: friendlyHttpError(status, undefined, "chat") };
   }
   if (status === 404) {
-    return { status: 404, message: "模型服务找不到配置的接口，请检查服务端地址和 API 风格。" };
+    return { status: 404, message: friendlyHttpError(status, undefined, "chat") };
   }
-  return { status: 502, message: "模型服务暂时不可用，请稍后重试。" };
+  return { status: 502, message: friendlyHttpError(status >= 500 ? status : 502, undefined, "chat") };
 }
 
 export function providerAuthHeaders(

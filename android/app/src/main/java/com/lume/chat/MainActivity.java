@@ -1,6 +1,8 @@
 package com.lume.chat;
 
 import android.os.Bundle;
+import android.content.Intent;
+import android.content.SharedPreferences;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import androidx.activity.EdgeToEdge;
@@ -43,6 +45,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(LumeFilesPlugin.class);
         registerPlugin(LumeExtensionsPlugin.class);
         super.onCreate(savedInstanceState);
+        handleLaunchIntent(getIntent());
         EdgeToEdge.enable(this);
         if (bridge != null && bridge.getWebView() != null) {
             WebSettings webSettings = bridge.getWebView().getSettings();
@@ -78,5 +81,44 @@ public class MainActivity extends BridgeActivity {
                 );
             }
         });
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleLaunchIntent(intent);
+    }
+
+    private void handleLaunchIntent(Intent intent) {
+        if (intent == null) return;
+        SharedPreferences prefs = getSharedPreferences("lume_launch", MODE_PRIVATE);
+        SharedPreferences.Editor editor = prefs.edit();
+        boolean changed = false;
+        if (Intent.ACTION_SEND.equals(intent.getAction())) {
+            String text = intent.getStringExtra(Intent.EXTRA_TEXT);
+            if (text != null && !text.trim().isEmpty()) {
+                String subject = intent.getStringExtra(Intent.EXTRA_SUBJECT);
+                String shared = subject != null && !subject.trim().isEmpty()
+                    ? subject.trim() + "\n" + text
+                    : text;
+                editor.putString("share_text", shared);
+                changed = true;
+            }
+        }
+        String shortcut = intent.getStringExtra("lume_shortcut");
+        if (shortcut != null && !shortcut.trim().isEmpty()) {
+            editor.putString("shortcut", shortcut);
+            changed = true;
+        }
+        if (changed) {
+            editor.apply();
+            if (bridge != null && bridge.getWebView() != null) {
+                bridge.getWebView().evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('lume-launch-action'))",
+                    null
+                );
+            }
+        }
     }
 }

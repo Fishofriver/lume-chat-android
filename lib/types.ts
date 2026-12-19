@@ -187,6 +187,10 @@ export interface Settings {
   updateSource?: string;
   /** Which release channel to check for updates. */
   updateChannel?: UpdateChannel;
+  /** Optional in-app privacy mode: hides conversation titles and shared content. */
+  privacyMode?: boolean;
+  /** Interface text scale multiplier (1 = default). */
+  fontScale?: number;
   /** Reply style preset layered into the system prompt. */
   replyStyle?: ReplyStyle;
   /** How file read/modify capabilities ask for permission (Stage 3). */

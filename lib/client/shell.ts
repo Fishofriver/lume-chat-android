@@ -1,6 +1,33 @@
-import { Capacitor, registerPlugin } from "@capacitor/core";
+import { Capacitor, registerPlugin, type PluginListenerHandle } from "@capacitor/core";
 
-export type SystemSettingsSection = "app" | "battery" | "autostart" | "notifications";
+export type SystemSettingsSection = "app" | "battery" | "autostart" | "notifications" | "install";
+
+export interface UpdateProgress {
+  phase: "downloading" | "verifying" | "done" | "error" | string;
+  received?: number;
+  total?: number;
+  percent?: number;
+  fileName?: string;
+  filePath?: string;
+  bytes?: number;
+  sha256?: string;
+  verified?: boolean;
+  error?: string;
+}
+
+export interface UpdateDownloadResult {
+  ok: boolean;
+  fileName: string;
+  filePath: string;
+  bytes: number;
+  sha256: string;
+  verified: boolean;
+}
+
+export interface LaunchAction {
+  type: "none" | "share" | "new_chat" | "files" | "settings" | "plugins" | string;
+  text?: string;
+}
 
 interface LumeShellPlugin {
   setBackground(options: { dark: boolean }): Promise<void>;
@@ -13,6 +40,21 @@ interface LumeShellPlugin {
   notificationPermissionStatus(): Promise<{ granted: boolean; sdk: number }>;
   startTaskNotification(options: { title: string; text: string }): Promise<void>;
   stopTaskNotification(): Promise<void>;
+  downloadUpdate(options: {
+    url: string;
+    fileName?: string;
+    sha256?: string;
+    expectedBytes?: number;
+  }): Promise<UpdateDownloadResult>;
+  cancelUpdateDownload(): Promise<{ cancelled: boolean }>;
+  installUpdate(options: { filePath: string }): Promise<{ needsPermission: boolean; started?: boolean }>;
+  consumeLaunchAction(): Promise<LaunchAction>;
+  speakText(options: { text: string }): Promise<{ speaking: boolean }>;
+  stopSpeaking(): Promise<{ speaking: boolean }>;
+  addListener(
+    eventName: "updateProgress",
+    listener: (data: UpdateProgress) => void,
+  ): Promise<PluginListenerHandle>;
 }
 
 const LumeShell = registerPlugin<LumeShellPlugin>("LumeShell");
@@ -106,5 +148,78 @@ export async function stopTaskNotification(): Promise<void> {
     await LumeShell.stopTaskNotification();
   } catch {
     /* Ignore. */
+  }
+}
+
+export async function downloadUpdate(options: {
+  url: string;
+  fileName?: string;
+  sha256?: string;
+  expectedBytes?: number;
+}): Promise<UpdateDownloadResult> {
+  if (!Capacitor.isNativePlatform()) {
+    throw new Error("应用内下载更新需要在 Lume App 中进行。");
+  }
+  return LumeShell.downloadUpdate(options);
+}
+
+export async function cancelUpdateDownload(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await LumeShell.cancelUpdateDownload();
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function installUpdate(
+  filePath: string,
+): Promise<{ needsPermission: boolean; started?: boolean }> {
+  if (!Capacitor.isNativePlatform()) {
+    throw new Error("安装更新需要在 Lume App 中进行。");
+  }
+  return LumeShell.installUpdate({ filePath });
+}
+
+export async function addUpdateProgressListener(
+  listener: (data: UpdateProgress) => void,
+): Promise<PluginListenerHandle | null> {
+  if (!Capacitor.isNativePlatform()) return null;
+  try {
+    return await LumeShell.addListener("updateProgress", listener);
+  } catch {
+    return null;
+  }
+}
+
+export async function consumeLaunchAction(): Promise<LaunchAction> {
+  if (!Capacitor.isNativePlatform()) return { type: "none" };
+  try {
+    const action = await LumeShell.consumeLaunchAction();
+    return {
+      type: action?.type || "none",
+      text: typeof action?.text === "string" ? action.text : undefined,
+    };
+  } catch {
+    return { type: "none" };
+  }
+}
+
+export async function speakText(text: string): Promise<boolean> {
+  if (!Capacitor.isNativePlatform() || !text.trim()) return false;
+  try {
+    const result = await LumeShell.speakText({ text: text.trim().slice(0, 60000) });
+    return Boolean(result?.speaking);
+  } catch {
+    return false;
+  }
+}
+
+export async function stopSpeaking(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await LumeShell.stopSpeaking();
+  } catch {
+    /* ignore */
   }
 }

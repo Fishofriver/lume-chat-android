@@ -4,4 +4,7 @@
     <string name="title_activity_main">Lume</string>
     <string name="package_name">com.lume.chat</string>
     <string name="custom_url_scheme">com.lume.chat</string>
+    <string name="shortcut_new_chat">新对话</string>
+    <string name="shortcut_files">文件中心</string>
+    <string name="shortcut_settings">设置</string>
 </resources>

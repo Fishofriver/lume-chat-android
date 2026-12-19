@@ -1004,6 +1004,190 @@ public class LumeExtensionsPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void installLocalPlugin(PluginCall call) {
+        String data = call.getString("dataBase64", "");
+        if (data == null || data.trim().isEmpty()) {
+            call.reject("请选择插件安装包（.zip）。");
+            return;
+        }
+        String encoded = data.trim();
+        int comma = encoded.indexOf(',');
+        if (encoded.startsWith("data:") && comma > 0) encoded = encoded.substring(comma + 1);
+        final byte[] bytes;
+        try {
+            bytes = Base64.decode(encoded, Base64.DEFAULT);
+        } catch (Exception error) {
+            call.reject("插件包数据无法解码。");
+            return;
+        }
+        if (bytes == null || bytes.length == 0) {
+            call.reject("插件包为空。");
+            return;
+        }
+        if (bytes.length > MAX_PACKAGE_BYTES) {
+            call.reject("插件包过大，超过 600 MB 限制");
+            return;
+        }
+        final String localSha256;
+        try {
+            localSha256 = sha256Hex(bytes);
+        } catch (Exception error) {
+            call.reject("无法计算插件包摘要。");
+            return;
+        }
+        call.setKeepAlive(true);
+        executor.execute(() -> {
+            File temp = null;
+            File staging = null;
+            String id = null;
+            try {
+                downloadsDir().mkdirs();
+                temp = new File(downloadsDir(), "local-" + UUID.randomUUID() + ".zip");
+                try (FileOutputStream out = new FileOutputStream(temp)) {
+                    out.write(bytes);
+                }
+                JSONObject manifest = null;
+                try (ZipInputStream zip = new ZipInputStream(new FileInputStream(temp))) {
+                    ZipEntry entry;
+                    while ((entry = zip.getNextEntry()) != null) {
+                        String name = entry.getName();
+                        while (name.startsWith("./")) name = name.substring(2);
+                        if (!entry.isDirectory() && name.equals("plugin.json")) {
+                            manifest = new JSONObject(new String(readLimited(zip, MAX_PLUGIN_JSON_BYTES), StandardCharsets.UTF_8));
+                            break;
+                        }
+                    }
+                }
+                if (manifest == null) throw new IOException("插件包缺少 plugin.json");
+                id = safePluginId(manifest.optString("id", ""));
+                String version = manifest.optString("version", "");
+                String abi = manifest.optString("abi", "");
+                if (version.isEmpty()) throw new IOException("插件版本无效");
+                if (manifest.optString("type", "").isEmpty()) throw new IOException("插件清单缺少类型");
+                if (!abi.isEmpty() && !abi.equals(deviceAbi())) {
+                    throw new IOException("插件不适用于当前设备架构（" + abi + "）");
+                }
+                String minApp = manifest.optString("minAppVersion", "");
+                if (!minApp.isEmpty() && compareVersions(APP_VERSION, minApp) < 0) {
+                    throw new IOException("需要先更新 Lume 应用（要求 " + minApp + " 及以上）");
+                }
+                long installedSize = manifest.optLong("installedSize", 0);
+                if (installedSize > MAX_INSTALLED_BYTES) throw new IOException("插件安装大小超过限制");
+                JSONObject state = loadState();
+                JSONArray dependencies = manifest.optJSONArray("dependencies");
+                if (dependencies != null) {
+                    for (int i = 0; i < dependencies.length(); i++) {
+                        String dep = dependencies.optString(i, "");
+                        if (dep.isEmpty() || dep.equals(id)) continue;
+                        String depId = dependencyId(dep);
+                        String minVersion = dependencyMinVersion(dep);
+                        if (depId.isEmpty() || depId.equals(id)) continue;
+                        JSONObject depEntry = findEntry(state, depId);
+                        if (depEntry == null) throw new IOException("需要先安装依赖插件「" + depId + "」");
+                        if (!minVersion.isEmpty()) {
+                            JSONObject depManifest = depEntry.optJSONObject("manifest");
+                            String installedVersion = depManifest != null ? depManifest.optString("version", "") : "";
+                            if (compareVersions(installedVersion, minVersion) < 0) {
+                                throw new IOException("需要先更新依赖插件「" + depId + "」（要求 " + minVersion + " 及以上）");
+                            }
+                        }
+                    }
+                }
+                File idDir = pluginDir(id);
+                File current = new File(idDir, "current");
+                File previous = new File(idDir, "previous");
+                long oldSize = current.isDirectory() ? dirSize(current) : 0;
+                StatFs stat = new StatFs(pluginsRoot().getAbsolutePath());
+                long free = stat.getAvailableBytes();
+                long need = bytes.length + installedSize + oldSize + MIN_FREE_BYTES;
+                if (free < need) {
+                    throw new IOException("存储空间不足（需要约 " + ((need + 1024 * 1024 - 1) / (1024 * 1024)) + " MB）");
+                }
+                installing.add(id);
+                cancelled.remove(id);
+                staging = new File(idDir, ".staging-" + UUID.randomUUID());
+                deleteRecursive(staging);
+                if (!staging.mkdirs()) throw new IOException("无法创建安装临时目录");
+                startTaskNotification("正在安装本地插件", manifest.optString("name", id) + " · 解压中");
+                emitProgress(id, "extracting", 0, 0);
+                ExtractedPackage extracted = extractPackage(temp, staging, manifest, id);
+                if (OFFICE_PLUGIN_ID.equals(id)) {
+                    JSONObject runtimeEntry = findEntry(loadState(), RUNTIME_PLUGIN_ID);
+                    if (runtimeEntry == null) throw new IOException("需要先安装虚拟运行环境");
+                    File baseRootfs = new File(pluginDir(RUNTIME_PLUGIN_ID), "current");
+                    if (!baseRootfs.isDirectory()) throw new IOException("虚拟运行环境文件不完整，请重新安装");
+                    startTaskNotification("正在安装本地插件", manifest.optString("name", id) + " · 合并运行环境");
+                    mergeRuntimeBase(extracted.rootfsDir, baseRootfs, id);
+                }
+                synchronized (STATE_LOCK) {
+                    JSONObject freshState = loadState();
+                    JSONObject oldEntry = findEntry(freshState, id);
+                    JSONObject newEntry = new JSONObject();
+                    newEntry.put("manifest", new JSONObject(extracted.pluginJson));
+                    newEntry.put("installedAt", System.currentTimeMillis());
+                    newEntry.put("sizeOnDisk", dirSize(extracted.rootfsDir));
+                    newEntry.put("local", true);
+                    newEntry.put("localSha256", localSha256);
+                    if (oldEntry != null) {
+                        JSONObject oldCurrent = new JSONObject();
+                        JSONObject oldManifest = oldEntry.optJSONObject("manifest");
+                        if (oldManifest != null) oldCurrent.put("manifest", oldManifest);
+                        oldCurrent.put("installedAt", oldEntry.optLong("installedAt", 0));
+                        oldCurrent.put("sizeOnDisk", oldEntry.optLong("sizeOnDisk", 0));
+                        newEntry.put("previous", oldCurrent);
+                    }
+                    boolean hadCurrent = current.isDirectory();
+                    boolean movedOld = false;
+                    boolean movedNew = false;
+                    try {
+                        if (hadCurrent) {
+                            deleteRecursive(previous);
+                            if (!current.renameTo(previous)) throw new IOException("无法保留旧版本");
+                            movedOld = true;
+                        }
+                        if (!extracted.rootfsDir.renameTo(current)) throw new IOException("无法安装新版本");
+                        movedNew = true;
+                        putEntry(freshState, id, newEntry);
+                        saveState(freshState);
+                    } catch (Exception swapError) {
+                        if (movedNew) deleteRecursive(current);
+                        if (movedOld) {
+                            try {
+                                if (previous.renameTo(current)) movedOld = false;
+                            } catch (Exception ignored) {
+                            }
+                        }
+                        throw swapError;
+                    }
+                }
+                JSONObject done = new JSONObject();
+                done.put("pluginId", id);
+                done.put("phase", "done");
+                emitProgress(done);
+                JSONObject fresh = loadState();
+                JSONObject installed = findEntry(fresh, id);
+                JSObject result = new JSObject();
+                result.put("installed", installed != null ? installedInfo(installed) : installedInfo(manifest));
+                call.resolve(result);
+            } catch (CancelledException ce) {
+                if (staging != null) deleteRecursive(staging);
+                call.reject("安装已取消");
+            } catch (Exception error) {
+                if (staging != null) deleteRecursive(staging);
+                call.reject(messageOf(error));
+            } finally {
+                if (temp != null) temp.delete();
+                if (id != null) installing.remove(id);
+                stopTaskNotification();
+                try {
+                    call.setKeepAlive(false);
+                } catch (Exception ignored) {
+                }
+            }
+        });
+    }
+
+    @PluginMethod
     public void cancelInstall(PluginCall call) {
         String id = call.getString("id", "");
         if (id != null && !id.isEmpty()) cancelled.add(id);

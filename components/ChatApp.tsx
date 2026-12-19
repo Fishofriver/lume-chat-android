@@ -83,7 +83,8 @@ import {
   saveFileLibrary,
   type FileLibraryItem,
 } from "@/lib/client/file-library";
-import { getSystemGestureInsets } from "@/lib/client/shell";
+import { consumeLaunchAction, getSystemGestureInsets } from "@/lib/client/shell";
+import { logAudit } from "@/lib/client/audit";
 import { loadMediaLibrary, saveMediaLibrary } from "@/lib/client/media-library";
 import { getMediaModelsResponse } from "@/lib/client/media-models";
 import {
@@ -304,6 +305,7 @@ export default function ChatApp() {
   const sidebarAsideRef = useRef<HTMLElement>(null);
   const sidebarOverlayRef = useRef<HTMLButtonElement>(null);
   const modeIndicatorRef = useRef<HTMLDivElement>(null);
+  const launchHandledRef = useRef(false);
   const swipeTimerRef = useRef<number | null>(null);
   const modeEntryTimerRef = useRef<number | null>(null);
   const gestureDragRef = useRef<{
@@ -501,6 +503,145 @@ export default function ChatApp() {
     if (!hydrated) return;
     applyViewportMode(settings.desktopMode);
   }, [settings.desktopMode, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    const scale = Math.max(0.8, Math.min(1.5, settings.fontScale ?? 1));
+    document.documentElement.style.fontSize = `${Math.round(scale * 100)}%`;
+    return () => {
+      document.documentElement.style.fontSize = "";
+    };
+  }, [settings.fontScale, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated || launchHandledRef.current) return;
+    launchHandledRef.current = true;
+    let cancelled = false;
+    void consumeLaunchAction()
+      .then((action) => {
+        if (cancelled || !action || action.type === "none") return;
+        if (action.type === "share") {
+          const text = (action.text ?? "").trim();
+          if (!text) return;
+          const activeChat = conversations.find(
+            (conversation) =>
+              conversation.id === activeByKind.chat && !conversation.archived,
+          );
+          let targetId = activeChat?.id;
+          if (!targetId) {
+            const fresh = createConversationOfKind("chat");
+            targetId = fresh.id;
+            setConversations((previous) => [fresh, ...previous]);
+            setActiveByKind((previous) => ({ ...previous, chat: fresh.id }));
+          }
+          if (mode !== "chat") setMode("chat");
+          setDrafts((previous) => ({
+            ...previous,
+            [targetId!]: previous[targetId!]?.trim()
+              ? `${previous[targetId!]}\n${text}`.slice(0, 8000)
+              : text.slice(0, 8000),
+          }));
+          setSidebarOpen(false);
+          logAudit("settings", "接收系统分享文本", "info", `${text.length} 字`);
+          window.setTimeout(
+            () => document.getElementById("lume-composer")?.focus(),
+            60,
+          );
+          return;
+        }
+        if (action.type === "files") {
+          pushPage("files");
+        } else if (action.type === "settings") {
+          openSettings("appearance");
+        } else if (action.type === "new_chat") {
+          const activeChat = conversations.find(
+            (conversation) =>
+              conversation.id === activeByKind.chat && !conversation.archived,
+          );
+          if (!activeChat || activeChat.messages.length > 0) {
+            const fresh = createConversationOfKind("chat");
+            setConversations((previous) => [fresh, ...previous]);
+            setActiveByKind((previous) => ({ ...previous, chat: fresh.id }));
+          }
+          setMode("chat");
+          setSidebarOpen(false);
+          window.setTimeout(
+            () => document.getElementById("lume-composer")?.focus(),
+            60,
+          );
+        }
+        logAudit("settings", "处理启动动作", "info", action.type);
+      })
+      .catch((error: unknown) => logDiagnosticError("launch", error));
+    return () => {
+      cancelled = true;
+    };
+    // Run once after persisted state is hydrated.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    function handleLaunchEvent() {
+      void consumeLaunchAction()
+        .then((action) => {
+          if (!action || action.type === "none") return;
+          if (action.type === "share") {
+            const text = (action.text ?? "").trim();
+            if (!text) return;
+            const activeChat = conversations.find(
+              (conversation) =>
+                conversation.id === activeByKind.chat && !conversation.archived,
+            );
+            let targetId = activeChat?.id;
+            if (!targetId) {
+              const fresh = createConversationOfKind("chat");
+              targetId = fresh.id;
+              setConversations((previous) => [fresh, ...previous]);
+              setActiveByKind((previous) => ({ ...previous, chat: fresh.id }));
+            }
+            if (mode !== "chat") setMode("chat");
+            setDrafts((previous) => ({
+              ...previous,
+              [targetId!]: previous[targetId!]?.trim()
+                ? `${previous[targetId!]}\n${text}`.slice(0, 8000)
+                : text.slice(0, 8000),
+            }));
+            setSidebarOpen(false);
+            window.setTimeout(
+              () => document.getElementById("lume-composer")?.focus(),
+              60,
+            );
+            return;
+          }
+          if (action.type === "files") {
+            pushPage("files");
+          } else if (action.type === "settings") {
+            openSettings("appearance");
+          } else if (action.type === "new_chat") {
+            const activeChat = conversations.find(
+              (conversation) =>
+                conversation.id === activeByKind.chat && !conversation.archived,
+            );
+            if (!activeChat || activeChat.messages.length > 0) {
+              const fresh = createConversationOfKind("chat");
+              setConversations((previous) => [fresh, ...previous]);
+              setActiveByKind((previous) => ({ ...previous, chat: fresh.id }));
+            }
+            setMode("chat");
+            setSidebarOpen(false);
+            window.setTimeout(
+              () => document.getElementById("lume-composer")?.focus(),
+              60,
+            );
+          }
+          logAudit("settings", "处理启动动作", "info", action.type);
+        })
+        .catch((error: unknown) => logDiagnosticError("launch", error));
+    }
+    window.addEventListener("lume-launch-action", handleLaunchEvent);
+    return () => window.removeEventListener("lume-launch-action", handleLaunchEvent);
+  }, [hydrated, conversations, activeByKind, mode]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -1356,6 +1497,7 @@ export default function ChatApp() {
           }
 
           if (deniedByPolicy) {
+            logAudit("permission", "工具访问被策略拒绝", "denied", `${call.name} · ${view.title}`);
             updateToolRecord(conversationId, assistantId, call.id, {
               status: "denied",
               error: "权限设置禁止了这个操作。",
@@ -1396,6 +1538,7 @@ export default function ChatApp() {
               return;
             }
             if (decision === "deny") {
+              logAudit("permission", "工具访问被用户拒绝", "denied", `${call.name} · ${view.title}`);
               updateToolRecord(conversationId, assistantId, call.id, {
                 status: "denied",
                 error: "用户拒绝了此操作。",
@@ -1410,6 +1553,7 @@ export default function ChatApp() {
               continue;
             }
             if (decision === "turn") {
+              logAudit("permission", "工具访问已本轮允许", "allowed", `${call.name} · ${view.title}`);
               for (const need of askedNeeds) {
                 turnAllowedRef.current.add(need.key);
               }
@@ -1417,6 +1561,7 @@ export default function ChatApp() {
                 permission: "turn",
               });
             } else {
+              logAudit("permission", "工具访问已单次允许", "allowed", `${call.name} · ${view.title}`);
               updateToolRecord(conversationId, assistantId, call.id, {
                 permission: "once",
               });
@@ -1812,10 +1957,12 @@ export default function ChatApp() {
     try {
       const backup = buildBackup({ conversations, activeByKind, settings, skills });
       const fileName = await saveBackupFile(backup);
+      logAudit("backup", "导出备份", "allowed", fileName);
       setLiveStatus(`备份已导出：${fileName}`);
     } catch (error) {
       logDiagnosticError("backup", error);
       const message = error instanceof Error ? error.message : "导出备份失败。";
+      logAudit("backup", "导出备份", "error", message);
       setLiveStatus(message);
       window.alert(message);
     }
@@ -1831,6 +1978,7 @@ export default function ChatApp() {
           `导入备份「${picked.name}」将替换当前会话、设置与技能，是否继续？`,
         )
       ) {
+        logAudit("backup", "导入备份", "denied", picked.name);
         return;
       }
       if (conversations.length > 0) {
@@ -1857,10 +2005,12 @@ export default function ChatApp() {
       saveSettings(parsed.settings);
       saveSkills(parsed.skills);
       logDiagnostic("info", "backup", `Backup imported: ${picked.name}`);
+      logAudit("backup", "导入备份", "allowed", picked.name);
       setLiveStatus("备份已导入。");
     } catch (error) {
       logDiagnosticError("backup", error);
       const message = error instanceof Error ? error.message : "导入备份失败。";
+      logAudit("backup", "导入备份", "error", message);
       setLiveStatus(message);
       window.alert(message);
     }
@@ -2459,17 +2609,40 @@ export default function ChatApp() {
 
   async function handlePickDirectory() {
     await pickAuthorizedDirectory();
-    setDirectories(loadAuthorizedDirectories());
+    const next = loadAuthorizedDirectories();
+    setDirectories(next);
+    logAudit("directory", "添加授权目录", "allowed", `当前共 ${next.length} 个目录`);
   }
 
   function handleRemoveDirectory(uri: string) {
-    setDirectories(removeAuthorizedDirectory(uri));
+    const target = directories.find((directory) => directory.uri === uri);
+    const next = removeAuthorizedDirectory(uri);
+    setDirectories(next);
+    logAudit("directory", "移除授权目录", "info", target?.name ?? uri);
   }
 
   async function handleVerifyDirectories() {
     const { valid } = await checkAuthorizedDirectories();
     saveAuthorizedDirectories(valid);
     setDirectories(valid);
+    logAudit("directory", "校验授权目录", "info", `剩余 ${valid.length} 个有效目录`);
+  }
+
+  function handleRevokeAllAuthorizations() {
+    const count = directories.length;
+    saveAuthorizedDirectories([]);
+    setDirectories([]);
+    setSettings((previous) => ({
+      ...previous,
+      fileReadPolicy: "ask",
+      fileWritePolicy: "ask",
+    }));
+    logAudit(
+      "privacy",
+      "撤销全部授权",
+      "allowed",
+      `清空 ${count} 个目录，读写策略重置为每次询问`,
+    );
   }
 
   function handleArchiveConversation(id: string) {
@@ -3089,6 +3262,7 @@ export default function ChatApp() {
         theme={settings.theme}
         desktopMode={settings.desktopMode}
         desktopDisabled={viewportLocked}
+        privacyMode={Boolean(settings.privacyMode)}
         updateAvailable={updateAvailable}
         gestureInsets={gestureInsets}
         asideRef={sidebarAsideRef}
@@ -3119,7 +3293,9 @@ export default function ChatApp() {
       >
         <TopBar
           title={
-            mode === "chat"
+            settings.privacyMode
+              ? "隐藏的会话"
+              : mode === "chat"
               ? activeConversation.title || "新对话"
               : mode === "image"
                 ? "生图"
@@ -3418,6 +3594,7 @@ export default function ChatApp() {
             onPickDirectory={handlePickDirectory}
             onRemoveDirectory={handleRemoveDirectory}
             onVerifyDirectories={handleVerifyDirectories}
+            onRevokeAllAuthorizations={handleRevokeAllAuthorizations}
             onReplayOnboarding={handleReplayOnboarding}
             onExportBackup={handleExportBackup}
             onImportBackup={handleImportBackup}

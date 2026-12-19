@@ -231,7 +231,7 @@ describe("streamChat streaming", () => {
     expect(result).toMatchObject({
       ok: false,
       status: 404,
-      error: "模型服务找不到配置的接口，请检查服务端地址和 API 风格。",
+      error: "接口地址不存在或模型不可用，请检查服务商接口地址与模型 ID。",
     });
 
     mockHttp.postStream.mockResolvedValue({ ok: false, status: 401 });
@@ -243,11 +243,11 @@ describe("streamChat streaming", () => {
   it("maps network failures to friendly messages", async () => {
     mockHttp.postStream.mockRejectedValue(new Error("Unable to resolve host: api.test"));
     const dns = await streamChat(request(), { onDelta: vi.fn() });
-    expect(dns).toMatchObject({ ok: false, error: "无法连接模型服务，请检查网络后重试。" });
+    expect(dns).toMatchObject({ ok: false, error: "无法解析服务商地址，请检查网络连接和接口地址。" });
 
     mockHttp.postStream.mockRejectedValue(new Error("SSL handshake failed"));
     const tls = await streamChat(request(), { onDelta: vi.fn() });
-    expect(tls).toMatchObject({ ok: false, error: "无法建立安全连接，请检查网络环境或证书。" });
+    expect(tls).toMatchObject({ ok: false, error: "安全连接失败，请检查网络环境、系统时间或代理证书。" });
   });
 
   it("honours an already-aborted signal", async () => {

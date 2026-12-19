@@ -56,6 +56,7 @@ interface SidebarProps {
   theme: Theme;
   desktopMode: boolean;
   desktopDisabled?: boolean;
+  privacyMode?: boolean;
   updateAvailable?: boolean;
   gestureInsets?: GestureInsets;
   asideRef?: RefObject<HTMLElement | null>;
@@ -105,6 +106,7 @@ export function Sidebar({
   theme,
   desktopMode,
   desktopDisabled = false,
+  privacyMode = false,
   updateAvailable = false,
   gestureInsets = ZERO_GESTURE_INSETS,
   asideRef,
@@ -127,6 +129,8 @@ export function Sidebar({
 }: SidebarProps) {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState("");
+  const displayTitle = (conversation: Conversation) =>
+    privacyMode ? "隐藏的会话" : emptyLabel(conversation.kind, conversation);
   const [taggingId, setTaggingId] = useState<string | null>(null);
   const [tagDraft, setTagDraft] = useState("");
   const [query, setQuery] = useState("");
@@ -744,7 +748,7 @@ export function Sidebar({
                                   }
                                   aria-current={active ? "page" : undefined}
                                   aria-pressed={batchMode ? selectedIds.has(conversation.id) : undefined}
-                                  title={emptyLabel(conversation.kind, conversation)}
+                                  title={displayTitle(conversation)}
                                   className={clsx(
                                     "flex w-full items-center gap-2 rounded-xl px-2.5 py-2.5 text-left text-sm text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent",
                                     batchMode ? "pr-2.5" : "pr-[9.2rem]",
@@ -779,7 +783,7 @@ export function Sidebar({
                                   ) : null}
                                   <span className="min-w-0 flex-1">
                                     <span className="block truncate">
-                                      {emptyLabel(conversation.kind, conversation)}
+                                      {displayTitle(conversation)}
                                     </span>
                                     {(conversation.tags ?? []).length > 0 ? (
                                       <span className="mt-0.5 flex flex-wrap gap-1">
@@ -800,7 +804,7 @@ export function Sidebar({
                                   {onTogglePin ? (
                                     <button
                                       type="button"
-                                      aria-label={`${conversation.pinned ? "取消置顶" : "置顶"}会话：${emptyLabel(conversation.kind, conversation)}`}
+                                      aria-label={`${conversation.pinned ? "取消置顶" : "置顶"}会话：${displayTitle(conversation)}`}
                                       title={conversation.pinned ? "取消置顶" : "置顶"}
                                       onClick={() => onTogglePin(conversation.id)}
                                       className="grid h-7 w-7 place-items-center rounded-lg text-faint transition hover:bg-black/5 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/10"
@@ -815,7 +819,7 @@ export function Sidebar({
                                   {onSetTags ? (
                                     <button
                                       type="button"
-                                      aria-label={`编辑标签：${emptyLabel(conversation.kind, conversation)}`}
+                                      aria-label={`编辑标签：${displayTitle(conversation)}`}
                                       title="标签"
                                       onClick={() => beginTagEdit(conversation)}
                                       className="grid h-7 w-7 place-items-center rounded-lg text-faint transition hover:bg-black/5 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/10"
@@ -825,7 +829,7 @@ export function Sidebar({
                                   ) : null}
                                   <button
                                     type="button"
-                                    aria-label={`重命名会话：${emptyLabel(conversation.kind, conversation)}`}
+                                    aria-label={`重命名会话：${displayTitle(conversation)}`}
                                     title="重命名"
                                     onClick={() => beginRename(conversation)}
                                     className="grid h-7 w-7 place-items-center rounded-lg text-faint transition hover:bg-black/5 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/10"
@@ -834,7 +838,7 @@ export function Sidebar({
                                   </button>
                                   <button
                                     type="button"
-                                    aria-label={`归档会话：${emptyLabel(conversation.kind, conversation)}`}
+                                    aria-label={`归档会话：${displayTitle(conversation)}`}
                                     title="归档"
                                     onClick={() => onArchive(conversation.id)}
                                     className="grid h-7 w-7 place-items-center rounded-lg text-faint transition hover:bg-black/5 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/10"
@@ -843,7 +847,7 @@ export function Sidebar({
                                   </button>
                                   <button
                                     type="button"
-                                    aria-label={`删除会话：${emptyLabel(conversation.kind, conversation)}`}
+                                    aria-label={`删除会话：${displayTitle(conversation)}`}
                                     title="删除"
                                     onClick={() => onRequestDelete(conversation.id)}
                                     className="grid h-7 w-7 place-items-center rounded-lg text-faint transition hover:bg-danger/10 hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger"

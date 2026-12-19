@@ -11,6 +11,12 @@ export interface UpdateInfo {
   source: string;
   checkedAt: number;
   channel?: UpdateChannel;
+  /** Name of the downloaded APK asset, when the source provides it. */
+  fileName?: string;
+  /** APK size in bytes, when provided by the release metadata. */
+  size?: number;
+  /** SHA-256 hex digest of the APK, when provided by the release metadata. */
+  sha256?: string;
 }
 
 export interface UpdateCheckResult {
@@ -76,6 +82,11 @@ function stringValue(value: unknown): string {
 
 const VERSION_RE = /^\d+(\.\d+){1,3}([-+][\w.-]+)?$/;
 
+function normalizeSha256(value: unknown): string | undefined {
+  const raw = stringValue(value).trim().toLowerCase().replace(/^sha256:/, "");
+  return /^[0-9a-f]{64}$/.test(raw) ? raw : undefined;
+}
+
 interface ParsedRelease {
   info: UpdateInfo;
   prerelease: boolean;
@@ -96,16 +107,28 @@ function parseReleaseRecord(
   if (!VERSION_RE.test(version)) return null;
   let url = source;
   let assetUrl = "";
+  let assetName: string | undefined;
+  let assetSize: number | undefined;
+  let assetSha256: string | undefined;
   if (Array.isArray(record.assets)) {
     for (const asset of record.assets) {
       if (!asset || typeof asset !== "object") continue;
       const item = asset as Record<string, unknown>;
+      const name = stringValue(item.name);
       const candidate =
         stringValue(item.browser_download_url) || stringValue(item.url);
       if (!candidate) continue;
-      if (!assetUrl) assetUrl = candidate;
-      if (stringValue(item.name).toLowerCase().endsWith(".apk")) {
+      if (!assetUrl) {
         assetUrl = candidate;
+        assetName = name || undefined;
+        if (typeof item.size === "number" && item.size > 0) assetSize = item.size;
+        assetSha256 = normalizeSha256(item.digest) ?? normalizeSha256(item.sha256);
+      }
+      if (name.toLowerCase().endsWith(".apk")) {
+        assetUrl = candidate;
+        assetName = name;
+        assetSize = typeof item.size === "number" && item.size > 0 ? item.size : undefined;
+        assetSha256 = normalizeSha256(item.digest) ?? normalizeSha256(item.sha256);
         break;
       }
     }
@@ -127,6 +150,14 @@ function parseReleaseRecord(
     record.prerelease === true ||
     version.includes("-") ||
     explicitChannel === "beta";
+  const topLevelSha256 = normalizeSha256(record.sha256) ?? assetSha256;
+  const topLevelSize =
+    typeof record.size === "number" && record.size > 0 ? record.size : assetSize;
+  const topLevelName =
+    stringValue(record.fileName) ||
+    stringValue(record.assetName) ||
+    assetName ||
+    undefined;
   return {
     info: {
       version,
@@ -135,6 +166,9 @@ function parseReleaseRecord(
       source,
       checkedAt,
       channel: prerelease ? "beta" : requestedChannel,
+      fileName: topLevelName,
+      size: topLevelSize,
+      sha256: topLevelSha256,
     },
     prerelease,
     channel: explicitChannel,
@@ -264,6 +298,10 @@ export function loadUpdateInfo(): UpdateInfo | null {
     const record = parsed as Record<string, unknown>;
     const version = stringValue(record.version);
     if (!version) return null;
+    const size =
+      typeof record.size === "number" && Number.isFinite(record.size) && record.size > 0
+        ? record.size
+        : undefined;
     return {
       version,
       url: stringValue(record.url),
@@ -277,6 +315,9 @@ export function loadUpdateInfo(): UpdateInfo | null {
         record.channel === "beta" || record.channel === "stable"
           ? record.channel
           : undefined,
+      fileName: stringValue(record.fileName) || undefined,
+      size,
+      sha256: normalizeSha256(record.sha256),
     };
   } catch {
     return null;

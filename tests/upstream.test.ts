@@ -423,7 +423,7 @@ describe("public error messages", () => {
   it("maps upstream statuses to user-safe messages", () => {
     expect(publicUpstreamMessage(401)).toEqual({
       status: 502,
-      message: "服务商鉴权失败，请检查服务商设置中的 API Key 和地址。",
+      message: "服务商鉴权失败，请到「设置 → 服务商」检查 API Key 和接口地址。",
     });
     expect(publicUpstreamMessage(403).status).toBe(502);
     expect(publicUpstreamMessage(429).status).toBe(429);

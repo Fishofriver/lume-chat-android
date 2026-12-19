@@ -11,8 +11,10 @@ import {
   Archive,
   BatteryCharging,
   Bell,
+  CheckCircle2,
   Cpu,
   Download,
+  EyeOff,
   ExternalLink,
   FileText,
   FolderOpen,
@@ -22,9 +24,12 @@ import {
   RefreshCw,
   Share2,
   ShieldCheck,
+  ShieldOff,
   SlidersHorizontal,
   Smartphone,
   Trash2,
+  Upload,
+  XCircle,
 } from "lucide-react";
 import { clsx } from "clsx";
 
@@ -43,6 +48,23 @@ import {
   normalizeContextWindow,
 } from "@/lib/client/context";
 import { exportDiagnosticReport, logDiagnosticError } from "@/lib/client/diagnostics";
+import {
+  AUDIT_KIND_LABELS,
+  clearAuditLog,
+  exportAuditLog,
+  loadAuditLog,
+  logAudit,
+  type AuditEntry,
+} from "@/lib/client/audit";
+import {
+  addUpdateProgressListener,
+  cancelUpdateDownload,
+  downloadUpdate,
+  installUpdate,
+  openSystemSettings,
+  type UpdateProgress,
+} from "@/lib/client/shell";
+import { formatByteSize } from "@/lib/client/extensions";
 import { REPLY_STYLE_OPTIONS } from "@/lib/client/presets";
 import {
   isReasoningEffort,
@@ -53,7 +75,6 @@ import { saveMediaToDownloads } from "@/lib/client/media-service";
 import {
   getBatteryOptimizationStatus,
   getSystemGestureInsets,
-  openSystemSettings,
   requestNotificationPermission,
 } from "@/lib/client/shell";
 import {
@@ -108,6 +129,7 @@ interface SettingsPageProps {
   onPickDirectory: () => Promise<void>;
   onRemoveDirectory: (uri: string) => void;
   onVerifyDirectories: () => Promise<void>;
+  onRevokeAllAuthorizations?: () => void | Promise<void>;
   onReplayOnboarding?: () => void;
   onExportBackup?: () => void | Promise<void>;
   onImportBackup?: () => void | Promise<void>;
@@ -171,6 +193,7 @@ export function SettingsPage({
   onPickDirectory,
   onRemoveDirectory,
   onVerifyDirectories,
+  onRevokeAllAuthorizations,
   onReplayOnboarding,
   onExportBackup,
   onImportBackup,
@@ -190,6 +213,16 @@ export function SettingsPage({
   const [directoryNotice, setDirectoryNotice] = useState("");
   const [systemNotice, setSystemNotice] = useState("");
   const [batteryIgnoring, setBatteryIgnoring] = useState<boolean | null>(null);
+  const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
+  const [auditBusy, setAuditBusy] = useState(false);
+  const [auditNotice, setAuditNotice] = useState("");
+  const [updateDownloading, setUpdateDownloading] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
+  const [updateFilePath, setUpdateFilePath] = useState("");
+  const updateFilePathRef = useRef("");
+  const [updateNotice, setUpdateNotice] = useState("");
+  const [updateError, setUpdateError] = useState("");
+  const [installingUpdate, setInstallingUpdate] = useState(false);
   const groupIndex = Math.max(
     0,
     GROUPS.findIndex((item) => item.id === group),
@@ -366,6 +399,27 @@ export function SettingsPage({
       cancelled = true;
     };
   }, [group]);
+
+  useEffect(() => {
+    if (group === "permissions") setAuditEntries(loadAuditLog());
+  }, [group]);
+
+  useEffect(() => {
+    let alive = true;
+    let handle: { remove: () => Promise<void> } | null = null;
+    void addUpdateProgressListener((event) => {
+      if (!alive) return;
+      setUpdateProgress(event);
+    }).then((listener) => {
+      if (!listener) return;
+      if (alive) handle = listener;
+      else void listener.remove();
+    });
+    return () => {
+      alive = false;
+      if (handle) void handle.remove();
+    };
+  }, []);
   const providers = modelsInfo?.providers ?? [];
   const configured = modelsInfo?.configured ?? false;
   const defaultTemperature = modelsInfo?.defaults.temperature ?? 0.7;
@@ -413,20 +467,176 @@ export function SettingsPage({
   async function handleCheckUpdate() {
     setChecking(true);
     setCheckMessage("");
+    setUpdateNotice("");
+    setUpdateError("");
+    setUpdateProgress(null);
+    updateFilePathRef.current = "";
+    setUpdateFilePath("");
     const result = await checkForUpdate(settings.updateSource, settings.updateChannel ?? "stable");
     setChecking(false);
     if (result.error) {
       setCheckMessage(result.error);
+      logAudit("update", "检查更新", "error", result.error);
       return;
     }
     if (result.info) {
       saveUpdateInfo(result.info);
       onUpdateInfo(result.info);
+      logAudit(
+        "update",
+        "检查更新",
+        "info",
+        `v${result.info.version}${result.info.sha256 ? "（含 SHA-256）" : ""}`,
+      );
       setCheckMessage(
         isNewerVersion(result.info.version, APP_VERSION)
           ? `发现新版本 v${result.info.version}`
           : `当前已是最新版本（更新源最新为 v${result.info.version}）。`,
       );
+    }
+  }
+
+  function formatUpdateProgress(progress: UpdateProgress): string {
+    if (progress.phase === "verifying") return "正在校验安装包（SHA-256）…";
+    if (progress.phase === "done") return "安装包已下载并通过校验。";
+    if (progress.phase === "cancelled") return "已取消下载。";
+    if (progress.phase === "error") return progress.error || "下载更新失败。";
+    if (progress.phase === "downloading") {
+      const received = progress.received ?? 0;
+      const total = progress.total ?? 0;
+      const percent = progress.percent ?? (total > 0 ? (received / total) * 100 : 0);
+      return total > 0
+        ? `正在下载 ${formatByteSize(received)} / ${formatByteSize(total)}（${Math.round(percent)}%）`
+        : `正在下载 ${formatByteSize(received)}…`;
+    }
+    return "准备下载…";
+  }
+
+  async function handleDownloadUpdate() {
+    if (!updateInfo) return;
+    if (!updateInfo.sha256) {
+      setUpdateError("更新源未提供 SHA-256 校验值，已禁用应用内直接安装。请使用下方下载链接手动下载。");
+      return;
+    }
+    setUpdateDownloading(true);
+    setUpdateError("");
+    setUpdateNotice("");
+    setUpdateProgress({ phase: "starting" });
+    logAudit("update", "开始下载更新", "info", `v${updateInfo.version}`);
+    try {
+      const result = await downloadUpdate({
+        url: updateInfo.url,
+        fileName: updateInfo.fileName || `Lume-v${updateInfo.version}.apk`,
+        sha256: updateInfo.sha256,
+        expectedBytes: updateInfo.size,
+      });
+      updateFilePathRef.current = result.filePath;
+      setUpdateFilePath(result.filePath);
+      setUpdateProgress({
+        phase: "done",
+        received: result.bytes,
+        total: result.bytes,
+        percent: 100,
+      });
+      setUpdateNotice(
+        result.verified
+          ? `下载完成并通过 SHA-256 校验。文件保存在应用缓存：${result.fileName}`
+          : "下载完成，但更新源未提供校验值。",
+      );
+      logAudit("update", "下载更新", "allowed", `v${updateInfo.version}，${result.bytes} 字节，校验=${result.verified}`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "下载更新失败。";
+      if (message.includes("取消")) {
+        setUpdateNotice("已取消下载。");
+        setUpdateProgress({ phase: "cancelled" });
+        logAudit("update", "取消下载更新", "info", `v${updateInfo.version}`);
+      } else {
+        setUpdateError(message);
+        setUpdateProgress({ phase: "error", error: message });
+        logAudit("update", "下载更新", "error", message);
+      }
+    } finally {
+      setUpdateDownloading(false);
+    }
+  }
+
+  async function handleCancelUpdate() {
+    try {
+      await cancelUpdateDownload();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async function handleInstallUpdate() {
+    const filePath = updateFilePathRef.current || updateFilePath;
+    if (!filePath) return;
+    setInstallingUpdate(true);
+    setUpdateError("");
+    logAudit("update", "请求安装更新", "info", updateInfo ? `v${updateInfo.version}` : "");
+    try {
+      const result = await installUpdate(filePath);
+      if (result.needsPermission) {
+        setUpdateNotice("请在系统设置中允许 Lume 安装未知应用，然后返回这里再次点击「安装更新」。");
+        logAudit("update", "请求安装权限", "info");
+      } else {
+        setUpdateNotice("已打开系统安装界面，请按提示确认安装。");
+        logAudit("update", "启动更新安装", "allowed");
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "无法启动更新安装。";
+      setUpdateError(message);
+      logAudit("update", "请求安装更新", "error", message);
+    } finally {
+      setInstallingUpdate(false);
+    }
+  }
+
+  function refreshAudit() {
+    setAuditEntries(loadAuditLog());
+  }
+
+  async function handleExportAudit() {
+    setAuditBusy(true);
+    setAuditNotice("");
+    try {
+      logAudit("privacy", "导出审计日志", "allowed");
+      const result = await exportAuditLog();
+      setAuditNotice(`已导出 ${result.entries} 条审计记录：${result.fileName}`);
+      refreshAudit();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "导出审计日志失败。";
+      setAuditNotice(message);
+      logAudit("privacy", "导出审计日志", "error", message);
+      refreshAudit();
+    } finally {
+      setAuditBusy(false);
+    }
+  }
+
+  function handleClearAudit() {
+    if (!window.confirm("确定清空本机权限与隐私审计记录吗？此操作不会影响会话或文件。")) return;
+    clearAuditLog();
+    logAudit("privacy", "清空审计日志", "allowed");
+    refreshAudit();
+    setAuditNotice("已清空审计记录。");
+  }
+
+  async function handleRevokeAll() {
+    if (!onRevokeAllAuthorizations) return;
+    if (!window.confirm("确定撤销全部目录授权并重置文件读写策略吗？模型将无法再访问这些目录，直到你重新授权。")) return;
+    setAuditBusy(true);
+    setAuditNotice("");
+    try {
+      await onRevokeAllAuthorizations();
+      refreshAudit();
+      setAuditNotice("已撤销全部目录授权，文件读写策略已重置为「每次询问」。");
+      setDirectoryNotice("已撤销全部目录授权。");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "撤销授权失败。";
+      setAuditNotice(message);
+    } finally {
+      setAuditBusy(false);
     }
   }
 
@@ -800,6 +1010,76 @@ export function SettingsPage({
               ) : (
                 <p className="text-xs leading-5 text-muted">当前屏幕已使用宽屏布局。</p>
               )}
+            </Section>
+            <Section title="字号缩放">
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { value: 1, label: "标准" },
+                    { value: 1.15, label: "大" },
+                    { value: 1.3, label: "特大" },
+                  ] as const
+                ).map((option) => {
+                  const active = Math.abs((settings.fontScale ?? 1) - option.value) < 0.01;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => {
+                        onChange({ fontScale: option.value });
+                        logAudit("settings", "调整界面字号", "info", option.label);
+                      }}
+                      className={clsx(
+                        "h-10 rounded-xl border text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+                        active
+                          ? "border-accent bg-accent-soft text-accent"
+                          : "border-line bg-surface text-muted hover:text-ink",
+                      )}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="mt-2 text-[11px] leading-5 text-faint">
+                调整应用界面文字大小，立即生效，不会改变会话与导出内容。
+              </p>
+            </Section>
+            <Section title="隐私模式">
+              <div className="flex items-center justify-between gap-3 rounded-2xl border border-line bg-surface px-3.5 py-3">
+                <div className="min-w-0">
+                  <p className="flex items-center gap-1.5 text-[13px] font-medium text-ink">
+                    <EyeOff className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                    隐藏会话标题
+                  </p>
+                  <p className="mt-1 text-[11px] leading-5 text-muted">
+                开启后，侧栏与顶部栏中的会话标题只显示占位文字，适合在公共场合浏览；输入与模型调用不受影响。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(settings.privacyMode)}
+                  onClick={() => {
+                    const next = !settings.privacyMode;
+                    onChange({ privacyMode: next });
+                    logAudit("privacy", next ? "开启隐私模式" : "关闭隐私模式", "info");
+                  }}
+                  className={clsx(
+                    "relative h-6 w-11 shrink-0 rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+                    settings.privacyMode ? "bg-accent" : "bg-line",
+                  )}
+                  aria-label="切换隐私模式"
+                >
+                  <span
+                    className={clsx(
+                      "absolute top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition",
+                      settings.privacyMode ? "left-[22px]" : "left-0.5",
+                    )}
+                  />
+                </button>
+              </div>
             </Section>
           </>
         ) : null}
@@ -1509,6 +1789,94 @@ export function SettingsPage({
                 ) : null}
               </div>
             </Section>
+            <Section title="权限与隐私审计">
+              <div className="space-y-3 rounded-2xl border border-line bg-surface px-3.5 py-3">
+                <p className="text-xs leading-5 text-muted">
+                  记录最近的目录授权、文件读写确认、备份、更新与隐私设置操作，最多保留 200 条；仅保存在本机，可随时导出或清空。
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={auditBusy}
+                    onClick={() => void handleExportAudit()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3 py-2 text-xs font-medium text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                    导出审计日志
+                  </button>
+                  <button
+                    type="button"
+                    disabled={auditBusy || auditEntries.length === 0}
+                    onClick={handleClearAudit}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-line px-3 py-2 text-xs font-medium text-ink transition hover:bg-black/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-white/[0.06]"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    清空记录
+                  </button>
+                  <button
+                    type="button"
+                    disabled={auditBusy || !onRevokeAllAuthorizations}
+                    onClick={() => void handleRevokeAll()}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-danger/30 px-3 py-2 text-xs font-medium text-danger transition hover:bg-danger/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <ShieldOff className="h-3.5 w-3.5" aria-hidden="true" />
+                    撤销全部授权
+                  </button>
+                </div>
+                {auditNotice ? (
+                  <p className="break-words text-[11px] leading-5 text-muted" role="status">
+                    {auditNotice}
+                  </p>
+                ) : null}
+                {auditEntries.length === 0 ? (
+                  <p className="text-[11px] leading-5 text-faint">还没有权限与隐私相关记录。</p>
+                ) : (
+                  <ul className="space-y-1.5">
+                    {auditEntries.slice(0, 12).map((entry) => (
+                      <li
+                        key={entry.id}
+                        className="rounded-xl border border-line/70 bg-canvas px-3 py-2 text-[11px] leading-5"
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={clsx(
+                              "rounded-md px-1.5 py-0.5 text-[10px] font-medium",
+                              entry.outcome === "denied" || entry.outcome === "error"
+                                ? "bg-danger/10 text-danger"
+                                : entry.outcome === "allowed"
+                                  ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                                  : "bg-accent-soft text-accent",
+                            )}
+                          >
+                            {entry.outcome === "allowed"
+                              ? "已允许"
+                              : entry.outcome === "denied"
+                                ? "已拒绝"
+                                : entry.outcome === "error"
+                                  ? "出错"
+                                  : "信息"}
+                          </span>
+                          <span className="font-medium text-ink">
+                            {AUDIT_KIND_LABELS[entry.kind] ?? entry.kind} · {entry.action}
+                          </span>
+                          <span className="ml-auto text-faint">
+                            {new Date(entry.at).toLocaleString("zh-CN", { hour12: false })}
+                          </span>
+                        </div>
+                        {entry.detail ? (
+                          <p className="mt-1 break-words text-muted">{entry.detail}</p>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {auditEntries.length > 12 ? (
+                  <p className="text-[11px] text-faint">
+                    仅显示最近 12 条；导出审计日志可查看全部 {auditEntries.length} 条记录。
+                  </p>
+                ) : null}
+              </div>
+            </Section>
           </>
         ) : null}
 
@@ -1636,26 +2004,105 @@ export function SettingsPage({
             {updateInfo && updateAvailable ? (
               <section className="rounded-2xl border border-accent/30 bg-accent-soft/60 px-3.5 py-3">
                 <h3 className="text-sm font-medium text-ink">发现新版本 v{updateInfo.version}</h3>
+                <div className="mt-1.5 space-y-1 text-[11px] leading-5 text-muted">
+                  {updateInfo.fileName ? <p>安装包：{updateInfo.fileName}</p> : null}
+                  {typeof updateInfo.size === "number" && updateInfo.size > 0 ? (
+                    <p>大小：{formatByteSize(updateInfo.size)}</p>
+                  ) : null}
+                  {updateInfo.sha256 ? (
+                    <p className="break-all">
+                      SHA-256：{updateInfo.sha256.slice(0, 16)}…{updateInfo.sha256.slice(-12)}
+                    </p>
+                  ) : (
+                    <p className="text-amber-700 dark:text-amber-300">
+                      此更新源未提供 SHA-256 校验值，应用内直接安装已禁用，请手动下载并自行核对文件。
+                    </p>
+                  )}
+                </div>
                 {updateInfo.notes ? (
                   <p className="mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-[11px] leading-5 text-muted">
                     {updateInfo.notes}
                   </p>
                 ) : null}
-                {updateInfo.url ? (
-                  <a
-                    href={updateInfo.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-accent px-3 py-2 text-xs font-medium text-white transition hover:brightness-110"
-                  >
-                    前往下载
-                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                  </a>
+                {updateProgress && (updateDownloading || updateProgress.phase === "verifying") ? (
+                  <div className="mt-3 space-y-1.5">
+                    <p className="text-[11px] leading-5 text-muted" role="status">
+                      {formatUpdateProgress(updateProgress)}
+                    </p>
+                    <div className="h-1.5 overflow-hidden rounded-full bg-black/10 dark:bg-white/15">
+                      <div
+                        className="h-full rounded-full bg-accent transition-[width]"
+                        style={{
+                          width: `${
+                            updateProgress.phase === "verifying"
+                              ? 100
+                              : Math.max(0, Math.min(100, updateProgress.percent ?? 0))
+                          }%`,
+                        }}
+                      />
+                    </div>
+                  </div>
                 ) : null}
+                {updateNotice ? (
+                  <p className="mt-2 flex items-start gap-1.5 break-words text-[11px] leading-5 text-emerald-700 dark:text-emerald-400" role="status">
+                    <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    {updateNotice}
+                  </p>
+                ) : null}
+                {updateError ? (
+                  <p className="mt-2 flex items-start gap-1.5 break-words text-[11px] leading-5 text-danger" role="alert">
+                    <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    {updateError}
+                  </p>
+                ) : null}
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  {updateInfo.sha256 ? (
+                    updateFilePath ? (
+                      <button
+                        type="button"
+                        disabled={installingUpdate}
+                        onClick={() => void handleInstallUpdate()}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3 py-2 text-xs font-medium text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                        {installingUpdate ? "正在打开安装器…" : "安装更新"}
+                      </button>
+                    ) : updateDownloading ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleCancelUpdate()}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-line px-3 py-2 text-xs font-medium text-ink transition hover:bg-black/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/[0.06]"
+                      >
+                        <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                        取消下载
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void handleDownloadUpdate()}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3 py-2 text-xs font-medium text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      >
+                        <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                        下载并校验安装包
+                      </button>
+                    )
+                  ) : null}
+                  {updateInfo.url ? (
+                    <a
+                      href={updateInfo.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-line px-3 py-2 text-xs font-medium text-ink transition hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                    >
+                      {updateInfo.sha256 ? "前往下载页" : "手动下载"}
+                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                    </a>
+                  ) : null}
+                </div>
               </section>
             ) : null}
             <div className="rounded-2xl bg-surface px-3.5 py-3 text-[11px] leading-5 text-muted">
-              应用不会静默下载或自动安装更新。检查到新版本后，请手动打开下载链接下载新的 APK 并安装；覆盖安装通常不会清除本机会话和服务商配置。
+              应用不会静默下载或自动安装更新。下载会先校验 SHA-256；安装前仍需你在系统安装器中确认。覆盖安装通常不会清除本机会话和服务商配置。
             </div>
           </>
         ) : null}

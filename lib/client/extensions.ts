@@ -30,6 +30,8 @@ export interface InstalledPlugin extends PluginIndexEntry {
   installedAt: number;
   sizeOnDisk: number;
   previousVersion?: string;
+  local?: boolean;
+  localSha256?: string;
 }
 
 export interface PluginStorageInfo {
@@ -101,6 +103,7 @@ interface LumeExtensionsPlugin {
     version?: string;
   }): Promise<{ installed: InstalledPlugin }>;
   cancelInstall(options: { id: string }): Promise<{ cancelled: boolean }>;
+  installLocalPlugin(options: { fileName?: string; dataBase64: string }): Promise<{ installed: InstalledPlugin }>;
   listInstalled(): Promise<{ plugins: InstalledPlugin[] }>;
   uninstallPlugin(options: { id: string }): Promise<{ removed: boolean }>;
   rollbackPlugin(options: { id: string }): Promise<InstalledPlugin>;
@@ -129,6 +132,7 @@ export const LumeExtensions = registerPlugin<LumeExtensionsPlugin>("LumeExtensio
 const SOURCE_KEY = "lume.plugins.source.v1";
 const INDEX_CACHE_KEY = "lume.plugins.index-cache.v1";
 const INDEX_TOKEN_KEY = "plugin-index-token";
+const AUTO_UPDATE_KEY = "lume.plugins.auto-update.v1";
 
 interface CachedIndex {
   url: string;
@@ -192,6 +196,23 @@ export async function getPluginIndexToken(): Promise<string> {
 export async function setPluginIndexToken(token: string): Promise<void> {
   if (token.trim()) await setSecret(INDEX_TOKEN_KEY, token.trim());
   else await removeSecret(INDEX_TOKEN_KEY);
+}
+
+export function loadPluginAutoUpdate(): boolean {
+  try {
+    return window.localStorage.getItem(AUTO_UPDATE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function savePluginAutoUpdate(enabled: boolean): void {
+  try {
+    if (enabled) window.localStorage.setItem(AUTO_UPDATE_KEY, "1");
+    else window.localStorage.removeItem(AUTO_UPDATE_KEY);
+  } catch {
+    /* ignore */
+  }
 }
 
 export function describeExtensionError(error: unknown): string {

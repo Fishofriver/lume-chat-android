@@ -4,6 +4,7 @@ import { enrichChatMessages } from "@/lib/client/attachments";
 import { CLIENT_CONFIG } from "@/lib/client/config";
 import { adaptChatHistory } from "@/lib/client/history-adapt";
 import { LumeHttp, newRequestId, type NativeStreamResult } from "@/lib/client/http";
+import { friendlyNetworkError } from "@/lib/client/errors";
 import { resolveModelCapabilities } from "@/lib/client/model-capabilities";
 import { resolveChatProvider } from "@/lib/client/providers";
 import {
@@ -67,21 +68,7 @@ function findFrameBoundary(buffer: string): FrameBoundary | null {
 }
 
 function mapNetworkError(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error ?? "");
-  if (/timeout|timed out/i.test(message)) {
-    return "模型服务响应超时，请稍后重试。";
-  }
-  if (/SSL|Certificate|Handshake/i.test(message)) {
-    return "无法建立安全连接，请检查网络环境或证书。";
-  }
-  if (
-    /UnknownHost|ConnectException|Failed to connect|No route|Unable to resolve host|Network is unreachable/i.test(
-      message,
-    )
-  ) {
-    return "无法连接模型服务，请检查网络后重试。";
-  }
-  return "网络请求失败，请稍后重试。";
+  return friendlyNetworkError(error);
 }
 
 /**

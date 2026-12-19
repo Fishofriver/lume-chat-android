@@ -3,6 +3,7 @@ import { Capacitor } from "@capacitor/core";
 import { CLIENT_CONFIG } from "@/lib/client/config";
 import { LumeFiles, toMediaFile, type NativeMediaInfo } from "@/lib/client/files";
 import { LumeHttp, newRequestId, type NativeJsonResult } from "@/lib/client/http";
+import { friendlyHttpError, friendlyNetworkError } from "@/lib/client/errors";
 import { getStoredProvider, type StoredProvider } from "@/lib/client/providers";
 import {
   getMediaModelSpec,
@@ -344,19 +345,23 @@ function errorText(value: unknown): string {
 function throwUpstreamError(status: number, body: unknown): never {
   const detail = errorText(body);
   if (status === 401 || status === 403) {
-    throw new MediaError(502, "auth_error", `服务商鉴权失败${detail ? `：${detail}` : "。"}`);
+    throw new MediaError(502, "auth_error", friendlyHttpError(status, detail, "media"));
   }
   if (status === 429) {
-    throw new MediaError(429, "rate_limited", "服务商当前限流，请稍后重试。");
+    throw new MediaError(429, "rate_limited", friendlyHttpError(status, detail, "media"));
   }
   if (status === 400 || status === 404 || status === 422) {
     throw new MediaError(
       400,
       "provider_rejected",
-      detail || "服务商拒绝了本次请求，请检查提示词或参数。",
+      detail || friendlyHttpError(status, undefined, "media"),
     );
   }
-  throw new MediaError(502, "provider_unavailable", detail || "服务商暂时不可用，请稍后重试。");
+  throw new MediaError(
+    502,
+    "provider_unavailable",
+    detail || friendlyHttpError(status >= 500 ? status : 502, undefined, "media"),
+  );
 }
 
 function parseJsonText(text: string | undefined): unknown {
@@ -400,9 +405,9 @@ async function requestJson(
     if (signal?.aborted) throw new MediaError(499, "client_aborted", "请求已取消。");
     const message = error instanceof Error ? error.message : String(error ?? "");
     if (/timeout|timed out|InterruptedIOException/i.test(message)) {
-      throw new MediaError(504, "upstream_timeout", "服务商响应超时。");
+      throw new MediaError(504, "upstream_timeout", friendlyNetworkError(error));
     }
-    throw new MediaError(502, "network_error", "连接服务商失败。");
+    throw new MediaError(502, "network_error", friendlyNetworkError(error));
   } finally {
     signal?.removeEventListener("abort", cancel);
   }

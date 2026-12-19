@@ -1,5 +1,6 @@
 import { CLIENT_CONFIG } from "@/lib/client/config";
 import { LumeHttp } from "@/lib/client/http";
+import { friendlyHttpError, friendlyNetworkError } from "@/lib/client/errors";
 import { getSecret, removeSecret, setSecret } from "@/lib/client/secure-storage";
 import { newId } from "@/lib/client/storage";
 import { providerAuthHeaders, type ApiStyle } from "@/lib/client/upstream";
@@ -376,25 +377,25 @@ export async function fetchProviderModels(
         CLIENT_CONFIG.chatIdleTimeoutMs,
       ),
     });
-  } catch {
-    return { ok: false, message: "连接服务商失败，请检查接口地址和网络。" };
+  } catch (error) {
+    return { ok: false, message: friendlyNetworkError(error) };
   }
 
   if (!response.ok) {
     const status = response.status ?? 0;
     if (status === 401 || status === 403) {
-      return { ok: false, message: "API Key 无效，或这个账号没有读取模型列表的权限。" };
+      return { ok: false, message: friendlyHttpError(status, undefined, "models") };
     }
     if (status === 404) {
-      return { ok: false, message: "该接口不支持模型列表，请手动填写模型 ID。" };
+      return { ok: false, message: friendlyHttpError(status, undefined, "models") };
     }
     if (status === 429) {
-      return { ok: false, message: "服务商当前限流，请稍后再试。" };
+      return { ok: false, message: friendlyHttpError(status, undefined, "models") };
     }
     if (!status) {
-      return { ok: false, message: "连接服务商失败，请检查接口地址和网络。" };
+      return { ok: false, message: friendlyHttpError(0) };
     }
-    return { ok: false, message: `读取模型列表失败（HTTP ${status}）。` };
+    return { ok: false, message: friendlyHttpError(status, undefined, "models") };
   }
 
   try {

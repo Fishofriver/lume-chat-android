@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import {
   Boxes,
   CheckCircle2,
@@ -14,10 +14,14 @@ import {
   RotateCcw,
   ShieldCheck,
   Trash2,
+  Upload,
   XCircle,
 } from "lucide-react";
 
 import { FullScreenPage } from "@/components/FullScreenPage";
+import { logAudit, textToBase64 } from "@/lib/client/audit";
+import { buildDiagnosticReport } from "@/lib/client/diagnostics";
+import { LumeFiles } from "@/lib/client/files";
 import {
   DEFAULT_PLUGIN_SOURCE_URL,
   OFFICE_PLUGIN_ID,
@@ -29,7 +33,9 @@ import {
   formatByteSize,
   getPluginIndexToken,
   loadCachedPluginIndex,
+  loadPluginAutoUpdate,
   loadPluginSource,
+  savePluginAutoUpdate,
   savePluginSource,
   setPluginIndexToken,
   type InstalledPlugin,
@@ -75,6 +81,11 @@ export function PluginsPage({ onClose, zIndex }: PluginsPageProps) {
   const [probeResult, setProbeResult] = useState<RuntimeProbeResult | null>(null);
   const [officeProbeBusy, setOfficeProbeBusy] = useState(false);
   const [officeProbeResult, setOfficeProbeResult] = useState<OfficeProbeResult | null>(null);
+  const [autoUpdate, setAutoUpdate] = useState(false);
+  const [localInstallBusy, setLocalInstallBusy] = useState(false);
+  const [diagnosticsBusy, setDiagnosticsBusy] = useState(false);
+  const localZipRef = useRef<HTMLInputElement>(null);
+  const autoUpdateRef = useRef(false);
   const aliveRef = useRef(true);
 
   const refreshLocal = useCallback(async () => {
@@ -108,6 +119,7 @@ export function PluginsPage({ onClose, zIndex }: PluginsPageProps) {
       const now = Date.now();
       setFetchedAt(now);
       cachePluginIndex(url.trim(), plugins, now);
+      void runAutoUpdate(plugins, url.trim(), tokenValue);
     } catch (error) {
       if (aliveRef.current) setIndexError(describeExtensionError(error));
     } finally {
@@ -117,6 +129,7 @@ export function PluginsPage({ onClose, zIndex }: PluginsPageProps) {
 
   useEffect(() => {
     aliveRef.current = true;
+    setAutoUpdate(loadPluginAutoUpdate());
     const source = loadPluginSource().url;
     setSourceUrl(source);
     const cached = loadCachedPluginIndex(source);
@@ -210,36 +223,107 @@ export function PluginsPage({ onClose, zIndex }: PluginsPageProps) {
       return;
     }
     await loadIndex(url, token);
+    logAudit("plugin", "更新插件源", "info", url);
   }
 
-  async function handleInstall(id: string) {
-    const url = sourceUrl.trim() || DEFAULT_PLUGIN_SOURCE_URL;
+  async function handleInstall(
+    id: string,
+    options?: { url?: string; token?: string; silent?: boolean },
+  ) {
+    const url = options?.url ?? (sourceUrl.trim() || DEFAULT_PLUGIN_SOURCE_URL);
+    const tokenValue = options?.token ?? token;
     setBusyId(id);
     setActionError("");
-    setNotice("");
+    if (!options?.silent) setNotice("");
     setProbeResult(null);
     setOfficeProbeResult(null);
     try {
       const result = await LumeExtensions.installPlugin({
         id,
         indexUrl: url,
-        token: token.trim() || undefined,
+        token: tokenValue.trim() || undefined,
       });
       if (!aliveRef.current) return;
       setNotice(`${result.installed?.name || id} 已安装（v${result.installed?.version || ""}）`);
+      logAudit(
+        "plugin",
+        options?.silent ? "自动更新插件" : "安装插件",
+        "allowed",
+        `${result.installed?.name || id} v${result.installed?.version || ""}`,
+      );
       setProgressMap((prev) => ({ ...prev, [id]: undefined }));
       await refreshLocal();
     } catch (error) {
       if (aliveRef.current) setActionError(describeExtensionError(error));
+      logAudit(
+        "plugin",
+        options?.silent ? "自动更新插件" : "安装插件",
+        "error",
+        `${id}: ${describeExtensionError(error)}`,
+      );
       setProgressMap((prev) => ({ ...prev, [id]: undefined }));
     } finally {
       if (aliveRef.current) setBusyId(null);
     }
   }
 
+  async function runAutoUpdate(
+    plugins: PluginIndexEntry[],
+    url: string,
+    tokenValue: string,
+  ) {
+    if (!loadPluginAutoUpdate() || autoUpdateRef.current) return;
+    autoUpdateRef.current = true;
+    try {
+      const listed = await LumeExtensions.listInstalled();
+      const local = Array.isArray(listed.plugins) ? listed.plugins : [];
+      const abiInfo = await LumeExtensions.deviceAbi();
+      const abi = abiInfo.abi;
+      const runtimeInstalled = local.find((plugin) => plugin.id === RUNTIME_PLUGIN_ID);
+      const runtimeAvail = plugins.find(
+        (plugin) => plugin.id === RUNTIME_PLUGIN_ID && plugin.abi === abi,
+      );
+      if (
+        runtimeInstalled &&
+        runtimeAvail &&
+        comparePluginVersions(runtimeAvail.version, runtimeInstalled.version) > 0
+      ) {
+        await handleInstall(RUNTIME_PLUGIN_ID, { url, token: tokenValue, silent: true });
+      }
+      const afterRuntime = await LumeExtensions.listInstalled();
+      const localNow = Array.isArray(afterRuntime.plugins) ? afterRuntime.plugins : [];
+      const runtimeNow = localNow.find((plugin) => plugin.id === RUNTIME_PLUGIN_ID);
+      const officeInstalled = localNow.find((plugin) => plugin.id === OFFICE_PLUGIN_ID);
+      const officeAvail = plugins.find(
+        (plugin) => plugin.id === OFFICE_PLUGIN_ID && plugin.abi === abi,
+      );
+      if (
+        officeInstalled &&
+        officeAvail &&
+        comparePluginVersions(officeAvail.version, officeInstalled.version) > 0
+      ) {
+        const dep = (officeAvail.dependencies ?? []).find((item) =>
+          item.startsWith(RUNTIME_PLUGIN_ID),
+        );
+        const match = dep?.match(/>=\s*([0-9][0-9.]*)/);
+        const required = match ? match[1] : "";
+        if (required && (!runtimeNow || comparePluginVersions(runtimeNow.version, required) < 0)) {
+          logAudit("plugin", "自动更新插件", "denied", `${OFFICE_PLUGIN_ID} 依赖运行环境 >= ${required}`);
+        } else {
+          await handleInstall(OFFICE_PLUGIN_ID, { url, token: tokenValue, silent: true });
+        }
+      }
+    } catch (error) {
+      logAudit("plugin", "自动更新插件", "error", describeExtensionError(error));
+    } finally {
+      autoUpdateRef.current = false;
+    }
+  }
+
   async function handleCancel(id: string) {
     try {
       await LumeExtensions.cancelInstall({ id });
+      logAudit("plugin", "取消插件安装", "info", id);
     } catch (error) {
       setActionError(describeExtensionError(error));
     }
@@ -255,9 +339,11 @@ export function PluginsPage({ onClose, zIndex }: PluginsPageProps) {
       await LumeExtensions.uninstallPlugin({ id: plugin.id });
       if (!aliveRef.current) return;
       setNotice(`已卸载「${plugin.name}」`);
+      logAudit("plugin", "卸载插件", "allowed", `${plugin.name} v${plugin.version}`);
       await refreshLocal();
     } catch (error) {
       if (aliveRef.current) setActionError(describeExtensionError(error));
+      logAudit("plugin", "卸载插件", "error", `${plugin.name}: ${describeExtensionError(error)}`);
     }
   }
 
@@ -271,9 +357,11 @@ export function PluginsPage({ onClose, zIndex }: PluginsPageProps) {
       const result = await LumeExtensions.rollbackPlugin({ id: plugin.id });
       if (!aliveRef.current) return;
       setNotice(`已切换到 v${result.version}`);
+      logAudit("plugin", "回滚插件", "allowed", `${plugin.name} → v${result.version}`);
       await refreshLocal();
     } catch (error) {
       if (aliveRef.current) setActionError(describeExtensionError(error));
+      logAudit("plugin", "回滚插件", "error", `${plugin.name}: ${describeExtensionError(error)}`);
     }
   }
 
@@ -302,6 +390,114 @@ export function PluginsPage({ onClose, zIndex }: PluginsPageProps) {
       if (aliveRef.current) setActionError(describeExtensionError(error));
     } finally {
       if (aliveRef.current) setOfficeProbeBusy(false);
+    }
+  }
+
+  function handleToggleAutoUpdate(enabled: boolean) {
+    setAutoUpdate(enabled);
+    savePluginAutoUpdate(enabled);
+    logAudit("plugin", enabled ? "开启插件自动更新" : "关闭插件自动更新", "info");
+  }
+
+  async function handleLocalZipChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (!/\.zip$/i.test(file.name)) {
+      setActionError("请选择 .zip 格式的本地插件包。");
+      return;
+    }
+    if (file.size > 600 * 1024 * 1024) {
+      setActionError("本地插件包超过 600 MB，无法安装。");
+      return;
+    }
+    setLocalInstallBusy(true);
+    setActionError("");
+    setNotice("");
+    try {
+      const dataBase64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ""));
+        reader.onerror = () => reject(new Error("读取本地插件包失败。"));
+        reader.readAsDataURL(file);
+      });
+      const result = await LumeExtensions.installLocalPlugin({
+        fileName: file.name,
+        dataBase64,
+      });
+      if (!aliveRef.current) return;
+      setNotice(
+        `已安装本地插件「${result.installed?.name || ""}」v${result.installed?.version || ""}`,
+      );
+      logAudit(
+        "plugin",
+        "安装本地插件包",
+        "allowed",
+        `${file.name} → ${result.installed?.id || ""} v${result.installed?.version || ""}`,
+      );
+      await refreshLocal();
+    } catch (error) {
+      const message = describeExtensionError(error);
+      if (aliveRef.current) setActionError(message);
+      logAudit("plugin", "安装本地插件包", "error", `${file.name}: ${message}`);
+    } finally {
+      if (aliveRef.current) setLocalInstallBusy(false);
+    }
+  }
+
+  async function handleExportPluginDiagnostics() {
+    setDiagnosticsBusy(true);
+    setActionError("");
+    try {
+      const now = new Date();
+      const pad = (value: number) => String(value).padStart(2, "0");
+      const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+      const snapshot = [
+        buildDiagnosticReport(),
+        "",
+        "插件诊断快照",
+        `导出时间: ${now.toISOString()}`,
+        `插件源: ${sourceUrl.trim() || DEFAULT_PLUGIN_SOURCE_URL}`,
+        `自动更新: ${autoUpdate ? "开启" : "关闭"}`,
+        `设备架构: ${deviceAbi || "未知"}`,
+        `插件占用: ${storage ? formatByteSize(storage.pluginsBytes) : "未知"}`,
+        `可用空间: ${storage ? formatByteSize(storage.freeBytes) : "未知"}`,
+        `应用版本: ${storage?.appVersion || "未知"}`,
+        `索引条目: ${indexPlugins.length}`,
+        `索引错误: ${indexError || "无"}`,
+        `最近错误: ${actionError || "无"}`,
+        "",
+        "已安装插件:",
+        ...(installed.length > 0
+          ? installed.map(
+              (plugin) =>
+                `- ${plugin.id} v${plugin.version} (${plugin.abi || "?"}) ${formatByteSize(plugin.sizeOnDisk)}${plugin.previousVersion ? ` previous=v${plugin.previousVersion}` : ""}${plugin.local ? ` local sha256=${plugin.localSha256 || ""}` : ""}`,
+            )
+          : ["- 无"]),
+        "",
+        "索引中的安装包:",
+        ...(indexPlugins.length > 0
+          ? indexPlugins.map(
+              (plugin) =>
+                `- ${plugin.id} v${plugin.version} (${plugin.abi}) ${formatByteSize(plugin.size)}`,
+            )
+          : ["- 无"]),
+      ].join("\n");
+      const displayName = `lume-plugins-${stamp}.txt`;
+      await LumeFiles.saveBase64ToDownloads({
+        base64: textToBase64(snapshot),
+        displayName,
+        mime: "text/plain",
+      });
+      if (!aliveRef.current) return;
+      setNotice(`已导出插件诊断：${displayName}`);
+      logAudit("plugin", "导出插件诊断", "allowed", displayName);
+    } catch (error) {
+      const message = describeExtensionError(error);
+      if (aliveRef.current) setActionError(message);
+      logAudit("plugin", "导出插件诊断", "error", message);
+    } finally {
+      if (aliveRef.current) setDiagnosticsBusy(false);
     }
   }
 
@@ -393,6 +589,70 @@ export function PluginsPage({ onClose, zIndex }: PluginsPageProps) {
               {indexError}
             </p>
           ) : null}
+        </section>
+
+        <section className="mb-4 rounded-2xl border border-line/70 bg-surface px-4 py-4 shadow-sm">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-ink">自动更新与本地安装</div>
+              <p className="mt-1 text-[11px] leading-4 text-faint">
+                开启后，加载插件索引时会自动安装已安装插件的新版本；安装前仍会校验包签名与哈希。本地插件包需包含合法的
+                plugin.json 与 rootfs.tar.gz，请只安装可信来源的文件。
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoUpdate}
+              aria-label="自动更新插件"
+              onClick={() => handleToggleAutoUpdate(!autoUpdate)}
+              className={`relative mt-0.5 inline-flex h-6 w-11 shrink-0 items-center rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                autoUpdate ? "bg-accent" : "bg-black/15 dark:bg-white/20"
+              }`}
+            >
+              <span
+                className={`h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                  autoUpdate ? "translate-x-5" : "translate-x-0.5"
+                }`}
+              />
+            </button>
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <input
+              ref={localZipRef}
+              id="lume-local-plugin-file"
+              type="file"
+              accept=".zip,application/zip"
+              className="hidden"
+              onChange={(event) => void handleLocalZipChange(event)}
+            />
+            <button
+              type="button"
+              onClick={() => localZipRef.current?.click()}
+              disabled={localInstallBusy || Boolean(busyId)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-line px-3 py-1.5 text-xs font-medium text-ink transition hover:bg-black/5 disabled:opacity-50 dark:hover:bg-white/[0.07]"
+            >
+              {localInstallBusy ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              {localInstallBusy ? "正在安装…" : "选择本地插件包（.zip）"}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleExportPluginDiagnostics()}
+              disabled={diagnosticsBusy}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-line px-3 py-1.5 text-xs font-medium text-ink transition hover:bg-black/5 disabled:opacity-50 dark:hover:bg-white/[0.07]"
+            >
+              {diagnosticsBusy ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              {diagnosticsBusy ? "正在导出…" : "导出插件诊断"}
+            </button>
+          </div>
         </section>
 
         <section className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-2xl border border-line/70 bg-surface/70 px-4 py-2.5 text-[11px] text-muted">
