@@ -1228,7 +1228,7 @@ export function SettingsPage({
                   <label htmlFor="settings-temperature" className="text-sm font-medium text-ink">
                     温度
                   </label>
-                  <div className="flex items-center gap-2">
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={() => onChange({ temperature: undefined })}
@@ -1520,14 +1520,14 @@ export function SettingsPage({
                             onClearMediaLibrary();
                           }
                         }}
-                        className="h-8 rounded-lg border border-line px-2.5 text-[11px] font-medium text-danger transition hover:bg-danger/10"
+                        className="h-8 shrink-0 whitespace-nowrap rounded-lg border border-line px-2.5 text-[11px] font-medium text-danger transition hover:bg-danger/10"
                       >
                         清空媒体库
                       </button>
                     ) : null}
                   </div>
                 </div>
-                <div className="mt-2.5 flex items-center gap-1.5">
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
                   {(
                     [
                       ["all", `全部 ${mediaLibrary.length}`],
