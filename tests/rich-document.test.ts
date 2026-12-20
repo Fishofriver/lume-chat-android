@@ -68,6 +68,20 @@ describe("rich document schema", () => {
     ).toThrow(/formula/);
   });
 
+  it("accepts writer formula blocks for LibreOffice composition", () => {
+    const spec = normalizeRichDocumentSpec({
+      kind: "writer",
+      blocks: [
+        { type: "formula", formula: "\\mathcal{E}=\\frac{\\mu_0 I v}{2\\pi}\\ln\\frac{a+b}{a}" },
+      ],
+    });
+    const blocks = spec.blocks as Record<string, unknown>[];
+    expect(blocks[0]).toMatchObject({
+      type: "formula",
+      formula: "\\mathcal{E}=\\frac{\\mu_0 I v}{2\\pi}\\ln\\frac{a+b}{a}",
+    });
+  });
+
   it("folds paragraph/heading text styles into runs", () => {
     const spec = normalizeRichDocumentSpec({
       kind: "writer",

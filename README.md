@@ -4,7 +4,7 @@ Lume 是一个 **本地优先、支持多服务商的大模型聊天、生图和
 
 本仓库是原 Lume Chat 的 Android 独立运行改造版：界面使用 Capacitor 打包进 APK，手机直接访问你配置的模型服务商，不再需要自托管服务器、Node 服务或浏览器 PWA。模型接口地址、API Key 和模型列表都由你在应用内自行配置。
 
-> **v1.1.0 已发布（2026-12-19）**：已按阶段完成并发布。包含统一风格模型/参数选择器与推理强度、手势与返回层级优化、首次启动引导与附件分类、模型能力识别/手动覆盖与诊断日志导出、IndexedDB 会话存储、上下文占用与摘要压缩、备份导入导出、会话搜索/置顶/标签/批量管理、继续生成与分支、自动重试与备用模型、长对话可变高度虚拟列表、对话级多技能选择/多技能叠加/「总结为技能」与 `save_skill` 工具，文档自定义排版（标题/正文对齐、字体与字号）与导出预览、文件中心、PDF/Office/文本/音视频原生预览和缓存清理，基于 LibreOffice UNO 的富文档生成（彩色文字/高亮/粗斜体/下划线/删除线/上下标/公式/表格/图片/页眉页脚页码/目录），以及应用内更新下载与校验安装引导、权限与隐私审计日志、隐私模式、字号缩放、系统分享文本与桌面快捷方式、本地插件包安装/插件自动更新/插件诊断导出和更友好的网络错误提示。完整变更、已知限制与回归清单见 [CHANGELOG.md](CHANGELOG.md) 与 [docs/REGRESSION-v1.1.0.md](docs/REGRESSION-v1.1.0.md)。
+> **v1.1.1（2026-12-20，待用户验收发布）**：在 v1.1.0 基础上修复初始页裁切与建议卡片、图片理解路由与视觉回退、长思考/长回复上限与自动续写、生图/生视频提示词确认与多轮修改（两者开关独立并分别与设置页同步）、插件启用/停用开关；版本号升至 1.1.1（versionCode 6）。完整变更、已知限制见 [CHANGELOG.md](CHANGELOG.md)，验收记录见 [docs/REGRESSION-v1.1.1.md](docs/REGRESSION-v1.1.1.md)；已发布版本说明见 [docs/REGRESSION-v1.1.0.md](docs/REGRESSION-v1.1.0.md)。
 
 > 详细操作见 **[使用教程（USAGE.md）](./USAGE.md)**。
 >
@@ -13,7 +13,7 @@ Lume 是一个 **本地优先、支持多服务商的大模型聊天、生图和
 
 ---
 
-## 下载 APK（v1.1.0）
+## 下载 APK（v1.1.0；v1.1.1 待验收发布）
 
 - 直接下载：[Lume-Chat-v1.1.0.apk](https://github.com/Fishofriver/lume-chat-android/releases/download/v1.1.0/Lume-Chat-v1.1.0.apk)
 - 发布页面：[v1.1.0 Release](https://github.com/Fishofriver/lume-chat-android/releases/tag/v1.1.0)
