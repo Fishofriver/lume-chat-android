@@ -154,7 +154,7 @@ export function buildUpstreamBody(
   messages: UpstreamMessage[],
   systemPrompt: string,
   temperature: number,
-  maxOutputTokens: number,
+  maxOutputTokens?: number,
   tools: UpstreamTool[] = [],
   reasoningEffort: ReasoningEffort = "auto",
 ): Record<string, unknown> {
@@ -167,9 +167,18 @@ export function buildUpstreamBody(
           ? 8192
           : 4096
       : 0;
+    // Anthropic Messages requires max_tokens. Leave room for thinking without
+    // imposing a small fixed app-wide cap; if this still hits the provider
+    // limit, the chat layer automatically continues from the partial output.
+    const requiredMaxTokens =
+      typeof maxOutputTokens === "number" && maxOutputTokens > 0
+        ? maxOutputTokens
+        : budget > 0
+          ? budget + 1024
+          : 8192;
     return {
       model,
-      max_tokens: budget > 0 ? Math.max(maxOutputTokens, budget + 1024) : maxOutputTokens,
+      max_tokens: budget > 0 ? Math.max(requiredMaxTokens, budget + 1024) : requiredMaxTokens,
       ...(systemPrompt ? { system: systemPrompt } : {}),
       messages: normalizeAnthropicMessages(messages),
       ...(tools.length
@@ -206,7 +215,9 @@ export function buildUpstreamBody(
       ...(effort ? { reasoning: { effort } } : {}),
       stream: true,
       ...(effort ? {} : { temperature }),
-      max_output_tokens: maxOutputTokens,
+      ...(typeof maxOutputTokens === "number" && maxOutputTokens > 0
+        ? { max_output_tokens: maxOutputTokens }
+        : {}),
     };
   }
   return {
@@ -253,7 +264,11 @@ export function buildUpstreamBody(
     ...(effort ? { reasoning_effort: effort } : {}),
     stream: true,
     ...(effort ? {} : { temperature }),
-    max_tokens: maxOutputTokens,
+    // Let OpenAI-compatible providers use their own default/limit. The chat
+    // layer continues automatically whenever finish_reason is "length".
+    ...(typeof maxOutputTokens === "number" && maxOutputTokens > 0
+      ? { max_tokens: maxOutputTokens }
+      : {}),
   };
 }
 
@@ -272,6 +287,7 @@ export interface UpstreamDelta {
   reasoning: string;
   done: boolean;
   error: string;
+  finishReason?: string;
   toolCalls?: UpstreamToolDelta[];
 }
 
@@ -405,6 +421,21 @@ export function parseUpstreamDelta(value: unknown, style: ApiStyle): UpstreamDel
     if (obj.type === "message_stop") {
       return { text: "", reasoning: "", done: true, error: "" };
     }
+    if (obj.type === "message_delta") {
+      const delta = obj.delta;
+      if (delta && typeof delta === "object") {
+        const stopReason = (delta as Record<string, unknown>).stop_reason;
+        if (typeof stopReason === "string") {
+          return {
+            text: "",
+            reasoning: "",
+            done: false,
+            error: "",
+            finishReason: stopReason === "max_tokens" ? "length" : stopReason,
+          };
+        }
+      }
+    }
     return emptyDelta();
   }
 
@@ -489,6 +520,15 @@ export function parseUpstreamDelta(value: unknown, style: ApiStyle): UpstreamDel
     if (obj.type === "response.completed") {
       return { text: "", reasoning: "", done: true, error: "" };
     }
+    if (obj.type === "response.incomplete") {
+      return {
+        text: "",
+        reasoning: "",
+        done: true,
+        error: "",
+        finishReason: "length",
+      };
+    }
     return emptyDelta();
   }
 
@@ -557,6 +597,9 @@ export function parseUpstreamDelta(value: unknown, style: ApiStyle): UpstreamDel
     done: false,
     error: "",
     toolCalls,
+    ...(typeof choice.finish_reason === "string"
+      ? { finishReason: choice.finish_reason }
+      : {}),
   };
 }
 

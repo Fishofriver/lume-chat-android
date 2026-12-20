@@ -30,6 +30,7 @@ export interface InstalledPlugin extends PluginIndexEntry {
   installedAt: number;
   sizeOnDisk: number;
   previousVersion?: string;
+  enabled?: boolean;
   local?: boolean;
   localSha256?: string;
 }
@@ -106,6 +107,7 @@ interface LumeExtensionsPlugin {
   installLocalPlugin(options: { fileName?: string; dataBase64: string }): Promise<{ installed: InstalledPlugin }>;
   pickLocalPlugin(): Promise<{ installed: InstalledPlugin }>;
   listInstalled(): Promise<{ plugins: InstalledPlugin[] }>;
+  setPluginEnabled(options: { id: string; enabled: boolean }): Promise<InstalledPlugin>;
   uninstallPlugin(options: { id: string }): Promise<{ removed: boolean }>;
   rollbackPlugin(options: { id: string }): Promise<InstalledPlugin>;
   getStorageInfo(): Promise<PluginStorageInfo>;
@@ -248,4 +250,19 @@ export function comparePluginVersions(left: string, right: string): number {
   if (Boolean(pa.suffix) !== Boolean(pb.suffix)) return pa.suffix ? -1 : 1;
   if (pa.suffix && pb.suffix) return pa.suffix < pb.suffix ? -1 : pa.suffix > pb.suffix ? 1 : 0;
   return 0;
+}
+
+export function isPluginActive(
+  plugin: { enabled?: boolean } | null | undefined,
+): boolean {
+  return Boolean(plugin && plugin.enabled !== false);
+}
+
+export async function isPluginReady(id: string): Promise<boolean> {
+  try {
+    const { plugins } = await LumeExtensions.listInstalled();
+    return isPluginActive(plugins.find((plugin) => plugin.id === id));
+  } catch {
+    return false;
+  }
 }

@@ -9,6 +9,7 @@ import {
   describeExtensionError,
   formatByteSize,
   getPluginIndexToken,
+  isPluginActive,
   loadCachedPluginIndex,
   loadPluginSource,
   savePluginSource,
@@ -37,6 +38,14 @@ describe("extension version and size helpers", () => {
     expect(formatByteSize(2 * 1024 * 1024 * 1024)).toBe("2.00 GB");
     expect(describeExtensionError(new Error("Error: boom"))).toBe("boom");
     expect(describeExtensionError("")).toBe("操作失败");
+  });
+
+  it("treats missing or disabled plugin flags correctly", () => {
+    expect(isPluginActive(null)).toBe(false);
+    expect(isPluginActive(undefined)).toBe(false);
+    expect(isPluginActive({})).toBe(true);
+    expect(isPluginActive({ enabled: true })).toBe(true);
+    expect(isPluginActive({ enabled: false })).toBe(false);
   });
 });
 

@@ -1,4 +1,9 @@
-import { LumeExtensions } from "@/lib/client/extensions";
+import {
+  LumeExtensions,
+  OFFICE_PLUGIN_ID,
+  RUNTIME_PLUGIN_ID,
+  isPluginReady,
+} from "@/lib/client/extensions";
 import type { ExportFormat, RenderedExport } from "@/lib/client/export";
 
 export const RICH_COMPOSE_FORMATS = ["docx", "pdf", "xlsx", "csv"] as const;
@@ -360,6 +365,12 @@ export async function composeRichDocument(options: {
   title?: string;
   spec: unknown;
 }): Promise<RenderedExport> {
+  if (!(await isPluginReady(OFFICE_PLUGIN_ID))) {
+    fail("办公文件插件已停用，请在「插件」页启用后再试。");
+  }
+  if (!(await isPluginReady(RUNTIME_PLUGIN_ID))) {
+    fail("虚拟运行环境未安装或已停用，请先在「插件」页安装并启用。");
+  }
   const spec = normalizeRichDocumentSpec(options.spec);
   if (options.title && !spec.title) spec.title = options.title;
   if (options.format === "xlsx" || options.format === "csv") {

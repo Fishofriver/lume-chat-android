@@ -335,6 +335,8 @@ export default function ChatApp() {
     [conversations, activeId],
   );
   const activeMessages = activeConversation?.messages ?? [];
+  const hasMessagesRef = useRef(false);
+  hasMessagesRef.current = activeMessages.length > 0;
   const activeTurns = activeConversation?.turns ?? [];
   const activeDraft = drafts[activeId] ?? "";
   const activeAttachments = pendingAttachments[activeId] ?? [];
@@ -803,15 +805,17 @@ export default function ChatApp() {
     if (activeId) {
       nearBottomRef.current = true;
       setNearBottom(true);
+      const element = scrollRef.current;
+      if (element) element.scrollTop = 0;
     }
   }, [activeId]);
 
   useEffect(() => {
-    if (nearBottom) nearBottomRef.current = true;
     if (!nearBottomRef.current) return;
     const element = scrollRef.current;
-    if (element) element.scrollTop = element.scrollHeight;
-  }, [activeMessages, activeId, nearBottom]);
+    if (!element || !hasMessagesRef.current) return;
+    element.scrollTop = element.scrollHeight;
+  }, [activeMessages, activeId]);
 
   // Messages grow as text streams in, and images/fonts can settle after the
   // initial paint. Follow the content height while the user is at the bottom
@@ -823,6 +827,7 @@ export default function ChatApp() {
     if (!element || !content) return;
     const stick = () => {
       if (!nearBottomRef.current) return;
+      if (!hasMessagesRef.current) return;
       element.scrollTop = element.scrollHeight;
     };
     stick();
@@ -3382,7 +3387,7 @@ export default function ChatApp() {
           >
             <div
               ref={contentRef}
-              className={activeMessages.length > 0 ? "min-h-full" : "h-full"}
+              className="min-h-full"
             >
               {activeMessages.length > 0 ? (
                 <MessageList

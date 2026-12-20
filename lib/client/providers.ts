@@ -305,7 +305,6 @@ export function getModelsResponse(): ModelsResponse {
     configured: groups.length > 0,
     defaults: {
       temperature: CLIENT_CONFIG.defaultTemperature,
-      maxTokens: CLIENT_CONFIG.maxOutputTokens,
     },
     limits: {
       maxMessages: CLIENT_CONFIG.maxMessages,

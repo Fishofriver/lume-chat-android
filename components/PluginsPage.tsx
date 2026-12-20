@@ -32,6 +32,7 @@ import {
   describeExtensionError,
   formatByteSize,
   getPluginIndexToken,
+  isPluginActive,
   loadCachedPluginIndex,
   loadPluginAutoUpdate,
   loadPluginSource,
@@ -84,6 +85,7 @@ export function PluginsPage({ onClose, zIndex }: PluginsPageProps) {
   const [autoUpdate, setAutoUpdate] = useState(false);
   const [localInstallBusy, setLocalInstallBusy] = useState(false);
   const [diagnosticsBusy, setDiagnosticsBusy] = useState(false);
+  const [toggleBusyId, setToggleBusyId] = useState<string | null>(null);
   const autoUpdateRef = useRef(false);
   const aliveRef = useRef(true);
 
@@ -378,6 +380,39 @@ export function PluginsPage({ onClose, zIndex }: PluginsPageProps) {
     }
   }
 
+  async function handleToggleEnabled(plugin: InstalledPlugin, enabled: boolean) {
+    setToggleBusyId(plugin.id);
+    setActionError("");
+    setNotice("");
+    if (!enabled) {
+      if (plugin.id === RUNTIME_PLUGIN_ID) setProbeResult(null);
+      if (plugin.id === OFFICE_PLUGIN_ID) setOfficeProbeResult(null);
+    }
+    try {
+      const updated = await LumeExtensions.setPluginEnabled({ id: plugin.id, enabled });
+      if (!aliveRef.current) return;
+      setNotice(`${updated?.name || plugin.name} 已${enabled ? "启用" : "停用"}`);
+      logAudit(
+        "plugin",
+        enabled ? "启用插件" : "停用插件",
+        "allowed",
+        `${plugin.name} v${plugin.version}`,
+      );
+      await refreshLocal();
+    } catch (error) {
+      const message = describeExtensionError(error);
+      if (aliveRef.current) setActionError(message);
+      logAudit(
+        "plugin",
+        enabled ? "启用插件" : "停用插件",
+        "error",
+        `${plugin.name}: ${message}`,
+      );
+    } finally {
+      if (aliveRef.current) setToggleBusyId(null);
+    }
+  }
+
   async function handleProbeOffice() {
     setOfficeProbeBusy(true);
     setActionError("");
@@ -450,7 +485,7 @@ export function PluginsPage({ onClose, zIndex }: PluginsPageProps) {
         ...(installed.length > 0
           ? installed.map(
               (plugin) =>
-                `- ${plugin.id} v${plugin.version} (${plugin.abi || "?"}) ${formatByteSize(plugin.sizeOnDisk)}${plugin.previousVersion ? ` previous=v${plugin.previousVersion}` : ""}${plugin.local ? ` local sha256=${plugin.localSha256 || ""}` : ""}`,
+                 `- ${plugin.id} v${plugin.version} (${plugin.abi || "?"}) ${formatByteSize(plugin.sizeOnDisk)} ${plugin.enabled === false ? "disabled" : "enabled"}${plugin.previousVersion ? ` previous=v${plugin.previousVersion}` : ""}${plugin.local ? ` local sha256=${plugin.localSha256 || ""}` : ""}`,
             )
           : ["- 无"]),
         "",
@@ -484,6 +519,8 @@ export function PluginsPage({ onClose, zIndex }: PluginsPageProps) {
   const runtimeBusy = busyId === RUNTIME_PLUGIN_ID;
   const officeProgress = progressMap[OFFICE_PLUGIN_ID];
   const officeBusy = busyId === OFFICE_PLUGIN_ID;
+  const runtimeActive = isPluginActive(runtimeInstalled);
+  const officeActive = isPluginActive(officeInstalledPlugin);
 
   return (
     <FullScreenPage
@@ -672,6 +709,38 @@ export function PluginsPage({ onClose, zIndex }: PluginsPageProps) {
                       可更新到 v{runtimeAvailable?.version}
                     </span>
                   ) : null}
+                  {runtimeInstalled ? (
+                    <>
+                      {!runtimeActive ? (
+                        <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                          已停用
+                        </span>
+                      ) : null}
+                      <span className="ml-auto inline-flex items-center gap-1.5 text-[11px] text-muted">
+                        {toggleBusyId === RUNTIME_PLUGIN_ID ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : null}
+                        {runtimeActive ? "启用" : "停用"}
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={runtimeActive}
+                          aria-label="启用虚拟运行环境"
+                          disabled={toggleBusyId === RUNTIME_PLUGIN_ID}
+                          onClick={() => void handleToggleEnabled(runtimeInstalled, !runtimeActive)}
+                          className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 ${
+                            runtimeActive ? "bg-accent" : "bg-black/15 dark:bg-white/20"
+                          }`}
+                        >
+                          <span
+                            className={`h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                              runtimeActive ? "translate-x-[18px]" : "translate-x-0.5"
+                            }`}
+                          />
+                        </button>
+                      </span>
+                    </>
+                  ) : null}
                 </div>
                 <p className="mt-1.5 text-xs leading-5 text-muted">
                   PRoot + Ubuntu 24.04.5 LTS 最小运行环境，为办公文档转换等后续插件提供受控 Linux 运行时，不包含 LibreOffice，也不会向对话暴露终端或任意命令。
@@ -749,7 +818,8 @@ export function PluginsPage({ onClose, zIndex }: PluginsPageProps) {
                       <button
                         type="button"
                         onClick={() => void handleProbe()}
-                        disabled={probeBusy || Boolean(busyId)}
+                        disabled={probeBusy || Boolean(busyId) || !runtimeActive}
+                        title={!runtimeActive ? "请先启用虚拟运行环境" : undefined}
                         className="inline-flex items-center gap-1.5 rounded-xl border border-line px-3 py-1.5 text-xs font-medium text-ink transition hover:bg-black/5 disabled:opacity-50 dark:hover:bg-white/[0.07]"
                       >
                         {probeBusy ? (
@@ -847,9 +917,41 @@ export function PluginsPage({ onClose, zIndex }: PluginsPageProps) {
                       可更新到 v{officeAvailable?.version}
                     </span>
                   ) : null}
+                  {officeInstalledPlugin ? (
+                    <>
+                      {!officeActive ? (
+                        <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                          已停用
+                        </span>
+                      ) : null}
+                      <span className="ml-auto inline-flex items-center gap-1.5 text-[11px] text-muted">
+                        {toggleBusyId === OFFICE_PLUGIN_ID ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : null}
+                        {officeActive ? "启用" : "停用"}
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={officeActive}
+                          aria-label="启用办公文件插件"
+                          disabled={toggleBusyId === OFFICE_PLUGIN_ID}
+                          onClick={() => void handleToggleEnabled(officeInstalledPlugin, !officeActive)}
+                          className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 ${
+                            officeActive ? "bg-accent" : "bg-black/15 dark:bg-white/20"
+                          }`}
+                        >
+                          <span
+                            className={`h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                              officeActive ? "translate-x-[18px]" : "translate-x-0.5"
+                            }`}
+                          />
+                        </button>
+                      </span>
+                    </>
+                  ) : null}
                   <span
                     className={`rounded-full px-2 py-0.5 text-[10px] ${
-                      officeRuntimeCompatible
+                      officeRuntimeCompatible && runtimeActive
                         ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
                         : "bg-amber-500/10 text-amber-700 dark:text-amber-300"
                     }`}
@@ -857,9 +959,11 @@ export function PluginsPage({ onClose, zIndex }: PluginsPageProps) {
                     依赖：虚拟运行环境
                     {!runtimeInstalled
                       ? "未安装"
-                      : officeRuntimeCompatible
-                        ? `已安装 v${runtimeInstalled.version}`
-                        : `需要 >= ${officeRequiredRuntime}`}
+                      : !runtimeActive
+                        ? `已停用 v${runtimeInstalled.version}`
+                        : officeRuntimeCompatible
+                          ? `已安装 v${runtimeInstalled.version}`
+                          : `需要 >= ${officeRequiredRuntime}`}
                   </span>
                 </div>
                 <p className="mt-1.5 text-xs leading-5 text-muted">
@@ -924,8 +1028,8 @@ export function PluginsPage({ onClose, zIndex }: PluginsPageProps) {
                       {!officeInstalled || officeHasUpdate ? (
                         <button
                           type="button"
-                          onClick={() => void handleInstall(OFFICE_PLUGIN_ID)}
-                          disabled={Boolean(busyId) || !officeAvailable || indexLoading}
+                            onClick={() => void handleInstall(OFFICE_PLUGIN_ID)}
+                            disabled={Boolean(busyId) || !officeAvailable || indexLoading || !runtimeActive}
                           className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3 py-1.5 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-50"
                         >
                           {officeBusy ? (
@@ -939,8 +1043,8 @@ export function PluginsPage({ onClose, zIndex }: PluginsPageProps) {
                       ) : (
                         <button
                           type="button"
-                          onClick={() => void handleInstall(OFFICE_PLUGIN_ID)}
-                          disabled={Boolean(busyId) || !officeAvailable || indexLoading}
+                            onClick={() => void handleInstall(OFFICE_PLUGIN_ID)}
+                            disabled={Boolean(busyId) || !officeAvailable || indexLoading || !runtimeActive}
                           className="inline-flex items-center gap-1.5 rounded-xl border border-line px-3 py-1.5 text-xs font-medium text-ink transition hover:bg-black/5 disabled:opacity-50 dark:hover:bg-white/[0.07]"
                         >
                           <Download className="h-3.5 w-3.5" aria-hidden="true" />
@@ -962,7 +1066,8 @@ export function PluginsPage({ onClose, zIndex }: PluginsPageProps) {
                           <button
                             type="button"
                             onClick={() => void handleProbeOffice()}
-                            disabled={officeProbeBusy || Boolean(busyId)}
+                            disabled={officeProbeBusy || Boolean(busyId) || !officeActive || !runtimeActive}
+                            title={!officeActive || !runtimeActive ? "请先启用办公文件插件与虚拟运行环境" : undefined}
                             className="inline-flex items-center gap-1.5 rounded-xl border border-line px-3 py-1.5 text-xs font-medium text-ink transition hover:bg-black/5 disabled:opacity-50 dark:hover:bg-white/[0.07]"
                           >
                             {officeProbeBusy ? (

@@ -299,4 +299,112 @@ describe("streamChat streaming", () => {
     expect(result).toMatchObject({ ok: false, error: "模型服务返回错误，请稍后重试。" });
     expect(removeListener).toHaveBeenCalled();
   });
+
+  it("retries an image message once with a text description when the vision model rejects it", async () => {
+    mockHttp.postStream
+      .mockResolvedValueOnce({ ok: false, status: 400 })
+      .mockResolvedValueOnce({ ok: true });
+    const result = await streamChat(
+      request({
+        model: "deepseek-v4.1-flash",
+        messages: [
+          {
+            role: "user",
+            content: "这个画面是什么",
+            attachments: [{ id: "up-1.png", name: "1000l54l60.png" }],
+          },
+        ],
+      }),
+      { onDelta: vi.fn() },
+    );
+    expect(result).toMatchObject({ ok: true });
+    expect(enrichChatMessages).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(enrichChatMessages).mock.calls[0]?.[1]).toMatchObject({
+      model: "deepseek-v4.1-flash",
+      vision: true,
+    });
+    expect(vi.mocked(enrichChatMessages).mock.calls[1]?.[1]).toMatchObject({
+      model: "deepseek-v4.1-flash",
+      vision: false,
+    });
+  });
+
+  it("does not retry text-only requests when the provider returns 400", async () => {
+    mockHttp.postStream.mockResolvedValueOnce({ ok: false, status: 400 });
+    const result = await streamChat(
+      request({ model: "deepseek-v4.1-flash" }),
+      { onDelta: vi.fn() },
+    );
+    expect(result).toMatchObject({ ok: false, status: 400 });
+    expect(enrichChatMessages).toHaveBeenCalledTimes(1);
+    expect(mockHttp.postStream).toHaveBeenCalledTimes(1);
+  });
+
+  it("continues automatically when reasoning exhausts the first reply and sends no fixed max_tokens", async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    let round = 0;
+    mockHttp.postStream.mockImplementation(async (options: { body: string }) => {
+      sent.push(JSON.parse(options.body));
+      round += 1;
+      emit?.({
+        requestId: "chat-test",
+        text:
+          round === 1
+            ? 'data: {"choices":[{"delta":{"reasoning_content":"先想一想"},"finish_reason":null}]}\n\n' +
+              'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n' +
+              "data: [DONE]\n\n"
+            : 'data: {"choices":[{"delta":{"content":"最终回答"},"finish_reason":null}]}\n\n' +
+              'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n' +
+              "data: [DONE]\n\n",
+      });
+      return { ok: true };
+    });
+    const onDelta = vi.fn();
+    const onReasoning = vi.fn();
+    const result = await streamChat(
+      request({ model: "deepseek-v4.1-flash" }),
+      { onDelta, onReasoning },
+    );
+    expect(result).toMatchObject({ ok: true });
+    expect(mockHttp.postStream).toHaveBeenCalledTimes(2);
+    expect(sent[0].max_tokens).toBeUndefined();
+    expect(JSON.stringify(sent[1].messages)).toContain("继续思考");
+    expect(onDelta).toHaveBeenCalledWith("最终回答");
+    expect(onReasoning).toHaveBeenCalledWith("先想一想");
+  });
+
+  it("continues from the partial answer when the answer itself hits the output limit", async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    let round = 0;
+    mockHttp.postStream.mockImplementation(async (options: { body: string }) => {
+      sent.push(JSON.parse(options.body));
+      round += 1;
+      emit?.({
+        requestId: "chat-test",
+        text:
+          round === 1
+            ? 'data: {"choices":[{"delta":{"content":"前半段"},"finish_reason":null}]}\n\n' +
+              'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n' +
+              "data: [DONE]\n\n"
+            : 'data: {"choices":[{"delta":{"content":"后半段"},"finish_reason":null}]}\n\n' +
+              'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n' +
+              "data: [DONE]\n\n",
+      });
+      return { ok: true };
+    });
+    const onDelta = vi.fn();
+    const result = await streamChat(
+      request({ model: "deepseek-v4.1-flash" }),
+      { onDelta },
+    );
+    expect(result).toMatchObject({ ok: true });
+    expect(mockHttp.postStream).toHaveBeenCalledTimes(2);
+    expect(sent[0].max_tokens).toBeUndefined();
+    expect(sent[1].messages).toContainEqual({
+      role: "assistant",
+      content: "前半段",
+    });
+    expect(JSON.stringify(sent[1].messages)).toContain("继续输出");
+    expect(onDelta.mock.calls.map((call) => call[0])).toEqual(["前半段", "后半段"]);
+  });
 });

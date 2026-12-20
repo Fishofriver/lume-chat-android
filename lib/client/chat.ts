@@ -34,7 +34,12 @@ export interface ChatRequest {
 }
 
 export type ChatStreamResult =
-  | { ok: true; timing: ChatTiming; toolCalls?: UpstreamToolCall[] }
+  | {
+      ok: true;
+      timing: ChatTiming;
+      toolCalls?: UpstreamToolCall[];
+      finishReason?: string;
+    }
   | {
       ok: false;
       error: string;
@@ -71,14 +76,178 @@ function mapNetworkError(error: unknown): string {
   return friendlyNetworkError(error);
 }
 
+const IMAGE_EXTENSIONS = /\.(?:png|jpe?g|webp|gif|bmp)(?:[?#].*)?$/i;
+
+function messagesHaveImageAttachments(messages: ApiChatMessage[]): boolean {
+  return messages.some(
+    (message) =>
+      message.role === "user" &&
+      (message.attachments ?? []).some((attachment) =>
+        IMAGE_EXTENSIONS.test(attachment.name || attachment.id),
+      ),
+  );
+}
+
+function isImageRejection(result: Extract<ChatStreamResult, { ok: false }>): boolean {
+  if (result.cancelled || result.code === "idle_timeout") return false;
+  if (result.timing?.firstDeltaMs != null) return false;
+  if (result.status === 400 || result.status === 415 || result.status === 422) {
+    return true;
+  }
+  return /(?:image|图片|视觉|vision|multimodal|media).{0,24}(?:unsupported|not supported|不支持|无法|invalid|格式|failed)|unsupported\s+image|invalid\s+image/i.test(
+    result.error || "",
+  );
+}
+
 /**
  * Sends a chat request through the native LumeHttp streaming bridge and
- * parses upstream SSE deltas directly in the WebView. This is the on-device
- * client-side chat transport.
+ * parses upstream SSE deltas directly in the WebView. If the selected model
+ * claims vision support but the provider rejects the image, retry once with
+ * a text description from a fallback vision model instead of surfacing a
+ * misleading "file corrupted" reply.
+ */
+async function streamChatWithVision(
+  request: ChatRequest,
+  options: ChatStreamOptions,
+): Promise<ChatStreamResult> {
+  const first = await streamChatAttempt(request, options, false);
+  if (
+    first.ok ||
+    first.cancelled ||
+    first.code === "idle_timeout" ||
+    options.signal?.aborted ||
+    !messagesHaveImageAttachments(request.messages) ||
+    !isImageRejection(first)
+  ) {
+    return first;
+  }
+  const model = typeof request.model === "string" ? request.model.trim() : "";
+  if (!model) return first;
+  let canRetry = false;
+  try {
+    const resolved = await resolveChatProvider(request.providerId, model);
+    const provider = resolved.provider;
+    if (provider) {
+      const meta = provider.models.find((item) => item.id === model);
+      canRetry = resolveModelCapabilities(model, meta?.label, meta?.capabilities).vision;
+    }
+  } catch {
+    canRetry = false;
+  }
+  if (!canRetry) return first;
+  return streamChatAttempt(request, options, true);
+}
+
+/**
+ * Streams a chat completion and transparently continues when a provider stops
+ * because its per-request output limit was reached ("length").
+ *
+ * There is no fixed app-level output-token cap: partial answers continue from
+ * the break point, and when long reasoning consumed the whole first round the
+ * unfinished reasoning excerpt is handed back so the model can finish its
+ * thought and produce the final answer. The loop ends when the provider stops
+ * normally, an error occurs, or the user cancels.
  */
 export async function streamChat(
   request: ChatRequest,
   options: ChatStreamOptions,
+): Promise<ChatStreamResult> {
+  const startedAt = Date.now();
+  let firstByteMs: number | null = null;
+  let firstDeltaMs: number | null = null;
+  const mergeTiming = (timing?: ChatTiming): ChatTiming => {
+    if (firstByteMs === null && timing?.firstByteMs != null) {
+      firstByteMs = timing.firstByteMs;
+    }
+    if (firstDeltaMs === null && timing?.firstDeltaMs != null) {
+      firstDeltaMs = timing.firstDeltaMs;
+    }
+    return { firstByteMs, firstDeltaMs, totalMs: Date.now() - startedAt };
+  };
+
+  let answer = "";
+  let reasoningTail = "";
+  let emptyRounds = 0;
+  let messages = request.messages;
+  for (;;) {
+    if (options.signal?.aborted) {
+      return {
+        ok: false,
+        error: "请求已取消。",
+        cancelled: true,
+        timing: mergeTiming(),
+      };
+    }
+    let roundAnswer = "";
+    let roundReasoning = "";
+    const roundOptions: ChatStreamOptions = {
+      ...options,
+      onDelta: (text) => {
+        roundAnswer += text;
+        options.onDelta(text);
+      },
+      onReasoning: (text) => {
+        roundReasoning += text;
+        options.onReasoning?.(text);
+      },
+    };
+    const result = await streamChatWithVision(
+      { ...request, messages },
+      roundOptions,
+    );
+    const timing = mergeTiming(result.timing);
+    if (!result.ok) return { ...result, timing };
+    if (result.toolCalls?.length) return { ...result, timing };
+    if (result.finishReason !== "length") return { ...result, timing };
+
+    if (roundAnswer) answer += roundAnswer;
+    if (roundReasoning) {
+      reasoningTail = (reasoningTail + roundReasoning).slice(-6000);
+    }
+    if (!roundAnswer && !roundReasoning) {
+      emptyRounds += 1;
+      if (emptyRounds >= 2) {
+        return {
+          ok: false,
+          error:
+            "模型达到单次输出上限后没有继续产生内容，请重试或缩短问题。",
+          timing,
+        };
+      }
+    } else {
+      emptyRounds = 0;
+    }
+
+    if (roundAnswer) {
+      const assistantTail =
+        answer.length > 10000 ? answer.slice(-10000) : answer;
+      messages = [
+        ...request.messages,
+        { role: "assistant", content: assistantTail },
+        {
+          role: "user",
+          content:
+            "请从你刚才中断的地方继续输出，直接补全剩余部分，不要重复已经输出的内容。",
+        },
+      ];
+    } else {
+      messages = [
+        ...request.messages,
+        {
+          role: "user",
+          content:
+            "你上一轮只完成了部分思考就达到了单次输出上限，还没有给出最终回答。请从中断处继续思考，思考完成后直接给出最终回答，不要重复已经思考过的内容。以下是你上一轮未完成的思考片段：\n\n" +
+            reasoningTail,
+        },
+      ];
+    }
+  }
+}
+
+async function streamChatAttempt(
+  request: ChatRequest,
+  options: ChatStreamOptions,
+  forceVisionFallback: boolean,
 ): Promise<ChatStreamResult> {
   if (options.signal?.aborted) {
     return { ok: false, error: "请求已取消。", cancelled: true };
@@ -172,9 +341,9 @@ export async function streamChat(
     messages = await enrichChatMessages(
       adaptChatHistory(checked, { tools: capabilities.tools }),
       {
-        providerId: request.providerId,
+        providerId: provider.id,
         model,
-        vision: capabilities.vision,
+        vision: forceVisionFallback ? false : capabilities.vision,
         signal: options.signal,
       },
     );
@@ -206,7 +375,7 @@ export async function streamChat(
     messages,
     systemPrompt,
     temperature,
-    CLIENT_CONFIG.maxOutputTokens,
+    undefined,
     capabilities.tools ? request.tools : undefined,
     capabilities.reasoning ? request.reasoningEffort : undefined,
   );
@@ -215,6 +384,7 @@ export async function streamChat(
   let raw = "";
   let hadFrame = false;
   let receivedText = false;
+  let finishReason = "";
   let streamError = "";
   const toolCallMap = new Map<
     string,
@@ -285,6 +455,7 @@ export async function streamChat(
       streamError = "模型服务返回错误，请稍后重试。";
       return;
     }
+    if (delta.finishReason) finishReason = delta.finishReason;
     if (delta.reasoning) {
       receivedText = true;
       markDelta();
@@ -442,6 +613,13 @@ export async function streamChat(
             timing: currentTiming(),
           };
         }
+        if (parsed && typeof parsed === "object") {
+          const choices = (parsed as Record<string, unknown>).choices;
+          if (Array.isArray(choices) && choices[0] && typeof choices[0] === "object") {
+            const reason = (choices[0] as Record<string, unknown>).finish_reason;
+            if (typeof reason === "string") finishReason = reason;
+          }
+        }
         const reasoning = extractFullReasoning(parsed, provider.apiStyle);
         if (reasoning) {
           receivedText = true;
@@ -477,5 +655,10 @@ export async function streamChat(
       arguments: call.arguments || "{}",
     });
   }
-  return { ok: true, timing: currentTiming(), toolCalls };
+  return {
+    ok: true,
+    timing: currentTiming(),
+    toolCalls,
+    ...(finishReason ? { finishReason } : {}),
+  };
 }

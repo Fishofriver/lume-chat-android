@@ -11,12 +11,17 @@ import { adaptChatHistory } from "@/lib/client/history-adapt";
 import type { ApiChatMessage } from "@/lib/types";
 
 describe("model capabilities", () => {
-  it("detects DeepSeek V4 / V4.1 Flash and other vision models", () => {
+  it("detects DeepSeek V4 / V4.1 Flash, MiniMax M4 and other vision models", () => {
     expect(modelSupportsVision("deepseek-v4.1-flash")).toBe(true);
     expect(modelSupportsVision("deepseek-v4-flash")).toBe(true);
+    expect(modelSupportsVision("deepseek-flash")).toBe(true);
     expect(modelSupportsVision("deepseek-chat")).toBe(false);
+    expect(modelSupportsVision("deepseek-reasoner")).toBe(false);
     expect(modelSupportsVision("gpt-4o-mini")).toBe(true);
-    expect(modelSupportsVision("MiniMax-M4")).toBe(false);
+    expect(modelSupportsVision("MiniMax-M4")).toBe(true);
+    expect(modelSupportsVision("MiniMax-M4-Highspeed")).toBe(true);
+    expect(modelSupportsVision("minimax-m4")).toBe(true);
+    expect(modelSupportsVision("MiniMax-Text-01")).toBe(false);
   });
 
   it("lets an explicit override win over auto detection", () => {

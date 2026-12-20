@@ -1,6 +1,5 @@
 export const CLIENT_CONFIG = {
   defaultTemperature: 0.7,
-  maxOutputTokens: 2048,
   defaultSystemPrompt:
     "You are a helpful, thoughtful AI assistant. Answer clearly and accurately. Do not invent facts. If you are unsure, say so.",
   maxMessages: 300,

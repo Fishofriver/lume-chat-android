@@ -34,6 +34,11 @@ import { streamChat } from "@/lib/client/chat";
 import { CLIENT_CONFIG } from "@/lib/client/config";
 import { LumeFiles, readMediaDataUrl, toMediaFile } from "@/lib/client/files";
 import {
+  loadMediaPromptAssist,
+  saveMediaPromptAssist,
+  subscribeMediaPromptAssist,
+} from "@/lib/client/media-prefs";
+import {
   generateImages,
   getVideoStatus,
   saveMediaToDownloads,
@@ -144,6 +149,15 @@ interface PromptOptimization {
   warning?: string;
 }
 
+type PromptApprovalEngine = "image" | "video" | "video-edit" | "video-reference";
+
+interface PromptApprovalDetails {
+  prompt: string;
+  original: string;
+  warning?: string;
+  engine: PromptApprovalEngine;
+}
+
 const MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
 const VIDEO_POLL_MS = 4000;
 
@@ -154,6 +168,25 @@ const VIDEO_PROMPT_ENGINEER = `你是 Lume 的视频提示词编辑。你只写�
 const VIDEO_EDIT_PROMPT_ENGINEER = `你是 Lume 的视频编辑提示词编辑。你只写提示词，不负责实际编辑。用户会修改上一段视频，请把用户的最新要求改写成一条具体的视频编辑指令：明确指出需要改变的内容，同时尽量保留未要求改变的主体、场景、光线和镜头连续性。输出视频会继承原视频的时长、比例和清晰度，不要要求改变这些参数。不要解释，不要用 Markdown，不要加引号或代码块，只输出最终提示词。使用用户的语言回复。`;
 
 const VIDEO_REFERENCE_PROMPT_ENGINEER = `你是 Lume 的参考图视频提示词编辑。用户会用一张或多张参考图来引入人物、物体、服装或场景，而不是把参考图锁成首帧。请遵循本轮给出的参考图编号/标记写法（例如 <IMAGE_0> 或“参考图1”）；如果用户提到了这些参考图，请保留并正确使用相应的标记。请把用户要求改写成完整的视频提示词，描述主体动作、镜头运动、场景、光线和节奏。只输出最终提示词，不要解释，不要用 Markdown，不要加引号或代码块。使用用户的语言回复。`;
+
+function engineerPrompt(engine: PromptApprovalEngine): string {
+  switch (engine) {
+    case "image":
+      return IMAGE_PROMPT_ENGINEER;
+    case "video-edit":
+      return VIDEO_EDIT_PROMPT_ENGINEER;
+    case "video-reference":
+      return VIDEO_REFERENCE_PROMPT_ENGINEER;
+    default:
+      return VIDEO_PROMPT_ENGINEER;
+  }
+}
+
+function approvalTitle(engine: PromptApprovalEngine): string {
+  if (engine === "image") return "确认生图提示词";
+  if (engine === "video-edit") return "确认视频编辑提示词";
+  return "确认生视频提示词";
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -532,7 +565,7 @@ export function MediaStudio({
   const setTurns = onTurnsChange;
   const [selection, setSelection] = useState<MediaSelection | null>(null);
   const [params, setParams] = useState<MediaParams>(emptyParams());
-  const [assist, setAssist] = useState(true);
+  const [assist, setAssist] = useState(() => loadMediaPromptAssist());
   const [continuePrevious, setContinuePrevious] = useState(true);
   const [videoSource, setVideoSource] = useState<VideoSourceMode>("text");
   const [paramsCollapsed, setParamsCollapsed] = useState(true);
@@ -546,6 +579,14 @@ export function MediaStudio({
   const [livePrompt, setLivePrompt] = useState("");
   const [promptReasoning, setPromptReasoning] = useState("");
   const [promptReasoningOpen, setPromptReasoningOpen] = useState(false);
+  const [promptApproval, setPromptApproval] = useState<PromptApprovalDetails | null>(null);
+  const [approvalDraft, setApprovalDraft] = useState("");
+  const [approvalFeedback, setApprovalFeedback] = useState("");
+  const [approvalRevising, setApprovalRevising] = useState(false);
+  const [approvalError, setApprovalError] = useState("");
+  const approvalResolverRef = useRef<((value: string | null) => void) | null>(null);
+  const approvalReviseAbortRef = useRef<AbortController | null>(null);
+  const approvalPromptRef = useRef<HTMLTextAreaElement>(null);
   const [imageRefs, setImageRefs] = useState<UploadedImage[]>([]);
   const [videoRefs, setVideoRefs] = useState<UploadedImage[]>([]);
   const [firstFrame, setFirstFrame] = useState<UploadedImage | null>(null);
@@ -567,6 +608,7 @@ export function MediaStudio({
   const previousImage = useMemo(() => lastGeneratedImage(turns), [turns]);
   const previousVideo = useMemo(() => lastGeneratedVideo(turns), [turns]);
   const canAssist = Boolean(chatModel);
+  const approvalOpen = Boolean(promptApproval);
   const hasVideoFrames = Boolean(firstFrame || lastFrame);
   const hasVideoReferences = videoRefs.length > 0;
   const canUseVideoFrames =
@@ -612,11 +654,25 @@ export function MediaStudio({
     if (!stored) return;
     setSelection(stored.selection);
     setParams({ ...emptyParams(), ...stored.params });
-    setAssist(stored.assist);
     setContinuePrevious(stored.continuePrevious);
     setVideoSource(stored.videoSource);
     setParamsCollapsed(stored.paramsCollapsed);
   }, [prefsKey, legacyKey]);
+
+  useEffect(() => {
+    setAssist(loadMediaPromptAssist());
+    return subscribeMediaPromptAssist(setAssist);
+  }, []);
+
+  useEffect(() => {
+    if (!approvalOpen) return;
+    const timer = window.setTimeout(() => {
+      approvalPromptRef.current?.focus();
+      const element = scrollRef.current;
+      if (element) element.scrollTop = element.scrollHeight;
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [approvalOpen]);
 
   useEffect(() => {
     const element = promptInputRef.current;
@@ -919,14 +975,15 @@ export function MediaStudio({
     ]
       .filter(Boolean)
       .join("\n\n");
-    const systemPrompt =
+    const systemPrompt = engineerPrompt(
       mode === "image"
-        ? IMAGE_PROMPT_ENGINEER
+        ? "image"
         : editingVideo
-          ? VIDEO_EDIT_PROMPT_ENGINEER
+          ? "video-edit"
           : referenceVideo
-            ? VIDEO_REFERENCE_PROMPT_ENGINEER
-            : VIDEO_PROMPT_ENGINEER;
+            ? "video-reference"
+            : "video",
+    );
     try {
       let streamed = "";
       let reasoning = "";
@@ -989,6 +1046,112 @@ export function MediaStudio({
       setStatus(data.status === "running" ? `视频生成中${progress}…` : "视频排队中…");
       if (Date.now() > deadline) throw new Error("视频生成等待超时。");
       await sleep(VIDEO_POLL_MS, signal);
+    }
+  }
+
+  function requestPromptApproval(
+    details: PromptApprovalDetails,
+    signal: AbortSignal,
+  ): Promise<string | null> {
+    setPromptApproval(details);
+    setApprovalDraft(details.prompt);
+    setApprovalFeedback("");
+    setApprovalRevising(false);
+    setApprovalError("");
+    setActionError("");
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (value: string | null) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        approvalReviseAbortRef.current?.abort();
+        approvalReviseAbortRef.current = null;
+        if (approvalResolverRef.current === finish) approvalResolverRef.current = null;
+        setPromptApproval(null);
+        setApprovalDraft("");
+        setApprovalFeedback("");
+        setApprovalRevising(false);
+        setApprovalError("");
+        resolve(value);
+      };
+      const onAbort = () => finish(null);
+      approvalResolverRef.current = finish;
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+
+  function settlePromptApproval(value: string | null): void {
+    const resolver = approvalResolverRef.current;
+    if (resolver) resolver(value);
+  }
+
+  function cancelPromptApproval(): void {
+    approvalReviseAbortRef.current?.abort();
+    settlePromptApproval(null);
+  }
+
+  async function reviseApprovalPrompt(): Promise<void> {
+    if (!promptApproval || approvalRevising) return;
+    const currentPrompt = approvalDraft.trim();
+    const feedback = approvalFeedback.trim();
+    if (!currentPrompt) {
+      setApprovalError("当前提示词不能为空，请先填写提示词。");
+      return;
+    }
+    if (!feedback) {
+      setApprovalError("先写下要修改的地方，例如「把橘猫改成白猫」。");
+      return;
+    }
+    if (!chatModel) {
+      setApprovalError("没有可用的对话模型，无法继续修改提示词。");
+      return;
+    }
+    const controller = new AbortController();
+    approvalReviseAbortRef.current?.abort();
+    approvalReviseAbortRef.current = controller;
+    setApprovalRevising(true);
+    setApprovalError("");
+    try {
+      const content = [
+        `原始需求：\n${promptApproval.original}`,
+        `当前提示词：\n${currentPrompt}`,
+        `用户的修改意见：\n${feedback}`,
+        "请在当前提示词的基础上按修改意见改写，输出一版完整的新提示词；未被要求改变的部分尽量保留。只输出最终提示词。",
+      ].join("\n\n");
+      let streamed = "";
+      const result = await streamChat(
+        {
+          providerId: chatModel.providerId,
+          model: chatModel.model,
+          ...(chatTemperature !== undefined ? { temperature: chatTemperature } : {}),
+          systemPrompt: engineerPrompt(promptApproval.engine),
+          messages: [{ role: "user", content }],
+        },
+        {
+          signal: controller.signal,
+          onDelta: (text) => {
+            streamed += text;
+          },
+        },
+      );
+      if (controller.signal.aborted) return;
+      if (!result.ok) throw new Error(result.error);
+      const cleaned = cleanAssistPrompt(streamed);
+      if (!cleaned) throw new Error("对话模型没有返回可用提示词。");
+      setApprovalDraft(cleaned);
+      setApprovalFeedback("");
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      setApprovalError(
+        `修改提示词失败：${error instanceof Error ? error.message : "请稍后重试。"}`,
+      );
+    } finally {
+      if (approvalReviseAbortRef.current === controller) {
+        approvalReviseAbortRef.current = null;
+      }
+      setApprovalRevising(false);
     }
   }
 
@@ -1185,16 +1348,45 @@ export function MediaStudio({
         referenceHint = `本轮会使用 ${plannedRefs} 张首帧/尾帧参考图，请描述它们之间的动作衔接。`;
       }
 
+      const promptEngine: PromptApprovalEngine =
+        mode === "image"
+          ? "image"
+          : editingVideo
+            ? "video-edit"
+            : effectiveVideoSource === "references" && videoRefs.length > 0
+              ? "video-reference"
+              : "video";
       const optimized = await optimizePrompt(
         rawPrompt,
         priorTurns,
         referenceHint,
         controller.signal,
         editingVideo,
-        mode === "video" && effectiveVideoSource === "references" && videoRefs.length > 0,
+        promptEngine === "video-reference",
       );
-      usedPrompt = optimized.prompt;
-      const mediaPrompt = optimized.prompt;
+      let mediaPrompt = optimized.prompt;
+      const warning = optimized.warning;
+      if (assist && chatModel) {
+        setStatus("请确认或修改优化后的提示词…");
+        const approved = await requestPromptApproval(
+          { prompt: optimized.prompt, original: rawPrompt, warning, engine: promptEngine },
+          controller.signal,
+        );
+        if (approved === null) {
+          setTurns((previous) => previous.filter((turn) => turn.id !== userTurnId));
+          setDraft(rawPrompt);
+          return;
+        }
+        mediaPrompt = approved;
+        setStatus(
+          mode === "image"
+            ? "准备生成图片…"
+            : editingVideo
+              ? "准备编辑上一段视频…"
+              : "准备提交视频任务…",
+        );
+      }
+      usedPrompt = mediaPrompt;
       const payload =
         editingVideo && previousVideo
           ? {
@@ -1204,7 +1396,6 @@ export function MediaStudio({
               sourceFileId: previousVideo.id,
             }
           : buildMediaPayload(mediaPrompt, mediaRefs);
-      const warning = optimized.warning;
 
       if (mode === "image") {
         setStatus(`正在用 ${selectedSpec.label} 生成图片…`);
@@ -1532,7 +1723,11 @@ export function MediaStudio({
               type="checkbox"
               checked={assist}
               disabled={busy || !canAssist}
-              onChange={(event) => setAssist(event.target.checked)}
+              onChange={(event) => {
+                const next = event.target.checked;
+                setAssist(next);
+                saveMediaPromptAssist(next);
+              }}
               className="h-3.5 w-3.5 accent-accent"
             />
             用对话模型优化提示词
@@ -1735,7 +1930,7 @@ export function MediaStudio({
               );
             })}
 
-            {busy ? (
+            {busy && !approvalOpen ? (
               <div className="flex items-start gap-3">
                 <div className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-[#7d6cfc] via-[#c56cf1] to-[#ffb36b] text-white shadow-sm">
                   <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
@@ -1794,6 +1989,146 @@ export function MediaStudio({
               {downloadNote}
             </div>
           ) : null}
+          {promptApproval ? (
+            <div
+              data-prompt-approval="true"
+              className="rounded-3xl border border-accent/35 bg-surface shadow-lift"
+            >
+              <div className="max-h-[min(56vh,34rem)] overflow-y-auto px-4 py-3.5 sm:px-5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-ink">
+                      {approvalTitle(promptApproval.engine)}
+                    </p>
+                    <p className="mt-0.5 text-[11px] leading-5 text-muted">
+                      确认前不会调用生图/生视频模型。可直接编辑，或继续让对话模型按意见修改。
+                    </p>
+                  </div>
+                  <span className="shrink-0 rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-medium text-accent">
+                    待确认
+                  </span>
+                </div>
+                {promptApproval.warning ? (
+                  <p className="mt-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs leading-5 text-amber-700 dark:text-amber-300">
+                    {promptApproval.warning}
+                  </p>
+                ) : null}
+                <div className="mt-2 rounded-xl border border-line/70 bg-canvas/60 px-3 py-2">
+                  <div className="text-[10px] font-medium uppercase tracking-[0.1em] text-faint">
+                    原始需求
+                  </div>
+                  <p className="mt-1 max-h-20 overflow-y-auto whitespace-pre-wrap break-words text-xs leading-5 text-muted">
+                    {promptApproval.original}
+                  </p>
+                </div>
+                <label
+                  htmlFor="lume-media-approval-prompt"
+                  className="mt-3 block text-xs font-medium text-ink"
+                >
+                  当前提示词（可直接编辑）
+                </label>
+                <textarea
+                  ref={approvalPromptRef}
+                  id="lume-media-approval-prompt"
+                  value={approvalDraft}
+                  onChange={(event) => {
+                    setApprovalDraft(event.target.value);
+                    if (approvalError) setApprovalError("");
+                  }}
+                  rows={4}
+                  disabled={approvalRevising}
+                  className="mt-1 max-h-48 min-h-[5.5rem] w-full resize-y overflow-y-auto rounded-xl border border-line bg-canvas px-3 py-2 text-sm leading-6 text-ink outline-none focus:border-accent focus:ring-2 focus:ring-accent/25 disabled:opacity-60"
+                />
+                <div className="mt-3 rounded-2xl border border-line/70 bg-canvas/50 px-3 py-2.5">
+                  <label
+                    htmlFor="lume-media-approval-feedback"
+                    className="block text-xs font-medium text-ink"
+                  >
+                    继续修改提示词
+                  </label>
+                  <p className="mt-0.5 text-[11px] leading-5 text-faint">
+                    例如“把橘猫改成白猫”“背景换成雨天”。对话模型会以当前提示词为基础改写，可反复修改。
+                  </p>
+                  <div className="mt-2 flex items-end gap-2">
+                    <textarea
+                      id="lume-media-approval-feedback"
+                      value={approvalFeedback}
+                      onChange={(event) => {
+                        setApprovalFeedback(event.target.value);
+                        if (approvalError) setApprovalError("");
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                        if (event.key === "Enter" && !event.shiftKey) {
+                          event.preventDefault();
+                          void reviseApprovalPrompt();
+                        }
+                      }}
+                      rows={2}
+                      disabled={approvalRevising}
+                      placeholder="输入修改意见，Enter 发送，Shift + Enter 换行…"
+                      className="max-h-28 min-h-[2.75rem] flex-1 resize-none overflow-y-auto rounded-xl border border-line bg-surface px-3 py-2 text-xs leading-5 text-ink outline-none placeholder:text-faint focus:border-accent focus:ring-2 focus:ring-accent/25 disabled:opacity-60"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void reviseApprovalPrompt()}
+                      disabled={approvalRevising || !approvalFeedback.trim()}
+                      className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-accent-soft px-3 text-xs font-medium text-accent transition hover:bg-accent/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {approvalRevising ? (
+                        <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      {approvalRevising ? "修改中…" : "修改提示词"}
+                    </button>
+                  </div>
+                </div>
+                {approvalError ? (
+                  <div
+                    role="alert"
+                    className="mt-2 flex items-start gap-2 rounded-xl border border-danger/25 bg-danger/[0.05] px-3 py-2 text-xs leading-5 text-danger"
+                  >
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{approvalError}</span>
+                  </div>
+                ) : null}
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line/70 px-4 py-3 sm:px-5">
+                <span className="text-[11px] leading-5 text-faint">
+                  {approvalRevising
+                    ? "正在按你的意见修改提示词…"
+                    : `协助模型：${chatModel ? `${chatModel.providerName} / ${chatModel.modelLabel}` : "未配置"}`}
+                </span>
+                <div className="ml-auto flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={cancelPromptApproval}
+                    className="inline-flex h-9 items-center rounded-xl border border-line px-3.5 text-sm font-medium text-ink transition hover:bg-black/5 dark:hover:bg-white/[0.07]"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const value = approvalDraft.trim();
+                      if (!value) {
+                        setApprovalError("提示词不能为空。");
+                        return;
+                      }
+                      setApprovalError("");
+                      settlePromptApproval(value);
+                    }}
+                    disabled={approvalRevising}
+                    className="inline-flex h-9 items-center rounded-xl bg-accent px-3.5 text-sm font-medium text-white shadow-sm transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    确认并生成
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
           {actionError ? (
             <div
               role="alert"
@@ -2311,6 +2646,8 @@ export function MediaStudio({
           <p className="mt-2 text-center text-[11px] leading-5 text-faint">
             生成结果会自动保存为可下载文件；修改内容时请核对效果和用量。
           </p>
+            </>
+          )}
         </div>
       </div>
     </div>

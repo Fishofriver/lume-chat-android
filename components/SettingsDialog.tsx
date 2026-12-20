@@ -78,7 +78,6 @@ export function SettingsDialog({
   const configured = modelsInfo?.configured ?? false;
   const defaultTemperature = modelsInfo?.defaults.temperature ?? 0.7;
   const temperature = settings.temperature ?? defaultTemperature;
-  const maxTokens = modelsInfo?.defaults.maxTokens;
   const maxPromptChars = modelsInfo?.limits.maxSystemPromptChars ?? 4000;
   const selected = findSelectedModel(
     providers,
@@ -395,11 +394,9 @@ export function SettingsDialog({
               <span>更稳定</span>
               <span>更多变化</span>
             </div>
-            {maxTokens ? (
-              <p className="mt-3 text-[11px] leading-5 text-muted">
-                单次回复上限：{maxTokens.toLocaleString()} tokens（内置默认）
-              </p>
-            ) : null}
+            <p className="mt-3 text-[11px] leading-5 text-muted">
+              单次回复长度由所选模型决定；达到输出上限时会自动续写剩余内容。
+            </p>
           </section>
 
           <section aria-labelledby="settings-timeout-title">

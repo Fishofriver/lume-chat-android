@@ -243,7 +243,6 @@ export interface ModelsResponse {
   configured: boolean;
   defaults: {
     temperature: number;
-    maxTokens: number;
   };
   limits: {
     maxMessages: number;

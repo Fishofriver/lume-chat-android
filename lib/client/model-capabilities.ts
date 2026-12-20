@@ -42,10 +42,21 @@ function autoVision(modelId: string, label?: string): boolean {
   if (!full.trim()) return false;
   // DeepSeek V4 / V4.1 Flash and the VL / vision model family are multimodal.
   // Older deepseek-chat / v3 / reasoner models stay text-only by default.
-  if (/deepseek/.test(id)) {
+  if (/deepseek/.test(full)) {
     if (
       /(^|[-_.\s])(?:v4(?:[.\-]?\d+)?|vl|vision|omni)(?:[-_.\s]|$)/.test(id) ||
+      /(^|[-_.\s])flash(?:[-_.\s]|$)/.test(id) ||
       (/v4/.test(full) && /flash/.test(full))
+    ) {
+      return true;
+    }
+  }
+  // MiniMax M4 / M4-Highspeed and the VL / vision variants accept images.
+  // Older MiniMax text-only models stay text-only by default.
+  if (/minimax/.test(full)) {
+    if (
+      /(^|[-_.\s])m4(?:[-_.\s]|$)/.test(full) ||
+      /(^|[-_.\s])(?:vl|vision|omni)(?:[-_.\s]|$)/.test(full)
     ) {
       return true;
     }

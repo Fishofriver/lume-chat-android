@@ -14,8 +14,12 @@ import {
   type StoredProvider,
 } from "@/lib/client/providers";
 import {
+  buildUpstreamBody,
   extractFullText,
+  extractUpstreamError,
   providerAuthHeaders,
+  upstreamEndpoint,
+  type ApiStyle,
   type UpstreamImage,
   type UpstreamMessage,
 } from "@/lib/client/upstream";
@@ -223,38 +227,55 @@ function currentVisionChoice(
 ): VisionChoice | null {
   if (!providerId || !modelId) return null;
   const provider = providers.find((item) => item.id === providerId);
-  if (!provider || provider.apiStyle !== "chat" || !provider.apiKey.trim()) {
-    return null;
-  }
+  if (!provider || !provider.apiKey.trim()) return null;
   const model = provider.models.find((item) => item.id === modelId);
   if (!model || !modelVisionCapable(model)) return null;
   return { provider, model: modelId };
 }
 
-function findVisionChoice(
+function findVisionChoices(
   providers: StoredProvider[],
   providerId: string | undefined,
   modelId: string | undefined,
-): VisionChoice | null {
-  const available = providers.filter(
-    (provider) => provider.apiStyle === "chat" && provider.apiKey.trim(),
-  );
+  options: { excludeCurrent?: boolean } = {},
+): VisionChoice[] {
+  const available = providers.filter((provider) => provider.apiKey.trim());
+  const out: VisionChoice[] = [];
+  const seen = new Set<string>();
+  const push = (choice: VisionChoice | null) => {
+    if (!choice) return;
+    if (
+      options.excludeCurrent &&
+      choice.provider.id === providerId &&
+      choice.model === modelId
+    ) {
+      return;
+    }
+    const key = `${choice.provider.id}\u0000${choice.model}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(choice);
+  };
   const current = currentVisionChoice(providers, providerId, modelId);
-  if (current) return current;
+  if (!options.excludeCurrent) push(current);
   for (const pattern of VISION_PRIORITY) {
     for (const provider of available) {
-      const model = provider.models.find(
-        (item) =>
-          pattern.test(`${item.id} ${item.label}`) && modelVisionCapable(item),
-      );
-      if (model) return { provider, model: model.id };
+      for (const model of provider.models) {
+        if (
+          modelVisionCapable(model) &&
+          pattern.test(`${model.id} ${model.label}`)
+        ) {
+          push({ provider, model: model.id });
+        }
+      }
     }
   }
   for (const provider of available) {
-    const model = provider.models.find((item) => modelVisionCapable(item));
-    if (model) return { provider, model: model.id };
+    for (const model of provider.models) {
+      if (modelVisionCapable(model)) push({ provider, model: model.id });
+    }
   }
-  return null;
+  return out;
 }
 
 function findAsrModel(providers: StoredProvider[]): VisionChoice | null {
@@ -278,9 +299,11 @@ async function loadProvidersWithKeys(): Promise<StoredProvider[]> {
   );
 }
 
-function parseVisionText(body: unknown): string {
-  const text = extractFullText(body, "chat").trim();
+function parseVisionText(body: unknown, style: ApiStyle): string {
+  const text = extractFullText(body, style).trim();
   if (!text) {
+    const upstreamError = extractUpstreamError(body);
+    if (upstreamError) throw new Error(upstreamError);
     const record =
       body && typeof body === "object" ? (body as Record<string, unknown>) : {};
     const error = record.error;
@@ -308,30 +331,27 @@ async function describeImages(
   };
   signal?.addEventListener("abort", onAbort, { once: true });
   const headers: Record<string, string> = {
-    ...providerAuthHeaders(choice.provider.apiKey, "chat"),
+    ...providerAuthHeaders(choice.provider.apiKey, choice.provider.apiStyle),
     "Content-Type": "application/json",
     Accept: "application/json",
     "User-Agent": "lume-chat/1.0",
   };
-  const content = [
-    { type: "text", text: instruction },
-    ...images.map((image) => ({
-      type: "image_url",
-      image_url: { url: `data:${image.mime};base64,${image.base64}` },
-    })),
-  ];
+  const requestBody = buildUpstreamBody(
+    choice.provider.apiStyle,
+    choice.model,
+    [{ role: "user", content: instruction, images }],
+    "",
+    0.2,
+    1400,
+  );
+  requestBody.stream = false;
+  const baseUrl = choice.provider.baseUrl.replace(/\/+$/, "");
   let result: NativeJsonResult;
   try {
     result = await LumeHttp.postJson({
-      url: `${choice.provider.baseUrl.replace(/\/+$/, "")}/chat/completions`,
+      url: upstreamEndpoint(baseUrl, choice.provider.apiStyle),
       headers,
-      body: JSON.stringify({
-        model: choice.model,
-        stream: false,
-        temperature: 0.2,
-        max_tokens: 1400,
-        messages: [{ role: "user", content }],
-      }),
+      body: JSON.stringify(requestBody),
       requestId,
       timeoutMs: 120000,
     });
@@ -343,13 +363,33 @@ async function describeImages(
   }
   if (signal?.aborted || result.cancelled) throw new Error("图片分析已取消。");
   if (!result.ok) throw new Error(`视觉模型拒绝了请求（${result.status}）。`);
-  let body: unknown;
+  let responseBody: unknown;
   try {
-    body = JSON.parse(result.body ?? "");
+    responseBody = JSON.parse(result.body ?? "");
   } catch {
     throw new Error("视觉模型返回了无法识别的内容。");
   }
-  return parseVisionText(body);
+  return parseVisionText(responseBody, choice.provider.apiStyle);
+}
+
+async function describeImagesWithFallback(
+  choices: VisionChoice[],
+  images: UpstreamImage[],
+  instruction: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  if (!choices.length) throw new Error("没有找到可用的视觉模型。");
+  let lastError = "没有找到可用的视觉模型。";
+  for (const choice of choices) {
+    if (signal?.aborted) throw new Error("图片分析已取消。");
+    try {
+      return await describeImages(choice, images, instruction, signal);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      lastError = errorDetail(error);
+    }
+  }
+  throw new Error(lastError);
 }
 
 async function transcribeWav(
@@ -561,10 +601,11 @@ export async function enrichChatMessages(
           currentModel?.capabilities,
         )),
   );
-  const visionChoice = findVisionChoice(
+  const visionChoices = findVisionChoices(
     providers,
     options.providerId,
     options.model,
+    { excludeCurrent: !currentVision },
   );
   const signal = options.signal;
 
@@ -621,20 +662,28 @@ export async function enrichChatMessages(
           }
           let description = entryFor(reference.id).vision ?? "";
           if (!description) {
-            if (!visionChoice) {
+            if (!visionChoices.length) {
               notes[index].push(
-                `- 图片附件《${name}》未解析：当前对话模型可能不支持图片，且没有找到可用的视觉模型。`,
+                `- 图片附件《${name}》已读取，但当前对话模型不支持看图，且没有找到可用的视觉模型；图片文件本身正常，请在「模型与服务商」中切换支持视觉的模型或配置视觉辅助模型。`,
               );
               continue;
             }
-            description = (
-              await describeImages(
-                visionChoice,
-                [{ mime: bytes.mime, base64: bytes.base64 }],
-                IMAGE_DESCRIPTION_INSTRUCTION,
-                signal,
-              )
-            ).slice(0, MAX_VISION_TEXT);
+            try {
+              description = (
+                await describeImagesWithFallback(
+                  visionChoices,
+                  [{ mime: bytes.mime, base64: bytes.base64 }],
+                  IMAGE_DESCRIPTION_INSTRUCTION,
+                  signal,
+                )
+              ).slice(0, MAX_VISION_TEXT);
+            } catch (error) {
+              if (signal?.aborted) throw error;
+              notes[index].push(
+                `- 图片附件《${name}》已读取，但当前模型不支持直接看图，视觉辅助模型解析也失败（${clipText(errorDetail(error), 240, 240)}）。图片文件本身正常；请切换支持视觉的模型，或在「模型与服务商」中为当前模型开启视觉支持。`,
+              );
+              continue;
+            }
             entryFor(reference.id).vision = description;
             writeCache();
           }
@@ -692,7 +741,7 @@ export async function enrichChatMessages(
         }
 
         if (kind === "video") {
-          if (!visionChoice) {
+          if (!visionChoices.length) {
             notes[index].push(`- 附件《${name}》的视频画面未解析：没有可用的视觉模型。`);
             continue;
           }
@@ -720,8 +769,8 @@ export async function enrichChatMessages(
                 .map((frame) => `约 ${(frame.timestampMs / 1000).toFixed(1)} 秒`)
                 .join("、");
               description = (
-                await describeImages(
-                  visionChoice,
+                await describeImagesWithFallback(
+                  visionChoices,
                   usable.map((frame) => ({
                     mime: frame.mime || "image/jpeg",
                     base64: frame.base64,

@@ -787,6 +787,25 @@ function log(line) {
       : 'chat';
   const prompt = lastUserText(data);
   const originalPrompt = lastUserPrompt(data) || prompt;
+  const systemText = Array.isArray(data?.messages)
+    ? data.messages
+        .filter((message) => message?.role === 'system')
+        .map((message) => (typeof message.content === 'string' ? message.content : ''))
+        .join('\n')
+    : '';
+  const promptEditorEvents = /Lume 的.*提示词编辑/.test(systemText)
+    ? (() => {
+        const current = /当前提示词：\n([\s\S]*?)\n\n用户的修改意见：/.exec(prompt)?.[1]?.trim();
+        const feedback = /用户的修改意见：\n([\s\S]*?)(?:\n\n|$)/.exec(prompt)?.[1]?.trim();
+        const raw = /本轮用户要求：\n([\s\S]*?)(?:\n\n|$)/.exec(prompt)?.[1]?.trim();
+        const optimized = current && feedback
+          ? `${current}（按意见修改：${feedback}）`
+          : raw
+            ? `优化提示词：${raw}`
+            : '优化后的提示词';
+        return [{ delay: 100, text: optimized }, { delay: 40, done: true }];
+      })()
+    : null;
   const resultRoundCount = turnToolResultCount(data);
   const chain = /(?:^|\s)tool\s*[:：]\s*chain\b/i.test(originalPrompt);
   const toolResultRound = hasToolResult(data);
@@ -840,7 +859,9 @@ function log(line) {
     return;
   }
   const skillSummary = !toolSpec && prompt.includes("提炼一个可复用的技能");
-  const events = skillSummary
+  const events = promptEditorEvents
+    ? promptEditorEvents
+    : skillSummary
     ? [
         {
           delay: 150,

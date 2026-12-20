@@ -4,7 +4,12 @@ import { useEffect, useState } from "react";
 import { AlertCircle, Download, LoaderCircle, Share2, Trash2 } from "lucide-react";
 import { Capacitor } from "@capacitor/core";
 
-import { LumeExtensions } from "@/lib/client/extensions";
+import {
+  LumeExtensions,
+  OFFICE_PLUGIN_ID,
+  RUNTIME_PLUGIN_ID,
+  isPluginReady,
+} from "@/lib/client/extensions";
 import {
   LumeFiles,
   readAnyFileBase64,
@@ -156,6 +161,12 @@ export function FilePreviewModal({
           if (isOffice) {
             if (!Capacitor.isNativePlatform()) {
               throw new Error("Office 文档预览需要在 Lume App 内使用。");
+            }
+            if (!(await isPluginReady(OFFICE_PLUGIN_ID))) {
+              throw new Error("办公文件插件已停用，请在「插件」页启用后再预览。");
+            }
+            if (!(await isPluginReady(RUNTIME_PLUGIN_ID))) {
+              throw new Error("虚拟运行环境未安装或已停用，请先在「插件」页安装并启用。");
             }
             const source = await readFileBase64(file);
             setOfficeLoading(true);

@@ -825,9 +825,9 @@ async function renderPdfWithOfficePlugin(
   content: string,
 ): Promise<Uint8Array | null> {
   try {
-    const { LumeExtensions, OFFICE_PLUGIN_ID } = await import("@/lib/client/extensions");
+    const { LumeExtensions, OFFICE_PLUGIN_ID, isPluginActive } = await import("@/lib/client/extensions");
     const { plugins } = await LumeExtensions.listInstalled();
-    if (!plugins.some((plugin) => plugin.id === OFFICE_PLUGIN_ID)) return null;
+    if (!isPluginActive(plugins.find((plugin) => plugin.id === OFFICE_PLUGIN_ID))) return null;
 
     let source: Uint8Array;
     let inputName: string;

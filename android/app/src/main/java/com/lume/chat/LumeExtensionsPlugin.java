@@ -501,6 +501,9 @@ public class LumeExtensionsPlugin extends Plugin {
         JSObject info = JSObject.fromJSONObject(manifest);
         info.put("installedAt", entry.optLong("installedAt", 0));
         info.put("sizeOnDisk", entry.optLong("sizeOnDisk", 0));
+        info.put("enabled", entry.optBoolean("enabled", true));
+        info.put("local", entry.optBoolean("local", false));
+        info.put("localSha256", entry.optString("localSha256", ""));
         JSONObject previous = entry.optJSONObject("previous");
         if (previous != null) {
             JSONObject pm = previous.optJSONObject("manifest");
@@ -530,6 +533,54 @@ public class LumeExtensionsPlugin extends Plugin {
                 out.put("plugins", result);
                 call.resolve(out);
             }
+        } catch (Exception e) {
+            call.reject(messageOf(e));
+        }
+    }
+
+    @PluginMethod
+    public void setPluginEnabled(PluginCall call) {
+        try {
+            String id = safePluginId(call.getString("id", ""));
+            boolean enabled = call.getBoolean("enabled", true);
+            JSObject info;
+            synchronized (STATE_LOCK) {
+                JSONObject state = loadState();
+                JSONObject entry = findEntry(state, id);
+                if (entry == null) throw new IOException("插件未安装");
+                if (!enabled) {
+                    if (RUNTIME_PLUGIN_ID.equals(id)) {
+                        List<String> enabledDependents = new ArrayList<>();
+                        JSONArray arr = pluginsOf(state);
+                        for (int i = 0; i < arr.length(); i++) {
+                            JSONObject other = arr.optJSONObject(i);
+                            if (other == null) continue;
+                            JSONObject manifest = other.optJSONObject("manifest");
+                            if (manifest == null || id.equals(manifest.optString("id"))) continue;
+                            if (!other.optBoolean("enabled", true)) continue;
+                            JSONArray deps = manifest.optJSONArray("dependencies");
+                            if (deps == null) continue;
+                            for (int j = 0; j < deps.length(); j++) {
+                                if (id.equals(dependencyId(deps.optString(j, "")))) {
+                                    enabledDependents.add(manifest.optString("name", manifest.optString("id")));
+                                    break;
+                                }
+                            }
+                        }
+                        if (!enabledDependents.isEmpty()) {
+                            throw new IOException("存在正在使用它的插件，请先停用：" + String.join("、", enabledDependents));
+                        }
+                    }
+                } else if (OFFICE_PLUGIN_ID.equals(id)) {
+                    JSONObject runtimeEntry = findEntry(state, RUNTIME_PLUGIN_ID);
+                    if (runtimeEntry == null) throw new IOException("需要先安装虚拟运行环境");
+                    if (!runtimeEntry.optBoolean("enabled", true)) throw new IOException("请先启用虚拟运行环境");
+                }
+                entry.put("enabled", enabled);
+                saveState(state);
+                info = installedInfo(entry);
+            }
+            call.resolve(info);
         } catch (Exception e) {
             call.reject(messageOf(e));
         }
@@ -800,6 +851,9 @@ public class LumeExtensionsPlugin extends Plugin {
                 if (depEntry == null) {
                     throw new IOException("需要先安装依赖插件「" + depId + "」");
                 }
+                if (!depEntry.optBoolean("enabled", true)) {
+                    throw new IOException("需要先启用依赖插件「" + depId + "」");
+                }
                 if (!minVersion.isEmpty()) {
                     JSONObject depManifest = depEntry.optJSONObject("manifest");
                     String installedVersion = depManifest != null ? depManifest.optString("version", "") : "";
@@ -910,6 +964,7 @@ public class LumeExtensionsPlugin extends Plugin {
                 newEntry.put("manifest", new JSONObject(nowManifest));
                 newEntry.put("installedAt", System.currentTimeMillis());
                 newEntry.put("sizeOnDisk", dirSize(extracted.rootfsDir));
+                newEntry.put("enabled", oldEntry != null ? oldEntry.optBoolean("enabled", true) : true);
                 if (oldEntry != null) {
                     JSONObject oldCurrent = new JSONObject();
                     JSONObject oldManifest = oldEntry.optJSONObject("manifest");
@@ -1193,6 +1248,9 @@ public class LumeExtensionsPlugin extends Plugin {
                         if (depId.isEmpty() || depId.equals(id)) continue;
                         JSONObject depEntry = findEntry(state, depId);
                         if (depEntry == null) throw new IOException("需要先安装依赖插件「" + depId + "」");
+                        if (!depEntry.optBoolean("enabled", true)) {
+                            throw new IOException("需要先启用依赖插件「" + depId + "」");
+                        }
                         if (!minVersion.isEmpty()) {
                             JSONObject depManifest = depEntry.optJSONObject("manifest");
                             String installedVersion = depManifest != null ? depManifest.optString("version", "") : "";
@@ -1237,6 +1295,7 @@ public class LumeExtensionsPlugin extends Plugin {
                     newEntry.put("sizeOnDisk", dirSize(extracted.rootfsDir));
                     newEntry.put("local", true);
                     newEntry.put("localSha256", localSha256);
+                    newEntry.put("enabled", oldEntry != null ? oldEntry.optBoolean("enabled", true) : true);
                     if (oldEntry != null) {
                         JSONObject oldCurrent = new JSONObject();
                         JSONObject oldManifest = oldEntry.optJSONObject("manifest");
@@ -1378,6 +1437,7 @@ public class LumeExtensionsPlugin extends Plugin {
                     newEntry.put("manifest", previousManifest);
                     newEntry.put("installedAt", previousEntry.optLong("installedAt", System.currentTimeMillis()));
                     newEntry.put("sizeOnDisk", dirSize(current));
+                    newEntry.put("enabled", entry.optBoolean("enabled", true));
                     JSONObject oldCurrent = new JSONObject();
                     JSONObject oldManifest = entry.optJSONObject("manifest");
                     if (oldManifest != null) oldCurrent.put("manifest", oldManifest);
@@ -1544,6 +1604,9 @@ public class LumeExtensionsPlugin extends Plugin {
             entry = findEntry(loadState(), RUNTIME_PLUGIN_ID);
         }
         if (entry == null) throw new IOException("虚拟运行环境尚未安装");
+        if (!entry.optBoolean("enabled", true)) {
+            throw new IOException("虚拟运行环境已停用，请先在「插件」页启用");
+        }
         // The active rootfs contents are mounted at current/ directly.
         File rootfs = new File(pluginDir(RUNTIME_PLUGIN_ID), "current");
         if (!rootfs.isDirectory()) throw new IOException("虚拟运行环境文件不完整，请重新安装");
@@ -1586,6 +1649,12 @@ public class LumeExtensionsPlugin extends Plugin {
             entry = findEntry(loadState(), id);
         }
         if (entry == null) throw new IOException(message);
+        if (!entry.optBoolean("enabled", true)) {
+            String name = RUNTIME_PLUGIN_ID.equals(id)
+                ? "虚拟运行环境"
+                : OFFICE_PLUGIN_ID.equals(id) ? "办公文件插件" : "插件";
+            throw new IOException(name + "已停用，请先在「插件」页启用");
+        }
         return entry;
     }
 

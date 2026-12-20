@@ -27,6 +27,7 @@ import {
   ShieldOff,
   SlidersHorizontal,
   Smartphone,
+  Sparkles,
   Trash2,
   Upload,
   XCircle,
@@ -72,6 +73,11 @@ import {
   REASONING_EFFORT_OPTIONS,
 } from "@/lib/reasoning";
 import { saveMediaToDownloads } from "@/lib/client/media-service";
+import {
+  loadMediaPromptAssist,
+  saveMediaPromptAssist,
+  subscribeMediaPromptAssist,
+} from "@/lib/client/media-prefs";
 import {
   getBatteryOptimizationStatus,
   getSystemGestureInsets,
@@ -216,6 +222,7 @@ export function SettingsPage({
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
   const [auditBusy, setAuditBusy] = useState(false);
   const [auditNotice, setAuditNotice] = useState("");
+  const [mediaPromptAssist, setMediaPromptAssist] = useState(() => loadMediaPromptAssist());
   const [updateDownloading, setUpdateDownloading] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
   const [updateFilePath, setUpdateFilePath] = useState("");
@@ -405,6 +412,11 @@ export function SettingsPage({
   }, [group]);
 
   useEffect(() => {
+    setMediaPromptAssist(loadMediaPromptAssist());
+    return subscribeMediaPromptAssist(setMediaPromptAssist);
+  }, []);
+
+  useEffect(() => {
     let alive = true;
     let handle: { remove: () => Promise<void> } | null = null;
     void addUpdateProgressListener((event) => {
@@ -424,7 +436,6 @@ export function SettingsPage({
   const configured = modelsInfo?.configured ?? false;
   const defaultTemperature = modelsInfo?.defaults.temperature ?? 0.7;
   const temperature = settings.temperature ?? defaultTemperature;
-  const maxTokens = modelsInfo?.defaults.maxTokens;
   const maxPromptChars = modelsInfo?.limits.maxSystemPromptChars ?? CLIENT_CONFIG.maxSystemPromptChars;
   const selected = findSelectedModel(providers, settings.providerId, settings.model);
   const contextWindowTokens = normalizeContextWindow(settings.contextWindowTokens);
@@ -1151,6 +1162,42 @@ export function SettingsPage({
                 />
               </div>
             </Section>
+            <Section title="生图 / 生视频">
+              <div className="flex items-center justify-between gap-3 rounded-2xl border border-line bg-surface px-3.5 py-3">
+                <div className="min-w-0">
+                  <p className="flex items-center gap-1.5 text-[13px] font-medium text-ink">
+                    <Sparkles className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                    用对话模型优化提示词
+                  </p>
+                  <p className="mt-1 text-[11px] leading-5 text-muted">
+                    与生图/生视频页面的勾选框实时同步。开启后先由对话模型优化提示词并等待你确认，确认前不会调用生图/生视频模型。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={mediaPromptAssist}
+                  onClick={() => {
+                    const next = !mediaPromptAssist;
+                    setMediaPromptAssist(next);
+                    saveMediaPromptAssist(next);
+                    logAudit("settings", next ? "开启生图/生视频提示词优化" : "关闭生图/生视频提示词优化", "info");
+                  }}
+                  className={clsx(
+                    "relative h-6 w-11 shrink-0 rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+                    mediaPromptAssist ? "bg-accent" : "bg-line",
+                  )}
+                  aria-label="用对话模型优化提示词"
+                >
+                  <span
+                    className={clsx(
+                      "absolute top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition",
+                      mediaPromptAssist ? "left-[22px]" : "left-0.5",
+                    )}
+                  />
+                </button>
+              </div>
+            </Section>
             <Section title="生成参数">
               <div className="rounded-2xl border border-line bg-surface px-3.5 py-3">
                 <div className="flex items-center justify-between gap-3">
@@ -1180,11 +1227,9 @@ export function SettingsPage({
                   onChange={(event) => onChange({ temperature: Number(event.target.value) })}
                   className="mt-2 h-2 w-full cursor-pointer accent-[rgb(var(--accent))]"
                 />
-                {maxTokens ? (
-                  <p className="mt-2 text-[11px] leading-5 text-muted">
-                    单次回复上限：{maxTokens.toLocaleString()} tokens（内置默认）
-                  </p>
-                ) : null}
+                <p className="mt-2 text-[11px] leading-5 text-muted">
+                  单次回复长度由所选模型决定；达到输出上限时会自动续写剩余内容。
+                </p>
               </div>
             </Section>
             <Section title="上下文与可靠性">
