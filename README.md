@@ -4,7 +4,7 @@ Lume 是一个 **本地优先、支持多服务商的大模型聊天、生图和
 
 本仓库是原 Lume Chat 的 Android 独立运行改造版：界面使用 Capacitor 打包进 APK，手机直接访问你配置的模型服务商，不再需要自托管服务器、Node 服务或浏览器 PWA。模型接口地址、API Key 和模型列表都由你在应用内自行配置。
 
-> **v1.1.1（2026-12-20，待用户验收发布）**：在 v1.1.0 基础上新增首次安装专用的 4 页新手使用说明（可跳过，后可在设置中重看）与更新后首次打开的简版更新日志，修复初始页裁切与建议卡片、图片理解路由与视觉回退、长思考/长回复上限与自动续写、生图/生视频提示词确认与多轮修改（两者开关独立并分别与设置页同步）、插件启用/停用开关；版本号升至 1.1.1（versionCode 6）。完整变更、已知限制见 [CHANGELOG.md](CHANGELOG.md)，验收记录见 [docs/REGRESSION-v1.1.1.md](docs/REGRESSION-v1.1.1.md)；已发布版本说明见 [docs/REGRESSION-v1.1.0.md](docs/REGRESSION-v1.1.0.md)。
+> **v1.1.1（2026-12-20 正式发布）**：在 v1.1.0 基础上新增首次安装专用的 4 页新手使用说明（可跳过，后可在设置中重看）与更新后首次打开的简版更新日志，修复初始页裁切与建议卡片、图片理解路由与视觉回退、长思考/长回复上限与自动续写、生图/生视频提示词确认与多轮修改（两者开关独立并分别与设置页同步）、插件启用/停用开关、媒体库操作栏溢出与图片/视频缩略图全屏预览；版本号升至 1.1.1（versionCode 6）。完整变更、已知限制见 [CHANGELOG.md](CHANGELOG.md)，验收记录见 [docs/REGRESSION-v1.1.1.md](docs/REGRESSION-v1.1.1.md)；上一版本说明见 [docs/REGRESSION-v1.1.0.md](docs/REGRESSION-v1.1.0.md)。
 
 > 详细操作见 **[使用教程（USAGE.md）](./USAGE.md)**。
 >
@@ -13,19 +13,23 @@ Lume 是一个 **本地优先、支持多服务商的大模型聊天、生图和
 
 ---
 
-## 下载 APK（v1.1.0；v1.1.1 待验收发布）
+## 下载 APK（v1.1.1）
 
-- 直接下载：[Lume-Chat-v1.1.0.apk](https://github.com/Fishofriver/lume-chat-android/releases/download/v1.1.0/Lume-Chat-v1.1.0.apk)
-- 发布页面：[v1.1.0 Release](https://github.com/Fishofriver/lume-chat-android/releases/tag/v1.1.0)
-- 大小：6,893,433 字节（约 6.6 MB）
-- SHA-256：`7DEC4F4C2528783B9EDB1890F9BC52EA0E5A3B663884EDDA9D9531D05E57A36A`
+- 直接下载：[Lume-Chat-v1.1.1.apk](https://github.com/Fishofriver/lume-chat-android/releases/download/v1.1.1/Lume-Chat-v1.1.1.apk)
+- 发布页面：[v1.1.1 Release](https://github.com/Fishofriver/lume-chat-android/releases/tag/v1.1.1)
+- 大小：6,902,837 字节（约 6.6 MB）
+- SHA-256：`185876B0A9CF3E6B415B249CCA74EAC14418588FE68EA3C16F922265A9EBC6F2`
 - 适用：Android 8.0 及以上（minSdk 26）；**release 构建，使用项目 release keystore 自签名（非 debug 签名，无 `debuggable`）**。
-- 升级说明：与 v1.0.2 使用同一 release 签名，可直接覆盖安装并保留本机数据；v1.0.1 及更早版本为 debug 签名，需要先卸载旧版再安装（卸载会清除应用本地数据）。
-- 版本信息：versionCode 5 / versionName 1.1.0；包含全部 v1.1.0 新功能与修复（模型/推理选择器、返回与手势、引导与附件、视觉与诊断、长上下文/虚拟列表、技能、文档与文件中心、LibreOffice 富文档与字体颜色修复、应用内更新与隐私审计、插件体系与本地安装、分享/快捷方式/字号缩放等）。完整更新日志、已知限制与回归清单见 [CHANGELOG.md](CHANGELOG.md) 与 [docs/REGRESSION-v1.1.0.md](docs/REGRESSION-v1.1.0.md)。
+- 升级说明：与 v1.1.0、v1.0.2 使用同一 release 签名，可直接覆盖安装并保留本机数据；升级到 v1.1.1 后首次打开会弹出简版更新日志；v1.0.1 及更早版本为 debug 签名，需要先卸载旧版再安装（卸载会清除应用本地数据）。
+- 版本信息：versionCode 6 / versionName 1.1.1；包含首次安装 4 页新手使用说明、更新后简版更新日志、初始页与视觉路由修复、长思考/长回复自动续写、生图/生视频多轮提示词确认、插件启用/停用、媒体库溢出修复与图片/视频全屏预览等 v1.1.1 更新（完整列表见 [CHANGELOG.md](CHANGELOG.md)，回归记录见 [docs/REGRESSION-v1.1.1.md](docs/REGRESSION-v1.1.1.md)）。
 - 说明：本仓库为公开的 Android 独立版仓库，APK 可直接匿名下载；本仓库与原 Lume Chat 网页版项目（`Fishofriver/lume-chat`，现为私有仓库）相互独立。
 
 <details>
 <summary>旧版本 v1.0.1 / v1.0.0 / v0.1.0 存档</summary>
+
+- v1.1.0（**release 签名**）直接下载：[Lume-Chat-v1.1.0.apk](https://github.com/Fishofriver/lume-chat-android/releases/download/v1.1.0/Lume-Chat-v1.1.0.apk)
+- v1.1.0 发布页面：[v1.1.0 Release](https://github.com/Fishofriver/lume-chat-android/releases/tag/v1.1.0)
+- v1.1.0 说明：上一稳定版，versionCode 5 / versionName 1.1.0；与 v1.1.1 使用同一 release keystore，可直接覆盖升级。
 
 - v1.0.2（**release 签名**）直接下载：[Lume-Chat-v1.0.2.apk](https://github.com/Fishofriver/lume-chat-android/releases/download/v1.0.2/Lume-Chat-v1.0.2.apk)
 - v1.0.2 发布页面：[v1.0.2 Release](https://github.com/Fishofriver/lume-chat-android/releases/tag/v1.0.2)
