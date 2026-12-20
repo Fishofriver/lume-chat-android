@@ -222,7 +222,9 @@ export function SettingsPage({
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
   const [auditBusy, setAuditBusy] = useState(false);
   const [auditNotice, setAuditNotice] = useState("");
-  const [mediaPromptAssist, setMediaPromptAssist] = useState(() => loadMediaPromptAssist());
+  const [mediaPromptAssist, setMediaPromptAssist] = useState<Record<"image" | "video", boolean>>(
+    () => ({ image: loadMediaPromptAssist("image"), video: loadMediaPromptAssist("video") }),
+  );
   const [updateDownloading, setUpdateDownloading] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
   const [updateFilePath, setUpdateFilePath] = useState("");
@@ -412,8 +414,10 @@ export function SettingsPage({
   }, [group]);
 
   useEffect(() => {
-    setMediaPromptAssist(loadMediaPromptAssist());
-    return subscribeMediaPromptAssist(setMediaPromptAssist);
+    setMediaPromptAssist({ image: loadMediaPromptAssist("image"), video: loadMediaPromptAssist("video") });
+    return subscribeMediaPromptAssist((mode, enabled) => {
+      setMediaPromptAssist((previous) => ({ ...previous, [mode]: enabled }));
+    });
   }, []);
 
   useEffect(() => {
@@ -1163,39 +1167,56 @@ export function SettingsPage({
               </div>
             </Section>
             <Section title="生图 / 生视频">
-              <div className="flex items-center justify-between gap-3 rounded-2xl border border-line bg-surface px-3.5 py-3">
-                <div className="min-w-0">
+              <div className="space-y-2.5">
+                <div className="rounded-2xl border border-line bg-surface px-3.5 py-3">
                   <p className="flex items-center gap-1.5 text-[13px] font-medium text-ink">
                     <Sparkles className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
                     用对话模型优化提示词
                   </p>
                   <p className="mt-1 text-[11px] leading-5 text-muted">
-                    与生图/生视频页面的勾选框实时同步。开启后先由对话模型优化提示词并等待你确认，确认前不会调用生图/生视频模型。
+                    生图页与设置里的「生图」开关实时同步；生视频页与设置里的「生视频」开关实时同步，两者互不影响。开启后先由对话模型优化提示词并等待你确认，确认前不会调用生图/生视频模型。
                   </p>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={mediaPromptAssist}
-                  onClick={() => {
-                    const next = !mediaPromptAssist;
-                    setMediaPromptAssist(next);
-                    saveMediaPromptAssist(next);
-                    logAudit("settings", next ? "开启生图/生视频提示词优化" : "关闭生图/生视频提示词优化", "info");
-                  }}
-                  className={clsx(
-                    "relative h-6 w-11 shrink-0 rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
-                    mediaPromptAssist ? "bg-accent" : "bg-line",
-                  )}
-                  aria-label="用对话模型优化提示词"
-                >
-                  <span
-                    className={clsx(
-                      "absolute top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition",
-                      mediaPromptAssist ? "left-[22px]" : "left-0.5",
-                    )}
-                  />
-                </button>
+                {(["image", "video"] as const).map((mode) => {
+                  const label = mode === "image" ? "生图" : "生视频";
+                  const enabled = mediaPromptAssist[mode];
+                  return (
+                    <div
+                      key={mode}
+                      className="flex items-center justify-between gap-3 rounded-2xl border border-line bg-surface px-3.5 py-3"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-[13px] font-medium text-ink">{label}提示词优化</p>
+                        <p className="mt-1 text-[11px] leading-5 text-muted">
+                          与{label}页面的勾选框实时同步；开启后先由对话模型优化提示词并等待确认。
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={enabled}
+                        onClick={() => {
+                          const next = !enabled;
+                          setMediaPromptAssist((previous) => ({ ...previous, [mode]: next }));
+                          saveMediaPromptAssist(mode, next);
+                          logAudit("settings", next ? `开启${label}提示词优化` : `关闭${label}提示词优化`, "info");
+                        }}
+                        className={clsx(
+                          "relative h-6 w-11 shrink-0 rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+                          enabled ? "bg-accent" : "bg-line",
+                        )}
+                        aria-label={`${label}：用对话模型优化提示词`}
+                      >
+                        <span
+                          className={clsx(
+                            "absolute top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition",
+                            enabled ? "left-[22px]" : "left-0.5",
+                          )}
+                        />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             </Section>
             <Section title="生成参数">

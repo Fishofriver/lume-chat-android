@@ -565,7 +565,7 @@ export function MediaStudio({
   const setTurns = onTurnsChange;
   const [selection, setSelection] = useState<MediaSelection | null>(null);
   const [params, setParams] = useState<MediaParams>(emptyParams());
-  const [assist, setAssist] = useState(() => loadMediaPromptAssist());
+  const [assist, setAssist] = useState(() => loadMediaPromptAssist(mode));
   const [continuePrevious, setContinuePrevious] = useState(true);
   const [videoSource, setVideoSource] = useState<VideoSourceMode>("text");
   const [paramsCollapsed, setParamsCollapsed] = useState(true);
@@ -660,9 +660,11 @@ export function MediaStudio({
   }, [prefsKey, legacyKey]);
 
   useEffect(() => {
-    setAssist(loadMediaPromptAssist());
-    return subscribeMediaPromptAssist(setAssist);
-  }, []);
+    setAssist(loadMediaPromptAssist(mode));
+    return subscribeMediaPromptAssist((changedMode, enabled) => {
+      if (changedMode === mode) setAssist(enabled);
+    });
+  }, [mode]);
 
   useEffect(() => {
     if (!approvalOpen) return;
@@ -1726,7 +1728,7 @@ export function MediaStudio({
               onChange={(event) => {
                 const next = event.target.checked;
                 setAssist(next);
-                saveMediaPromptAssist(next);
+                saveMediaPromptAssist(mode, next);
               }}
               className="h-3.5 w-3.5 accent-accent"
             />
