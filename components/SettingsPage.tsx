@@ -21,7 +21,9 @@ import {
   FolderOpen,
   FolderPlus,
   Info,
+  Maximize2,
   Palette,
+  Play,
   RefreshCw,
   Share2,
   ShieldCheck,
@@ -42,6 +44,7 @@ import {
 import { ModelSelect } from "@/components/ModelSelect";
 import { ProviderManager } from "@/components/ProviderManager";
 import { Select } from "@/components/Select";
+import { MediaPreviewOverlay } from "@/components/MediaPreviewOverlay";
 import { findSelectedModel } from "@/lib/model-selection";
 import { APP_AUTHOR, APP_VERSION, DEFAULT_UPDATE_SOURCE, UPDATE_CHANNEL_OPTIONS } from "@/lib/client/app-info";
 import { CLIENT_CONFIG } from "@/lib/client/config";
@@ -218,6 +221,7 @@ export function SettingsPage({
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupNotice, setBackupNotice] = useState("");
   const [mediaFilter, setMediaFilter] = useState<"all" | "image" | "video">("all");
+  const [previewMedia, setPreviewMedia] = useState<MediaLibraryItem | null>(null);
   const [directoryBusy, setDirectoryBusy] = useState(false);
   const [directoryNotice, setDirectoryNotice] = useState("");
   const [systemNotice, setSystemNotice] = useState("");
@@ -1573,13 +1577,19 @@ export function SettingsPage({
                         key={item.id}
                         className="overflow-hidden rounded-xl border border-line bg-canvas"
                       >
-                        <div className="aspect-square bg-black/5 dark:bg-white/5">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewMedia(item)}
+                          aria-label={`全屏预览：${item.prompt || mediaFileDisplayName(item.file)}`}
+                          title="点击全屏预览"
+                          className="group relative block aspect-square w-full bg-black/5 text-left dark:bg-white/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                        >
                           {item.kind === "video" ? (
                             <video
                               src={item.file.url}
-                              controls
                               playsInline
                               preload="metadata"
+                              muted
                               className="h-full w-full object-cover"
                             />
                           ) : (
@@ -1591,7 +1601,16 @@ export function SettingsPage({
                               loading="lazy"
                             />
                           )}
-                        </div>
+                          <span className="pointer-events-none absolute inset-0 grid place-items-center bg-black/0 transition group-hover:bg-black/20">
+                            <span className="grid h-9 w-9 place-items-center rounded-full bg-black/55 text-white shadow-lg">
+                              {item.kind === "video" ? (
+                                <Play className="h-4 w-4 fill-current" aria-hidden="true" />
+                              ) : (
+                                <Maximize2 className="h-4 w-4" aria-hidden="true" />
+                              )}
+                            </span>
+                          </span>
+                        </button>
                         <div className="space-y-1.5 p-2">
                           <p className="line-clamp-2 text-[11px] leading-4 text-muted" title={item.prompt}>
                             {item.prompt || mediaFileDisplayName(item.file)}
@@ -2212,6 +2231,10 @@ export function SettingsPage({
         ) : null}
         </div>
       </div>
+      <MediaPreviewOverlay
+        item={previewMedia}
+        onClose={() => setPreviewMedia(null)}
+      />
     </FullScreenPage>
   );
 }
