@@ -11,6 +11,7 @@ import {
   Archive,
   BatteryCharging,
   Bell,
+  BookOpen,
   CheckCircle2,
   Cpu,
   Download,
@@ -137,6 +138,7 @@ interface SettingsPageProps {
   onVerifyDirectories: () => Promise<void>;
   onRevokeAllAuthorizations?: () => void | Promise<void>;
   onReplayOnboarding?: () => void;
+  onOpenGuide?: () => void;
   onExportBackup?: () => void | Promise<void>;
   onImportBackup?: () => void | Promise<void>;
 }
@@ -201,6 +203,7 @@ export function SettingsPage({
   onVerifyDirectories,
   onRevokeAllAuthorizations,
   onReplayOnboarding,
+  onOpenGuide,
   onExportBackup,
   onImportBackup,
 }: SettingsPageProps) {
@@ -1982,6 +1985,28 @@ export function SettingsPage({
                     className="shrink-0 rounded-xl border border-line px-3 py-2 text-xs font-medium text-ink transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                   >
                     查看引导
+                  </button>
+                </div>
+              </Section>
+            ) : null}
+            {onOpenGuide ? (
+              <Section title="使用说明">
+                <div className="flex items-center justify-between gap-3 rounded-2xl border border-line bg-surface px-3.5 py-3">
+                  <div className="min-w-0">
+                    <p className="flex items-center gap-1.5 text-[13px] font-medium text-ink">
+                      <BookOpen className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                      新手使用说明
+                    </p>
+                    <p className="mt-1 text-[11px] leading-5 text-muted">
+                      四页快速了解模型配置、对话、生图生视频、文档插件与隐私数据。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenGuide}
+                    className="shrink-0 rounded-xl border border-line px-3 py-2 text-xs font-medium text-ink transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  >
+                    查看说明
                   </button>
                 </div>
               </Section>

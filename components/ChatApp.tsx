@@ -20,6 +20,7 @@ import {
 import { Capacitor } from "@capacitor/core";
 
 import { Composer } from "@/components/Composer";
+import { BeginnerGuidePage } from "@/components/BeginnerGuidePage";
 import { EmptyState } from "@/components/EmptyState";
 import { FileCenterPage } from "@/components/FileCenterPage";
 import { LogoMark } from "@/components/Logo";
@@ -35,6 +36,7 @@ import { SettingsPage, type SettingsGroup } from "@/components/SettingsPage";
 import { Sidebar } from "@/components/Sidebar";
 import { SkillsPage } from "@/components/SkillsPage";
 import { TopBar } from "@/components/TopBar";
+import { WhatsNewModal } from "@/components/WhatsNewModal";
 import { APP_VERSION } from "@/lib/client/app-info";
 import { streamChat } from "@/lib/client/chat";
 import { CLIENT_CONFIG } from "@/lib/client/config";
@@ -93,6 +95,18 @@ import {
   saveOnboardingCompleted,
 } from "@/lib/client/onboarding";
 import { buildSystemPrompt } from "@/lib/client/presets";
+import {
+  hasPendingBeginnerGuide,
+  hasSeenBeginnerGuide,
+  markBeginnerGuidePending,
+  saveBeginnerGuideSeen,
+} from "@/lib/client/beginner-guide";
+import {
+  loadLastSeenVersion,
+  resolveWhatsNew,
+  saveLastSeenVersion,
+  type ReleaseHighlight,
+} from "@/lib/client/whats-new";
 import { getModelsResponse } from "@/lib/client/providers";
 import {
   loadSkills,
@@ -181,7 +195,7 @@ interface GenerationState {
   messageId: string;
 }
 
-type OverlayPage = "settings" | "plugins" | "skills" | "files";
+type OverlayPage = "settings" | "plugins" | "skills" | "files" | "guide";
 
 interface PageLayer {
   id: number;
@@ -276,6 +290,9 @@ export default function ChatApp() {
     useState<ToolPermissionRequest | null>(null);
   const [permissionDraft, setPermissionDraft] = useState("");
   const [showOnboarding, setShowOnboarding] = useState(false);
+  const [showBeginnerGuide, setShowBeginnerGuide] = useState(false);
+  const firstRunOnboardingRef = useRef(false);
+  const [whatsNewNotes, setWhatsNewNotes] = useState<ReleaseHighlight[]>([]);
   const [compacting, setCompacting] = useState(false);
   const [historyTruncated, setHistoryTruncated] = useState(false);
   const [skillPickerOpen, setSkillPickerOpen] = useState(false);
@@ -427,7 +444,24 @@ export default function ChatApp() {
       } catch {
         /* Keep the default chat mode. */
       }
-      setShowOnboarding(!hasCompletedOnboarding());
+      const onboardingCompleted = hasCompletedOnboarding();
+      setShowOnboarding(!onboardingCompleted);
+      firstRunOnboardingRef.current = !onboardingCompleted;
+      setShowBeginnerGuide(
+        onboardingCompleted &&
+          hasPendingBeginnerGuide() &&
+          !hasSeenBeginnerGuide(),
+      );
+      const notes = resolveWhatsNew(
+        loadLastSeenVersion(),
+        onboardingCompleted,
+        APP_VERSION,
+      );
+      if (notes.length > 0) {
+        setWhatsNewNotes(notes);
+      } else if (onboardingCompleted) {
+        saveLastSeenVersion(APP_VERSION);
+      }
       setHydrated(true);
       logDiagnostic(
         "info",
@@ -2849,12 +2883,31 @@ export default function ChatApp() {
 
   function handleFinishOnboarding() {
     saveOnboardingCompleted();
+    saveLastSeenVersion(APP_VERSION);
     setShowOnboarding(false);
+    setWhatsNewNotes([]);
+    if (firstRunOnboardingRef.current) {
+      firstRunOnboardingRef.current = false;
+      markBeginnerGuidePending();
+      setShowBeginnerGuide(true);
+    }
   }
 
   function handleReplayOnboarding() {
+    firstRunOnboardingRef.current = false;
     resetOnboarding();
+    setWhatsNewNotes([]);
     setShowOnboarding(true);
+  }
+
+  function handleCloseBeginnerGuide() {
+    saveBeginnerGuideSeen();
+    setShowBeginnerGuide(false);
+  }
+
+  function handleCloseWhatsNew() {
+    saveLastSeenVersion(APP_VERSION);
+    setWhatsNewNotes([]);
   }
 
   function handleOpenProvidersFromOnboarding() {
@@ -3600,6 +3653,7 @@ export default function ChatApp() {
             onVerifyDirectories={handleVerifyDirectories}
             onRevokeAllAuthorizations={handleRevokeAllAuthorizations}
             onReplayOnboarding={handleReplayOnboarding}
+            onOpenGuide={() => pushPage("guide")}
             onExportBackup={handleExportBackup}
             onImportBackup={handleImportBackup}
           />
@@ -3617,6 +3671,12 @@ export default function ChatApp() {
             onClose={closeTopPage}
             onDeleteFile={handleDeleteFile}
             onCleanupCache={handleCleanupCache}
+          />
+        ) : layer.page === "guide" ? (
+          <BeginnerGuidePage
+            key={layer.id}
+            zIndex={60 + index * 2}
+            onClose={closeTopPage}
           />
         ) : (
           <SkillsPage
@@ -3940,6 +4000,17 @@ export default function ChatApp() {
           }
           onOpenProviders={handleOpenProvidersFromOnboarding}
           onFinish={handleFinishOnboarding}
+        />
+      ) : null}
+      <WhatsNewModal
+        open={whatsNewNotes.length > 0}
+        notes={whatsNewNotes}
+        onClose={handleCloseWhatsNew}
+      />
+      {showBeginnerGuide && !showOnboarding ? (
+        <BeginnerGuidePage
+          onClose={handleCloseBeginnerGuide}
+          zIndex={130}
         />
       ) : null}
     </div>
