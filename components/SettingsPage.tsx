@@ -1,5 +1,6 @@
 "use client";
 
+
 import {
   useEffect,
   useLayoutEffect,
@@ -45,6 +46,7 @@ import { ModelSelect } from "@/components/ModelSelect";
 import { ProviderManager } from "@/components/ProviderManager";
 import { Select } from "@/components/Select";
 import { MediaPreviewOverlay } from "@/components/MediaPreviewOverlay";
+import { useConfirmation } from "@/components/ConfirmDialog";
 import { findSelectedModel } from "@/lib/model-selection";
 import { APP_AUTHOR, APP_VERSION, DEFAULT_UPDATE_SOURCE, UPDATE_CHANNEL_OPTIONS } from "@/lib/client/app-info";
 import { CLIENT_CONFIG } from "@/lib/client/config";
@@ -65,17 +67,15 @@ import {
   addUpdateProgressListener,
   cancelUpdateDownload,
   downloadUpdate,
+  getLaunchAnimation,
   installUpdate,
   openSystemSettings,
+  setLaunchAnimation,
   type UpdateProgress,
 } from "@/lib/client/shell";
 import { formatByteSize } from "@/lib/client/extensions";
 import { REPLY_STYLE_OPTIONS } from "@/lib/client/presets";
-import {
-  isReasoningEffort,
-  modelSupportsReasoningEffort,
-  REASONING_EFFORT_OPTIONS,
-} from "@/lib/reasoning";
+import { ReasoningControls } from "@/components/ChatModelPicker";
 import { saveMediaToDownloads } from "@/lib/client/media-service";
 import {
   loadMediaPromptAssist,
@@ -178,6 +178,67 @@ function Section({
   );
 }
 
+function LaunchAnimationSetting() {
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void getLaunchAnimation().then((value) => {
+      if (active) setEnabled(value);
+    });
+    return () => { active = false; };
+  }, []);
+
+  if (enabled === null) return null;
+
+  async function toggle(next: boolean) {
+    setSaving(true);
+    setError(false);
+    try {
+      await setLaunchAnimation(next);
+      setEnabled(next);
+    } catch {
+      setError(true);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Section title="启动动画">
+      <div className="flex items-center justify-between gap-3 rounded-2xl border border-line bg-surface px-3.5 py-3">
+        <div className="min-w-0">
+          <p className="text-[13px] font-medium text-ink">播放启动动画</p>
+          <p id="launch-animation-description" className="mt-1 text-[11px] leading-5 text-muted">
+            仅在应用冷启动时播放，约 5 秒。从后台返回时不播放。
+          </p>
+          {error ? <p role="alert" className="mt-1 text-[11px] text-danger">保存失败，请重试。</p> : null}
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-label="播放启动动画"
+          aria-describedby="launch-animation-description"
+          aria-checked={enabled}
+          disabled={saving}
+          onClick={() => void toggle(!enabled)}
+          className={clsx(
+            "relative h-6 w-11 shrink-0 rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60",
+            enabled ? "bg-accent" : "bg-line",
+          )}
+        >
+          <span className={clsx(
+            "absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-transform",
+            enabled ? "translate-x-5" : "translate-x-0",
+          )} />
+        </button>
+      </div>
+    </Section>
+  );
+}
+
 export function SettingsPage({
   onClose,
   zIndex,
@@ -210,6 +271,7 @@ export function SettingsPage({
   onExportBackup,
   onImportBackup,
 }: SettingsPageProps) {
+  const { ask, dialog } = useConfirmation();
   const [group, setGroup] = useState<SettingsGroup>(initialGroup);
   const [tabMotion, setTabMotion] = useState<"next" | "previous" | null>(null);
   const [gestureInsets, setGestureInsets] = useState<GestureInsets>(ZERO_GESTURE_INSETS);
@@ -1024,6 +1086,7 @@ export function SettingsPage({
                 ))}
               </div>
             </Section>
+            <LaunchAnimationSetting />
             <Section title="界面模式">
               {showDesktopToggle ? (
                 <div className="rounded-2xl border border-line bg-surface px-3.5 py-3">
@@ -1143,33 +1206,15 @@ export function SettingsPage({
                   当前：{selected.providerName} / {selected.modelLabel}
                 </p>
               ) : null}
-              <div className="mt-3 flex items-center justify-between gap-3 rounded-2xl border border-line bg-surface px-3.5 py-2.5">
-                <div className="min-w-0">
-                  <p className="text-xs font-medium text-ink">默认推理强度</p>
-                  <p className="mt-0.5 text-[11px] leading-5 text-faint">
-                    可在输入栏随时调整；仅对支持的模型生效。
-                  </p>
-                </div>
-                <Select
-                  value={settings.reasoningEffort ?? "auto"}
-                  options={REASONING_EFFORT_OPTIONS.map((option) => ({
-                    value: option.value,
-                    label: option.label,
-                    description: option.description,
-                    disabled:
-                      option.value !== "auto" &&
-                      !(
-                        selected &&
-                        modelSupportsReasoningEffort(selected.model, selected.modelLabel)
-                      ),
-                  }))}
-                  onChange={(value) => {
-                    if (isReasoningEffort(value)) onChange({ reasoningEffort: value });
-                  }}
-                  disabled={loadingModels || !selected}
-                  ariaLabel="默认推理强度"
-                  title="默认推理强度"
-                  className="h-9 w-auto min-w-[5.5rem] px-2.5 text-xs font-medium"
+              <div className="mt-3 rounded-2xl border border-line bg-surface px-3.5 py-2.5">
+                <p className="mb-2 text-[11px] leading-5 text-muted">
+                  默认推理深度也可在对话输入栏调整。
+                </p>
+                <ReasoningControls
+                  model={selected}
+                  effort={settings.reasoningEffort ?? "auto"}
+                  onEffortChange={(effort) => onChange({ reasoningEffort: effort })}
+                  disabled={loadingModels}
                 />
               </div>
             </Section>
@@ -1475,11 +1520,7 @@ export function SettingsPage({
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
-                          if (window.confirm(`永久删除归档对话「${conversation.title}」？`)) {
-                            onDeleteConversation(conversation.id);
-                          }
-                        }}
+                        onClick={() => onDeleteConversation(conversation.id)}
                         aria-label={`删除归档对话：${conversation.title}`}
                         className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-muted transition hover:bg-danger/10 hover:text-danger"
                       >
@@ -1519,11 +1560,11 @@ export function SettingsPage({
                     {mediaLibrary.length > 0 ? (
                       <button
                         type="button"
-                        onClick={() => {
-                          if (window.confirm("清空全局媒体库？对话里的媒体文件不会被删除。")) {
-                            onClearMediaLibrary();
-                          }
-                        }}
+                        onClick={() => ask({
+                          title: "清空媒体库",
+                          description: "清空全局媒体库？对话里的媒体文件会保留。",
+                          onConfirm: onClearMediaLibrary,
+                        })}
                         className="h-8 shrink-0 whitespace-nowrap rounded-lg border border-line px-2.5 text-[11px] font-medium text-danger transition hover:bg-danger/10"
                       >
                         清空媒体库
@@ -1638,7 +1679,11 @@ export function SettingsPage({
                             </div>
                             <button
                               type="button"
-                              onClick={() => onDeleteMediaItem(item.id)}
+                              onClick={() => ask({
+                                title: "从媒体库删除",
+                                description: "将这项记录从全局媒体库移除。会话中仍引用的文件会保留。",
+                                onConfirm: () => onDeleteMediaItem(item.id),
+                              })}
                               aria-label="从媒体库删除"
                               title="从媒体库删除"
                               className="grid h-7 w-7 place-items-center rounded-lg text-muted transition hover:bg-danger/10 hover:text-danger"
@@ -2235,6 +2280,7 @@ export function SettingsPage({
         item={previewMedia}
         onClose={() => setPreviewMedia(null)}
       />
+      {dialog}
     </FullScreenPage>
   );
 }

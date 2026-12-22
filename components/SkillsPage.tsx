@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Check, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
 
 import { FullScreenPage } from "@/components/FullScreenPage";
+import { useConfirmation } from "@/components/ConfirmDialog";
 import { Select } from "@/components/Select";
 import { newId } from "@/lib/client/storage";
 import { SKILL_PLUGIN_OPTIONS } from "@/lib/client/skills";
@@ -63,6 +64,7 @@ export function SkillsPage({
   onClose,
   zIndex,
 }: SkillsPageProps) {
+  const { ask, dialog } = useConfirmation();
   const [draft, setDraft] = useState<SkillDraft | null>(null);
   const [error, setError] = useState("");
 
@@ -85,9 +87,14 @@ export function SkillsPage({
   }
 
   function removeSkill(skill: Skill) {
-    if (!window.confirm(`删除技能「${skill.name}」？`)) return;
-    onChange(skills.filter((item) => item.id !== skill.id));
-    if (draft?.id === skill.id) setDraft(null);
+    ask({
+      title: "删除技能",
+      description: `确定删除技能「${skill.name}」吗？`,
+      onConfirm: () => {
+        onChange(skills.filter(item => item.id !== skill.id));
+        setDraft(current => current?.id === skill.id ? null : current);
+      },
+    });
   }
 
   function saveDraft() {
@@ -415,6 +422,7 @@ export function SkillsPage({
           </div>
         )}
       </div>
+      {dialog}
     </FullScreenPage>
   );
 }

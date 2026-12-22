@@ -24,6 +24,7 @@ import { Capacitor } from "@capacitor/core";
 
 import { FullScreenPage } from "@/components/FullScreenPage";
 import { FilePreviewModal } from "@/components/FilePreviewModal";
+import { useConfirmation } from "@/components/ConfirmDialog";
 import { Select } from "@/components/Select";
 import {
   LumeFiles,
@@ -197,11 +198,15 @@ export function FileCenterPage({
     }
   }
 
+  function requestDelete(item: FileLibraryItem) {
+    ask({
+      title: "删除文件",
+      description: `确定删除「${item.name}」吗？该文件会从本机文件和会话引用中移除。`,
+      onConfirm: () => { void handleDelete(item); },
+    });
+  }
+
   async function handleDelete(item: FileLibraryItem) {
-    const confirmed = window.confirm(
-      `确定删除「${item.name}」吗？该文件会从本机文件和会话引用中移除。`,
-    );
-    if (!confirmed) return;
     setError("");
     try {
       await onDeleteFile(item);
@@ -214,11 +219,17 @@ export function FileCenterPage({
     }
   }
 
+  const { ask, dialog } = useConfirmation();
+
+  function requestCleanup() {
+    ask({
+      title: "清理缓存",
+      description: "清理本机媒体目录中未被对话或媒体库引用的文件？正在使用的文件会保留。",
+      onConfirm: () => { void handleCleanup(); },
+    });
+  }
+
   async function handleCleanup() {
-    const confirmed = window.confirm(
-      "清理本机媒体目录中没有被任何对话或媒体库引用的缓存文件。正在使用的文件不会被删除，是否继续？",
-    );
-    if (!confirmed) return;
     setError("");
     setCleaning(true);
     try {
@@ -321,7 +332,7 @@ export function FileCenterPage({
               />
               <button
                 type="button"
-                onClick={() => void handleCleanup()}
+                onClick={requestCleanup}
                 disabled={cleaning}
                 className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-line px-3 text-xs font-medium text-muted transition hover:border-accent/40 hover:text-accent disabled:opacity-60"
               >
@@ -471,7 +482,7 @@ export function FileCenterPage({
                     </button>
                     <button
                       type="button"
-                      onClick={() => void handleDelete(item)}
+                      onClick={() => requestDelete(item)}
                       aria-label={`删除 ${item.name}`}
                       title="删除"
                       className="grid h-7 w-7 place-items-center rounded-lg text-muted transition hover:bg-danger/10 hover:text-danger"
@@ -491,8 +502,9 @@ export function FileCenterPage({
           onClose={() => setPreviewItem(null)}
           onDownload={handleDownload}
           onShare={handleShare}
-          onDelete={handleDelete}
+          onDelete={requestDelete}
         />
+        {dialog}
       </div>
     </FullScreenPage>
   );

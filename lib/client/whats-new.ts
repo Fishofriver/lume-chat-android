@@ -1,8 +1,9 @@
-import { APP_VERSION } from "@/lib/client/app-info";
+import { APP_VERSION, DEBUG_STAGE } from "@/lib/client/app-info";
 import { compareVersions } from "@/lib/client/update";
 
 /** Last app version whose update notes have been shown (or skipped) on this device. */
-export const WHATS_NEW_STORAGE_KEY = "lume.whats-new.version";
+const RELEASE_KEY = "lume.whats-new.version";
+export const WHATS_NEW_STORAGE_KEY = DEBUG_STAGE ? `${RELEASE_KEY}.${APP_VERSION}.${DEBUG_STAGE}` : RELEASE_KEY;
 
 export interface ReleaseHighlight {
   version: string;
@@ -30,6 +31,18 @@ export const RELEASE_HIGHLIGHTS: ReleaseHighlight[] = [
       "设置「归档与媒体」：修复媒体库操作栏溢出，图片/视频缩略图支持点击全屏预览。",
     ],
   },
+  {
+    version: "1.2.0",
+    title: "从 v1.1.1 到 v1.2.0",
+    highlights: [
+      "长对话与流式回复更顺畅。会话按变更增量保存，改进旧数据迁移、存储恢复和停止生成后的收尾。",
+      "模型可按服务商与用途管理，支持搜索、批量分类和手动覆盖能力。对话输入栏可选模型支持的推理档位。",
+      "对话加号菜单汇集附件、技能与计划模式。确认整份计划后按顺序执行，保留权限审批，支持暂停、继续和取消。",
+      "生视频支持 MiniMax、火山方舟、可灵、阿里云百炼、PixVerse 和 Vidu。可按型号从本机选首尾帧或参考图。",
+      "输入栏为内容腾出更多空间。图片预览支持缩放和拖动，侧栏可直接新建对话、生图或生视频。",
+      "新增冷启动动画，可在「外观与界面」关闭。未看过新手说明的用户会收到一次可跳过的提示。",
+    ],
+  },
 ];
 
 function normalizeVersion(value: string | null | undefined): string | null {
@@ -41,7 +54,10 @@ function normalizeVersion(value: string | null | undefined): string | null {
 export function loadLastSeenVersion(): string | null {
   if (typeof window === "undefined") return null;
   try {
-    return normalizeVersion(window.localStorage.getItem(WHATS_NEW_STORAGE_KEY));
+    const staged = window.localStorage.getItem(WHATS_NEW_STORAGE_KEY);
+    const release = window.localStorage.getItem(RELEASE_KEY);
+    if (DEBUG_STAGE && staged === null && normalizeVersion(release) === APP_VERSION) return null;
+    return normalizeVersion(staged ?? release);
   } catch {
     return null;
   }

@@ -1,5 +1,6 @@
 import { Capacitor, SystemBars, SystemBarsStyle } from "@capacitor/core";
 import { setShellBackground, setShellDesktopMode } from "@/lib/client/shell";
+import { normalizeReasoningEffort } from "@/lib/reasoning";
 
 import type {
   ApiChatMessage,
@@ -9,28 +10,19 @@ import type {
   Conversation,
   ConversationKind,
   PermissionPolicy,
-  ReplyStyle,
   Role,
   Settings,
   Theme,
   ToolCallRecord,
-  UpdateChannel,
 } from "@/lib/types";
 
 export const CHAT_STORAGE_KEY = "lume.chat.v1";
 export const SETTINGS_STORAGE_KEY = "lume.settings.v1";
-export const SESSION_STORAGE_KEY = "lume.session.v1";
 export const THEME_STORAGE_KEY = "lume.theme.v1";
 
 const ROLES: Role[] = ["user", "assistant"];
 const THEMES: Theme[] = ["light", "dark", "system"];
 const STATUSES = ["streaming", "done", "error", "stopped"] as const;
-
-interface StoredChat {
-  version: 1;
-  conversations: Conversation[];
-  activeId: string;
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -210,6 +202,7 @@ export function sanitizeMessage(value: unknown): ChatMessage | null {
     status: status as ChatMessage["status"],
     error: typeof value.error === "string" ? value.error : undefined,
     ...(value.interrupted === true ? { interrupted: true } : {}),
+    ...(role === "assistant" && value.planRecord === true ? { planRecord: true } : {}),
     ...(value.interjected === true ? { interjected: true } : {}),
     ...(typeof value.skillId === "string" && value.skillId
       ? { skillId: value.skillId }
@@ -232,168 +225,17 @@ export function sanitizeMessage(value: unknown): ChatMessage | null {
   };
 }
 
-function sanitizeConversation(value: unknown): Conversation | null {
-  if (!isRecord(value)) return null;
-  if (typeof value.id !== "string" || !value.id) return null;
-  const now = Date.now();
-  const title =
-    typeof value.title === "string" && value.title.trim()
-      ? value.title.trim().slice(0, 80)
-      : "新对话";
-  const messages = Array.isArray(value.messages)
-    ? value.messages.map(sanitizeMessage).filter((item): item is ChatMessage => Boolean(item))
-    : [];
-  const createdAt =
-    typeof value.createdAt === "number" && Number.isFinite(value.createdAt)
-      ? value.createdAt
-      : now;
-  const updatedAt =
-    typeof value.updatedAt === "number" && Number.isFinite(value.updatedAt)
-      ? value.updatedAt
-      : now;
-  return {
-    id: value.id,
-    kind: "chat",
-    title,
-    createdAt,
-    updatedAt,
-    archived: value.archived === true,
-    messages,
-    turns: [],
-  };
-}
-
-export function loadChatState(): { conversations: Conversation[]; activeId: string } {
-  try {
-    const raw = window.localStorage.getItem(CHAT_STORAGE_KEY);
-    const parsed: unknown = raw ? JSON.parse(raw) : null;
-    if (isRecord(parsed) && Array.isArray(parsed.conversations)) {
-      const conversations = parsed.conversations
-        .map(sanitizeConversation)
-        .filter((item): item is Conversation => Boolean(item));
-      if (conversations.length > 0) {
-        const activeId =
-          typeof parsed.activeId === "string" &&
-          conversations.some((conversation) => conversation.id === parsed.activeId)
-            ? parsed.activeId
-            : conversations[0].id;
-  return { conversations, activeId };
-      }
-    }
-  } catch {
-    /* Corrupt local data is replaced by a fresh conversation. */
-  }
-  const conversation = createConversation();
-  return { conversations: [conversation], activeId: conversation.id };
-}
-
-export function saveChatState(
-  conversations: Conversation[],
-  activeId: string,
-): void {
-  const payload: StoredChat = { version: 1, conversations, activeId };
-  try {
-    window.localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(payload));
-  } catch {
-    /* Quota errors or private mode should not break the chat. */
-  }
-}
-
-export function loadSettings(): Settings {
-  let settings: Settings = {
-    providerId: "",
-    model: "",
-    reasoningEffort: "auto",
-    systemPrompt: "",
-    theme: "system",
-    desktopMode: false,
-  };
+export function loadSettings(onLegacyReasoningMigration?: () => void): Settings {
+  let settings = sanitizeSettings(null);
   try {
     const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (raw) {
-      const parsed: unknown = JSON.parse(raw);
-      if (isRecord(parsed)) {
-        if (typeof parsed.providerId === "string") settings.providerId = parsed.providerId;
-        if (typeof parsed.model === "string") settings.model = parsed.model;
-        if (
-          parsed.reasoningEffort === "auto" ||
-          parsed.reasoningEffort === "low" ||
-          parsed.reasoningEffort === "medium" ||
-          parsed.reasoningEffort === "high"
-        ) {
-          settings.reasoningEffort = parsed.reasoningEffort;
-        }
-        if (
-          typeof parsed.contextWindowTokens === "number" &&
-          Number.isFinite(parsed.contextWindowTokens)
-        ) {
-          settings.contextWindowTokens = Math.min(
-            2000000,
-            Math.max(4096, Math.round(parsed.contextWindowTokens)),
-          );
-        }
-        if (typeof parsed.autoCompact === "boolean") {
-          settings.autoCompact = parsed.autoCompact;
-        }
-        if (typeof parsed.chatRetries === "number" && Number.isFinite(parsed.chatRetries)) {
-          settings.chatRetries = Math.min(3, Math.max(0, Math.round(parsed.chatRetries)));
-        }
-        if (typeof parsed.fallbackProviderId === "string") {
-          settings.fallbackProviderId = parsed.fallbackProviderId.trim().slice(0, 120);
-        }
-        if (typeof parsed.fallbackModel === "string") {
-          settings.fallbackModel = parsed.fallbackModel.trim().slice(0, 200);
-        }
-        if (
-          typeof parsed.temperature === "number" &&
-          Number.isFinite(parsed.temperature)
-        ) {
-          settings.temperature = Math.min(2, Math.max(0, parsed.temperature));
-        }
-        if (typeof parsed.systemPrompt === "string") settings.systemPrompt = parsed.systemPrompt;
-        if (
-          typeof parsed.chatIdleTimeoutSec === "number" &&
-          Number.isFinite(parsed.chatIdleTimeoutSec)
-        ) {
-          settings.chatIdleTimeoutSec = Math.min(
-            600,
-            Math.max(15, Math.round(parsed.chatIdleTimeoutSec)),
-          );
-        }
-        if (
-          typeof parsed.imageTimeoutSec === "number" &&
-          Number.isFinite(parsed.imageTimeoutSec)
-        ) {
-          settings.imageTimeoutSec = Math.min(
-            1800,
-            Math.max(30, Math.round(parsed.imageTimeoutSec)),
-          );
-        }
-        if (typeof parsed.updateSource === "string") {
-          settings.updateSource = parsed.updateSource.trim().slice(0, 500);
-        }
-        if (parsed.updateChannel === "stable" || parsed.updateChannel === "beta") {
-          settings.updateChannel = parsed.updateChannel as UpdateChannel;
-        }
-        if (
-          parsed.replyStyle === "default" ||
-          parsed.replyStyle === "concise" ||
-          parsed.replyStyle === "detailed" ||
-          parsed.replyStyle === "friendly"
-        ) {
-          settings.replyStyle = parsed.replyStyle as ReplyStyle;
-        }
-        const isPolicy = (value: unknown): value is PermissionPolicy =>
-          value === "ask" || value === "always" || value === "deny";
-        if (isPolicy(parsed.fileReadPolicy)) settings.fileReadPolicy = parsed.fileReadPolicy;
-        if (isPolicy(parsed.fileWritePolicy)) settings.fileWritePolicy = parsed.fileWritePolicy;
-        if (parsed.mediaLibraryOrder === "newest" || parsed.mediaLibraryOrder === "oldest") {
-          settings.mediaLibraryOrder = parsed.mediaLibraryOrder;
-        }
-        if (typeof parsed.theme === "string" && THEMES.includes(parsed.theme as Theme)) {
-          settings.theme = parsed.theme as Theme;
-        }
-        if (typeof parsed.desktopMode === "boolean") settings.desktopMode = parsed.desktopMode;
+      const value: unknown = JSON.parse(raw);
+      settings = sanitizeSettings(value, onLegacyReasoningMigration);
+      // Preserve existing provider IDs verbatim. Imports have separate size limits.
+      if (isRecord(value)) {
+        if (typeof value.providerId === "string") settings.providerId = value.providerId;
+        if (typeof value.model === "string") settings.model = value.model;
       }
     }
     const storedTheme = window.localStorage.getItem(THEME_STORAGE_KEY);
@@ -407,7 +249,7 @@ export function loadSettings(): Settings {
 }
 
 /** Validate an imported/stored settings object (backup restore etc.). */
-export function sanitizeSettings(value: unknown): Settings {
+export function sanitizeSettings(value: unknown, onLegacyReasoningMigration?: () => void): Settings {
   const settings: Settings = {
     providerId: "",
     model: "",
@@ -419,14 +261,8 @@ export function sanitizeSettings(value: unknown): Settings {
   if (!isRecord(value)) return settings;
   if (typeof value.providerId === "string") settings.providerId = value.providerId.trim().slice(0, 120);
   if (typeof value.model === "string") settings.model = value.model.trim().slice(0, 200);
-  if (
-    value.reasoningEffort === "auto" ||
-    value.reasoningEffort === "low" ||
-    value.reasoningEffort === "medium" ||
-    value.reasoningEffort === "high"
-  ) {
-    settings.reasoningEffort = value.reasoningEffort;
-  }
+  settings.reasoningEffort = normalizeReasoningEffort(value.reasoningEffort);
+  if (value.reasoningEffort === "medium") onLegacyReasoningMigration?.();
   if (
     typeof value.contextWindowTokens === "number" &&
     Number.isFinite(value.contextWindowTokens)
@@ -490,18 +326,6 @@ export function saveSettings(settings: Settings): void {
     window.localStorage.setItem(THEME_STORAGE_KEY, settings.theme);
   } catch {
     /* Storage can be unavailable in private mode. */
-  }
-}
-
-export function getOrCreateSessionId(): string {
-  try {
-    const existing = window.localStorage.getItem(SESSION_STORAGE_KEY);
-    if (existing && /^[A-Za-z0-9._:-]{8,128}$/.test(existing)) return existing;
-    const created = newId();
-    window.localStorage.setItem(SESSION_STORAGE_KEY, created);
-    return created;
-  } catch {
-    return newId();
   }
 }
 
@@ -615,7 +439,7 @@ export function applyTheme(theme: Theme): void {
         // Shell is unavailable (e.g. running in a browser); ignore.
       }
       try {
-        await setShellBackground(dark);
+        await setShellBackground(dark, theme);
       } catch {
         // Older shells without LumeShell fall back to the native theme color.
       }

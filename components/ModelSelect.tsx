@@ -49,6 +49,7 @@ export function ModelSelect({
             value: modelSelectionValue(provider.id, item.id),
             label: item.label,
             description: item.description,
+            disabled: item.disabled,
             group: provider.name,
           })),
         ),

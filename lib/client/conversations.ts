@@ -249,18 +249,33 @@ export function loadUnifiedConversations(): {
   conversations: Conversation[];
   activeByKind: ActiveByKind;
   migrated: boolean;
+  savedAt: number;
+  complete: boolean;
 } {
   let conversations: Conversation[] = [];
   let preferred: Partial<ActiveByKind> = {};
   let migrated = false;
+  let savedAt = 0;
+  let complete = true;
   try {
     const raw = window.localStorage.getItem(UNIFIED_STORAGE_KEY);
     if (raw) {
       const parsed: unknown = JSON.parse(raw);
-      if (isRecord(parsed) && Array.isArray(parsed.conversations)) {
+      complete = false;
+      if (isRecord(parsed) && (parsed.version === 1 || parsed.version == null) && Array.isArray(parsed.conversations)) {
         conversations = parsed.conversations
           .map((item) => sanitizeConversation(item, "chat"))
           .filter((item): item is Conversation => Boolean(item));
+        complete = conversations.length > 0 && conversations.length === parsed.conversations.length &&
+          new Set(conversations.map(c => c.id)).size === conversations.length &&
+          conversations.every((c, index) => {
+            const raw = (parsed.conversations as unknown[])[index];
+            return isRecord(raw) && Array.isArray(raw.messages) && Array.isArray(raw.turns) &&
+              raw.messages.length === c.messages.length && raw.turns.length === c.turns.length;
+          });
+        if (complete && conversations.length && typeof parsed.savedAt === "number" && Number.isSafeInteger(parsed.savedAt)) {
+          savedAt = parsed.savedAt;
+        }
         if (isRecord(parsed.activeByKind)) {
           for (const kind of KINDS) {
             const value = parsed.activeByKind[kind];
@@ -285,10 +300,11 @@ export function loadUnifiedConversations(): {
       }
     }
   } catch {
+    complete = false;
     conversations = [];
   }
   const normalized = ensureActive(conversations, preferred);
-  return { ...normalized, migrated };
+  return { ...normalized, migrated, savedAt, complete };
 }
 
 export function sanitizeActiveByKind(value: unknown): Partial<ActiveByKind> {
@@ -300,56 +316,37 @@ export function sanitizeActiveByKind(value: unknown): Partial<ActiveByKind> {
   return result;
 }
 
+export function serializeMediaTurn(turn: MediaTurn): MediaTurn {
+  if (!turn.referenceImages) return turn;
+  return {
+    ...turn,
+    referenceImages: turn.referenceImages.map(ref => ({
+      ...ref,
+      fullUrl: ref.fullUrl && !/^(data:|blob:)/i.test(ref.fullUrl) ? ref.fullUrl : undefined,
+    })),
+  };
+}
+
 export function serializeConversation(conversation: Conversation): Conversation {
   return {
     ...conversation,
-    turns:
-      conversation.kind === "chat"
-        ? []
-        : conversation.turns.map((turn) => ({
-            ...turn,
-            ...(turn.referenceImages
-              ? {
-                  referenceImages: turn.referenceImages.map((ref) => ({
-                    ...ref,
-                    fullUrl:
-                      ref.fullUrl && !/^(data:|blob:)/i.test(ref.fullUrl)
-                        ? ref.fullUrl
-                        : undefined,
-                  })),
-                }
-              : {}),
-          })),
+    turns: conversation.kind === "chat" ? [] : conversation.turns.map(serializeMediaTurn),
   };
 }
 
 export function saveUnifiedConversations(
   conversations: Conversation[],
   activeByKind: ActiveByKind,
-): void {
+  savedAt = Date.now(),
+): boolean {
   try {
-    window.localStorage.setItem(
-      UNIFIED_STORAGE_KEY,
-      JSON.stringify({
-        version: 1,
-        conversations: conversations.map(serializeConversation),
-        activeByKind,
-      }),
-    );
+    window.localStorage.setItem(UNIFIED_STORAGE_KEY, JSON.stringify({
+      version: 1, savedAt, conversations: conversations.map(serializeConversation), activeByKind,
+    }));
+    return true;
   } catch {
-    /* Storage quota errors should not break the UI. */
+    return false;
   }
-}
-
-export function toStoredPayload(
-  conversations: Conversation[],
-  activeByKind: ActiveByKind,
-): { version: number; conversations: Conversation[]; activeByKind: ActiveByKind } {
-  return {
-    version: 1,
-    conversations: conversations.map(serializeConversation),
-    activeByKind,
-  };
 }
 
 export function createConversationOfKind(kind: ConversationKind): Conversation {

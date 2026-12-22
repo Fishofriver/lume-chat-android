@@ -173,34 +173,75 @@ describe("buildUpstreamBody", () => {
 
   it("maps reasoning effort per API style and omits temperature when enabled", () => {
     const chat = buildUpstreamBody(
-      "chat", "m", messages, "sys", 0.2, 100, [], "high",
+      "chat", "gpt-5.2", messages, "sys", 0.2, 100, [], "max",
     );
-    expect(chat.reasoning_effort).toBe("high");
+    expect(chat.reasoning_effort).toBe("xhigh");
     expect(chat.temperature).toBeUndefined();
-    expect(chat.max_tokens).toBe(100);
+    expect(chat.max_completion_tokens).toBe(100);
 
     const responses = buildUpstreamBody(
-      "responses", "m", messages, "sys", 0.2, 100, [], "low",
+      "responses", "gpt-5.2", messages, "sys", 0.2, 100, [], "none",
     );
-    expect(responses.reasoning).toEqual({ effort: "low" });
+    expect(responses.reasoning).toEqual({ effort: "none" });
     expect(responses.temperature).toBeUndefined();
 
     const anthropic = buildUpstreamBody(
-      "messages", "m", messages, "sys", 0.2, 100, [], "medium",
+      "messages", "claude-sonnet-4-20250514", messages, "sys", 0.2, 100, [], "low",
     );
-    expect(anthropic.thinking).toEqual({ type: "enabled", budget_tokens: 4096 });
-    expect(anthropic.max_tokens).toBe(5120);
+    expect(anthropic.thinking).toEqual({ type: "enabled", budget_tokens: 1024 });
+    expect(anthropic.max_tokens).toBe(2048);
     expect(anthropic.temperature).toBeUndefined();
 
     const high = buildUpstreamBody(
-      "messages", "m", messages, "sys", 0.2, 100, [], "high",
+      "messages", "claude-sonnet-4-20250514", messages, "sys", 0.2, 100, [], "high",
     );
     expect(high.thinking).toEqual({ type: "enabled", budget_tokens: 8192 });
     expect(high.max_tokens).toBe(9216);
 
+    const adaptive = buildUpstreamBody("messages", "claude-sonnet-4-6", messages, "sys", 0.2, 100, [], "max");
+    expect(adaptive.thinking).toEqual({ type: "adaptive" });
+    expect(adaptive.output_config).toEqual({ effort: "max" });
+    expect(adaptive.temperature).toBeUndefined();
+
+    const disabled = buildUpstreamBody("messages", "claude-sonnet-4-6", messages, "sys", 0.2, 100, [], "none");
+    expect(disabled.thinking).toEqual({ type: "disabled" });
+    expect(disabled.output_config).toBeUndefined();
+
     const auto = buildUpstreamBody("chat", "m", messages, "sys", 0.2, 100, [], "auto");
     expect(auto.reasoning_effort).toBeUndefined();
     expect(auto.temperature).toBe(0.2);
+    expect(buildUpstreamBody("chat", "m", messages, "sys", 0.2, 100, [], "high")).toEqual(auto);
+    expect(buildUpstreamBody("chat", "gpt-5", messages, "sys", 0.2, 100, [], "max").reasoning_effort).toBeUndefined();
+    expect(buildUpstreamBody("chat", "gpt-5.2", messages, "sys", 0.2, 100, [], "low", { reasoning: "off" }).reasoning_effort).toBeUndefined();
+  });
+
+  it("uses DeepSeek effort names and toggles by protocol", () => {
+    const body = (style: "chat" | "messages" | "responses", effort: "none" | "low" | "max") =>
+      buildUpstreamBody(style, "deepseek-flash", messages, "", 0.2, undefined, [], effort);
+    expect(body("chat", "none")).toMatchObject({ thinking: { type: "disabled" } });
+    expect(body("chat", "none").reasoning_effort).toBeUndefined();
+    expect(body("chat", "low")).toMatchObject({ thinking: { type: "enabled" }, reasoning_effort: "low" });
+    expect(body("messages", "max")).toMatchObject({ thinking: { type: "enabled" }, output_config: { effort: "max" } });
+    expect(body("responses", "max")).toMatchObject({ reasoning: { effort: "max" } });
+  });
+
+  it("replays the matching protocol reasoning for a tool step without exposing it to another protocol", () => {
+    const history = [
+      { role: "user" as const, content: "test" },
+      {
+        role: "assistant" as const, content: "",
+        toolCalls: [{ id: "call_1", name: "test", arguments: "{}" }],
+        deepseekReasoning: "fixture",
+        responsesReasoning: [{ type: "reasoning" as const, id: "rs_1", summary: [] }],
+      },
+      { role: "tool" as const, content: "done", toolCallId: "call_1" },
+    ];
+    const ds = buildUpstreamBody("chat", "deepseek-flash", history, "", 0.2, undefined, [], "high");
+    expect(ds.messages).toMatchObject([{}, { reasoning_content: "fixture" }, {}]);
+    const other = buildUpstreamBody("chat", "gpt-5.2", history, "", 0.2, undefined, [], "high");
+    expect(JSON.stringify(other)).not.toContain("reasoning_content");
+    const responses = buildUpstreamBody("responses", "gpt-5.2", history, "", 0.2, undefined, [], "high");
+    expect(responses.input).toMatchObject([{}, { type: "reasoning", id: "rs_1" }, { type: "function_call" }, {}]);
   });
 });
 

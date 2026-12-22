@@ -1,3 +1,5 @@
+import { officialVideoProtocol, VIDEO_SERVICES } from "@/lib/official-video-catalog";
+
 export type MediaKind = "image" | "video";
 
 export type MediaProtocol =
@@ -6,6 +8,12 @@ export type MediaProtocol =
   | "silicon-image"
   | "xai-video"
   | "silicon-video"
+  | "openai-video"
+  | "ark-video"
+  | "kling-video"
+  | "dashscope-video"
+  | "pixverse-video"
+  | "vidu-video"
   | "minimax-image"
   | "minimax-video";
 
@@ -37,11 +45,19 @@ export interface MediaModelSpec {
   qualities: string[];
   resolutions: string[];
   duration?: MediaDurationRange;
+  durations?: number[];
   maxN: number;
   maxRefs: number;
   editOnly: boolean;
   /** Up to two references can be addressed as first/last frames. */
   firstLastFrames: boolean;
+  firstFrame?: boolean;
+  pairedFrames?: boolean;
+  requiresFirstForLast?: boolean;
+  maxVideoImageBytes?: number;
+  maxVideoRequestBytes?: number;
+  textVideo?: boolean;
+  transport?: import("@/lib/types").MediaTransport;
   /** The provider supports editing an existing video. */
   supportsEdit: boolean;
   /** The provider accepts an auto/default aspect ratio (and may follow an input image). */
@@ -337,6 +353,8 @@ const MEDIA_MODELS: MediaModelSpec[] = [
     duration: { min: 4, max: 15, default: 5 },
     maxRefs: 2,
     firstLastFrames: true,
+    maxVideoImageBytes: 30_000_000,
+    maxVideoRequestBytes: 64_000_000,
     referenceVideo: {
       maxImages: 9,
       resolutions: ["768P", "2K"],
@@ -348,6 +366,8 @@ const MEDIA_MODELS: MediaModelSpec[] = [
     duration: { min: 4, max: 15, default: 5 },
     maxRefs: 2,
     firstLastFrames: true,
+    maxVideoImageBytes: 30_000_000,
+    maxVideoRequestBytes: 64_000_000,
     referenceVideo: {
       maxImages: 9,
       resolutions: ["768P", "480P"],
@@ -359,6 +379,8 @@ const MEDIA_MODELS: MediaModelSpec[] = [
     duration: { min: 4, max: 15, default: 5 },
     maxRefs: 2,
     firstLastFrames: true,
+    maxVideoImageBytes: 30_000_000,
+    maxVideoRequestBytes: 64_000_000,
     referenceVideo: {
       maxImages: 9,
       resolutions: ["768P", "480P"],
@@ -366,13 +388,15 @@ const MEDIA_MODELS: MediaModelSpec[] = [
   }),
   video("MiniMax-H3-Max", "MiniMax H3 Max", "minimax-video", {
     ratios: VIDEO_ASPECT_RATIOS,
-    resolutions: ["768P", "480P"],
+    resolutions: ["768P", "480P", "1080P"],
     duration: { min: 5, max: 15, default: 5 },
     maxRefs: 2,
     firstLastFrames: true,
+    maxVideoImageBytes: 30_000_000,
+    maxVideoRequestBytes: 64_000_000,
     referenceVideo: {
       maxImages: 9,
-      resolutions: ["768P", "480P"],
+      resolutions: ["768P", "480P", "1080P"],
     },
   }),
 
@@ -390,41 +414,44 @@ const MEDIA_MODELS: MediaModelSpec[] = [
   }),
 ];
 
-const MEDIA_BY_ID = new Map(MEDIA_MODELS.map((spec) => [spec.id, spec]));
+const MEDIA_BY_ID = new Map(MEDIA_MODELS.map(spec => [spec.id.toLowerCase(), spec]));
 
-const VIDEO_ID_PATTERN =
-  /(?:^|[/_.-])(video|videos|t2v|i2v|seedance)(?:[/_.-]|$)|grok-imagine-video|minimax-h3$|minimaxai\/minimax-h3/i;
-const IMAGE_ID_PATTERN =
-  /(?:^|[/_.-])(image|images|img|imagine|t2i|seedream|flux|dall-e|kolors)(?:[/_.-]|$)|gpt-image|qwen-image|moss-image|z-image|grok-imagine(?:$|-image)/i;
+/** Normalize only the lookup key. Never rewrite a provider's wire ID. */
+export function lookupId(id: string): string {
+  return id.normalize("NFKC").toLowerCase().trim()
+    .replace(/(?:\s*(?:\([^()]*\)|\[[^\]]*\]|【[^】]*】))+$/u, "")
+    .replace(/^(?:\[[^\]]*\]|【[^】]*】)\s*/u, "").trim();
+}
 
-/** IDs that are known media models, or clearly named as one. */
-export function classifyModelKind(id: string): "chat" | MediaKind {
-  const known = MEDIA_BY_ID.get(id);
+export function catalogEntry(id: string) {
+  const key = lookupId(id);
+  return MEDIA_BY_ID.get(key) ?? MEDIA_BY_ID.get(key.split("/").pop()?.split(":")[0] ?? "")
+    ?? MEDIA_BY_ID.get(key.split(":").pop() ?? "");
+}
+
+export function inferUse(id: string): import("@/lib/types").ModelUse | undefined {
+  const known = catalogEntry(id);
   if (known) return known.kind;
-  if (VIDEO_ID_PATTERN.test(id)) return "video";
-  if (IMAGE_ID_PATTERN.test(id)) return "image";
-  return "chat";
+  const name = (lookupId(id).split("/").pop() ?? "").replaceAll(":", "-");
+  const token = (pattern: RegExp) => pattern.test(name);
+  if (token(/sensevoice|xingchenasr|whisper|cosyvoice|tts[d]?[-_]?v?\d/)) return "audio";
+  if (token(/(?:^|[-_. ])(?:asr|tts[d]?|whisper|cosyvoice|sensevoice|audio|speech)(?:$|[-_. 0-9])/)) return "audio";
+  if (token(/(?:^|[-_. ])(?:embedding[s]?|rerank(?:er)?|ocr|moderation|bge)(?:$|[-_. 0-9])/)) return "other";
+  if (token(/(?:^|[-_. ])(?:gpt-image|qwen-image|minimax-h3-image|seedream)(?:$|[-_. 0-9])/)) return "image";
+  if (token(/(?:^|[-_. ])(?:video[s]?|t2v|i2v|r2v|seedance|kling|vidu|viduq|happywan|veo|sora|hailuo|wan[x]?)(?:$|[-_. 0-9])/)) return "video";
+  if (token(/(?:^|[-_. ])(?:image[s]?|img|imagine|t2i|seedream|flux|dall-e|kolors|imagen|midjourney)(?:$|[-_. 0-9])/)) return "image";
+  if (token(/(?:^|[-_. ])minimax-h3(?:$|[-_. ])/)) return "video";
+  if (token(/(?:^|[-_. ])(?:gpt|o[134]|chat|deepseek|claude|gemini|gemma|grok|qwen|llama|kimi|glm|mistral|mixtral|minimax-m|doubao|ernie|yi|reasoner|instruct|command|chatglm|qvq|llava|internvl|hunyuan|baichuan|mimo|step)(?:$|[-_. 0-9])/)) return "chat";
+  return undefined;
 }
 
-export function isChatModel(id: string): boolean {
-  if (classifyModelKind(id) !== "chat") return false;
-  const lower = id.toLowerCase();
-  return !(
-    lower.includes("asr") ||
-    lower.includes("tts") ||
-    lower.includes("ttsd") ||
-    lower.includes("embedding") ||
-    lower.includes("rerank") ||
-    lower.includes("sensevoice") ||
-    lower.includes("whisper") ||
-    lower.includes("cosyvoice") ||
-    lower.includes("ocr")
-  );
+function domainMatches(host: string, domain: string) {
+  return host === domain || host.endsWith(`.${domain}`);
 }
 
-function hostOf(baseUrl: string): string {
+export function hostOf(baseUrl: string): string {
   try {
-    return new URL(baseUrl).hostname.toLowerCase();
+    return new URL(baseUrl.includes("://") ? baseUrl : `https://${baseUrl}`).hostname.toLowerCase();
   } catch {
     return "";
   }
@@ -449,25 +476,30 @@ export function additionalProviderModels(baseUrl: string): {
 } {
   const host = hostOf(baseUrl);
   const isMinimax =
-    host.endsWith("minimax.cn") ||
-    host.endsWith("minimaxi.com") ||
-    host.endsWith("minimax.io");
-  if (!isMinimax) return { models: [] };
+    domainMatches(host, "minimax.cn") ||
+    domainMatches(host, "minimaxi.com") ||
+    domainMatches(host, "minimax.io");
+  if (!isMinimax) {
+    const service = VIDEO_SERVICES.find(item => item.protocol === officialVideoProtocol(host));
+    return service ? { models: [...service.models], notice: "已补充 Lume 支持的官方视频模型。" } : { models: [] };
+  }
   return {
     models: [...MINIMAX_OFFICIAL_MEDIA_MODELS],
     notice: "MiniMax 官方模型列表只返回语言模型，已自动补充 H3 图片/视频型号。",
   };
 }
 
-function inferProtocol(
+export function inferProtocol(
   baseUrl: string,
   id: string,
   kind: MediaKind,
 ): MediaProtocol | null {
   const host = hostOf(baseUrl);
   const lower = id.toLowerCase();
+  const official = kind === "video" ? officialVideoProtocol(host) : undefined;
+  if (official) return official;
 
-  if (host.endsWith("siliconflow.cn") || host.endsWith("siliconflow.com")) {
+  if (domainMatches(host, "siliconflow.cn") || domainMatches(host, "siliconflow.com")) {
     return kind === "image" ? "silicon-image" : "silicon-video";
   }
   if (host === "api.x.ai" || host.endsWith(".x.ai") || host === "aixlau.me" || host.endsWith(".aixlau.me")) {
@@ -475,13 +507,13 @@ function inferProtocol(
     if (lower.includes("grok")) return "grok-image";
     if (lower.includes("gpt-image")) return "openai-gpt-image";
   }
-  if (host.endsWith("minimax.cn") || host.endsWith("minimaxi.com") || host.endsWith("minimax.io")) {
+  if (domainMatches(host, "minimax.cn") || domainMatches(host, "minimaxi.com") || domainMatches(host, "minimax.io")) {
     return kind === "image" ? "minimax-image" : "minimax-video";
   }
   if (host === "api.openai.com") {
     return kind === "image" ? "openai-gpt-image" : null;
   }
-  if (host.endsWith("openai.com")) {
+  if (domainMatches(host, "openai.com")) {
     return kind === "image" ? "openai-gpt-image" : null;
   }
   if (kind === "image") {
@@ -493,12 +525,18 @@ function inferProtocol(
   return null;
 }
 
-function unknownSpec(
+export function unknownSpec(
   id: string,
   kind: MediaKind,
   protocol: MediaProtocol | null,
 ): MediaModelSpec {
   if (kind === "video") {
+    if (protocol === "openai-video") {
+      return video(id, id, protocol, {
+        ratios: ["16:9", "9:16"], resolutions: ["720p"], maxRefs: 0, transport: "file",
+        duration: { min: 4, max: 12, default: 4 }, durations: [4, 8, 12],
+      });
+    }
     return video(id, id, protocol, {
       maxRefs: protocol === "silicon-video" || protocol === "xai-video" ? 2 : 1,
       firstLastFrames: protocol === "silicon-video" || protocol === "xai-video",
@@ -506,34 +544,13 @@ function unknownSpec(
       resolutions: protocol === "silicon-video" ? ["480p", "768p"] : [],
     });
   }
+  const bySize = protocol === "openai-gpt-image" || protocol === "silicon-image";
   return image(id, id, protocol, {
-    ratios: ["1:1", "16:9", "9:16", "4:3", "3:4"],
+    ratios: bySize ? [] : ["1:1", "16:9", "9:16", "4:3", "3:4"],
     maxN: 1,
     maxRefs: protocol === "openai-gpt-image" ? 16 : 1,
     autoAspect: protocol === "openai-gpt-image" || protocol === "grok-image",
   });
-}
-
-/**
- * Resolve the media capability record for a model on a given provider.
- * Returns null for chat models or video models with no known protocol.
- */
-export function getMediaModelSpec(
-  baseUrl: string,
-  id: string,
-): MediaModelSpec | null {
-  const kind = classifyModelKind(id);
-  if (kind === "chat") return null;
-  const known = MEDIA_BY_ID.get(id);
-  if (known) {
-    return {
-      ...known,
-      protocol: known.protocol ?? inferProtocol(baseUrl, id, kind),
-    };
-  }
-  const protocol = inferProtocol(baseUrl, id, kind);
-  if (!protocol) return null;
-  return unknownSpec(id, kind, protocol);
 }
 
 /** Protocols the server can currently execute. */
@@ -545,4 +562,10 @@ export const SUPPORTED_MEDIA_PROTOCOLS: MediaProtocol[] = [
   "xai-video",
   "minimax-image",
   "minimax-video",
+  "openai-video",
+  "ark-video",
+  "kling-video",
+  "dashscope-video",
+  "pixverse-video",
+  "vidu-video",
 ];

@@ -12,8 +12,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { Check, Copy, X } from "lucide-react";
-import { createPortal } from "react-dom";
+import { Check, Copy } from "lucide-react";
 import ReactMarkdown, {
   defaultUrlTransform,
   type Components,
@@ -26,7 +25,7 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 
 import { copyText } from "@/lib/client/storage";
-import { useBackHandler } from "@/lib/client/back";
+import { ImageViewer } from "@/components/ImageViewer";
 import { normalizeMarkdownContent } from "@/lib/markdown-math";
 
 const sanitizeSchema = {
@@ -140,9 +139,6 @@ export const Markdown = memo(function Markdown({
 }) {
   const normalizedContent = normalizeMarkdownContent(content);
   const [preview, setPreview] = useState<{ src: string; alt: string } | null>(null);
-  useBackHandler(() => {
-    setPreview(null);
-  }, Boolean(preview));
   const components = useMemo<Components>(
     () => ({
       ...markdownComponents,
@@ -191,39 +187,9 @@ export const Markdown = memo(function Markdown({
           {normalizedContent}
         </ReactMarkdown>
       </div>
-      {preview && typeof document !== "undefined"
-        ? createPortal(
-            <div
-              className="fixed inset-0 z-[100] flex flex-col bg-black/95"
-              role="dialog"
-              aria-modal="true"
-              aria-label={preview.alt}
-              onClick={() => setPreview(null)}
-            >
-              <div className="flex items-center justify-between gap-3 px-4 pb-2 pt-[max(0.75rem,env(safe-area-inset-top))] text-white">
-                <span className="min-w-0 truncate text-sm">{preview.alt}</span>
-                <button
-                  type="button"
-                  onClick={() => setPreview(null)}
-                  aria-label="关闭图片预览"
-                  className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-white/10 text-white transition hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-                >
-                  <X className="h-4 w-4" aria-hidden="true" />
-                </button>
-              </div>
-              <div className="flex min-h-0 flex-1 items-center justify-center p-4">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={preview.src}
-                  alt={preview.alt}
-                  className="max-h-full max-w-full object-contain"
-                  onClick={(event) => event.stopPropagation()}
-                />
-              </div>
-            </div>,
-            document.body,
-          )
-        : null}
+      {preview ? (
+        <ImageViewer key={preview.src} src={preview.src} name={preview.alt} onClose={() => setPreview(null)} />
+      ) : null}
     </>
   );
 });

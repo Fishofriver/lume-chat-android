@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  AUDIT_KIND_LABELS,
   AUDIT_STORAGE_KEY,
   buildAuditReport,
   clearAuditLog,

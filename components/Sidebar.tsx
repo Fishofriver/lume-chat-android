@@ -10,7 +10,6 @@ import {
 import {
   Archive,
   Check,
-  CheckSquare,
   FolderOpen,
   ImageIcon,
   ListChecks,
@@ -35,6 +34,7 @@ import {
 import { clsx } from "clsx";
 
 import { LogoMark } from "@/components/Logo";
+import { useConfirmation } from "@/components/ConfirmDialog";
 import { useBackHandler } from "@/lib/client/back";
 import {
   useHorizontalSwipe,
@@ -125,6 +125,7 @@ export function Sidebar({
   onToggleTheme,
   onToggleDesktopMode,
 }: SidebarProps) {
+  const { ask, dialog } = useConfirmation();
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState("");
   const displayTitle = (conversation: Conversation) =>
@@ -410,6 +411,7 @@ export function Sidebar({
             onClick={onNewChat}
             disabled={busy}
             aria-label="新建对话"
+            aria-haspopup="dialog"
             className="flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-accent px-3 text-sm font-medium text-white shadow-sm transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Plus className="h-4 w-4" aria-hidden="true" />
@@ -597,12 +599,15 @@ export function Sidebar({
                     type="button"
                     disabled={selectedIds.size === 0}
                     onClick={() => {
-                      if (
-                        window.confirm(`永久删除所选的 ${selectedIds.size} 个会话？`)
-                      ) {
-                        onBatchDelete(Array.from(selectedIds));
-                        finishBatchMode();
-                      }
+                      const ids = [...selectedIds];
+                      ask({
+                        title: "批量删除会话",
+                        description: `永久删除选中的 ${ids.length} 个会话？此操作无法撤销。`,
+                        onConfirm: () => {
+                          onBatchDelete(ids);
+                          finishBatchMode();
+                        },
+                      });
                     }}
                     className="rounded-md px-2 py-1 text-danger transition hover:bg-danger/10 disabled:opacity-40"
                   >
@@ -880,6 +885,7 @@ export function Sidebar({
           </div>
         </div>
       </aside>
+      {dialog}
     </>
   );
 }

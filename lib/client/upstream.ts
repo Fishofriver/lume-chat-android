@@ -1,5 +1,6 @@
-import type { ProviderApiStyle, ReasoningEffort } from "@/lib/types";
+import type { AnthropicThinkingBlock, ModelCapabilities, ProviderApiStyle, ReasoningEffort, ResponsesReasoningItem } from "@/lib/types";
 import { friendlyHttpError } from "@/lib/client/errors";
+import { resolveReasoningProfile } from "@/lib/reasoning";
 
 export type ApiStyle = ProviderApiStyle;
 
@@ -13,6 +14,9 @@ export interface UpstreamMessage {
   content: string;
   images?: UpstreamImage[];
   toolCalls?: UpstreamToolCall[];
+  anthropicThinking?: AnthropicThinkingBlock[];
+  responsesReasoning?: ResponsesReasoningItem[];
+  deepseekReasoning?: string;
   toolCallId?: string;
   name?: string;
 }
@@ -36,6 +40,7 @@ export function upstreamEndpoint(baseUrl: string, style: ApiStyle): string {
 }
 
 type AnthropicBlock =
+  | AnthropicThinkingBlock
   | { type: "text"; text: string }
   | {
       type: "image";
@@ -60,7 +65,8 @@ function normalizeAnthropicMessages(
   messages: UpstreamMessage[],
 ): Array<{ role: "user" | "assistant"; content: AnthropicBlock[] }> {
   const out: Array<{ role: "user" | "assistant"; content: AnthropicBlock[] }> = [];
-  for (const message of messages) {
+  const lastUser = messages.findLastIndex((message) => message.role === "user");
+  for (const [index, message] of messages.entries()) {
     const blocks: AnthropicBlock[] = [];
     if (message.role === "tool") {
       blocks.push({
@@ -69,6 +75,9 @@ function normalizeAnthropicMessages(
         content: message.content || "(无输出)",
       });
     } else {
+      if (index > lastUser && message.role === "assistant" && message.anthropicThinking?.length) {
+        blocks.push(...message.anthropicThinking);
+      }
       if (message.content) blocks.push({ type: "text", text: message.content });
       for (const image of message.images ?? []) {
         blocks.push({
@@ -111,7 +120,8 @@ function openAIContent(message: UpstreamMessage): unknown {
 
 function responsesInput(messages: UpstreamMessage[]): unknown[] {
   const out: unknown[] = [];
-  for (const message of messages) {
+  const lastUser = messages.findLastIndex((message) => message.role === "user");
+  for (const [index, message] of messages.entries()) {
     if (message.role === "tool") {
       out.push({
         type: "function_call_output",
@@ -119,6 +129,9 @@ function responsesInput(messages: UpstreamMessage[]): unknown[] {
         output: message.content || "(无输出)",
       });
       continue;
+    }
+    if (index > lastUser && message.role === "assistant" && message.responsesReasoning?.length) {
+      out.push(...message.responsesReasoning);
     }
     if (message.content || message.images?.length) {
       if (!message.images?.length) {
@@ -157,16 +170,14 @@ export function buildUpstreamBody(
   maxOutputTokens?: number,
   tools: UpstreamTool[] = [],
   reasoningEffort: ReasoningEffort = "auto",
+  capabilities?: ModelCapabilities,
 ): Record<string, unknown> {
-  const effort = reasoningEffort === "auto" ? null : reasoningEffort;
+  const profile = resolveReasoningProfile(style, model, capabilities);
+  const control = reasoningEffort === "auto" ? undefined : profile.controls[reasoningEffort];
+  const effort = control?.type === "openai" ? control.effort : undefined;
+  const deepseek = control?.type === "deepseek" ? control.effort : undefined;
   if (style === "messages") {
-    const budget = effort
-      ? effort === "low"
-        ? 1024
-        : effort === "high"
-          ? 8192
-          : 4096
-      : 0;
+    const budget = control?.type === "budget" ? control.tokens : 0;
     // Anthropic Messages requires max_tokens. Leave room for thinking without
     // imposing a small fixed app-wide cap; if this still hits the provider
     // limit, the chat layer automatically continues from the partial output.
@@ -190,11 +201,19 @@ export function buildUpstreamBody(
             })),
           }
         : {}),
-      ...(budget > 0
-        ? { thinking: { type: "enabled", budget_tokens: budget } }
-        : {}),
+      ...(deepseek === "none"
+        ? { thinking: { type: "disabled" } }
+        : deepseek
+          ? { thinking: { type: "enabled" }, output_config: { effort: deepseek } }
+          : control?.type === "adaptive"
+        ? { thinking: { type: "adaptive" }, output_config: { effort: control.effort } }
+        : control?.type === "budget"
+          ? { thinking: { type: "enabled", budget_tokens: budget } }
+          : control?.type === "disabled"
+            ? { thinking: { type: "disabled" } }
+            : {}),
       stream: true,
-      ...(budget > 0 ? {} : { temperature }),
+      ...(budget > 0 || control?.type === "adaptive" || (profile.deepseek && deepseek !== "none") ? {} : { temperature }),
     };
   }
   if (style === "responses") {
@@ -214,17 +233,18 @@ export function buildUpstreamBody(
         : {}),
       ...(effort ? { reasoning: { effort } } : {}),
       stream: true,
-      ...(effort ? {} : { temperature }),
+      ...(profile.omitTemperature || (profile.deepseek && effort !== "none") ? {} : { temperature }),
       ...(typeof maxOutputTokens === "number" && maxOutputTokens > 0
         ? { max_output_tokens: maxOutputTokens }
         : {}),
     };
   }
+  const lastUser = profile.deepseek ? messages.findLastIndex((message) => message.role === "user") : -1;
   return {
     model,
     messages: [
       ...(systemPrompt ? [{ role: "system" as const, content: systemPrompt }] : []),
-      ...messages.map((message) => {
+      ...messages.map((message, index) => {
         if (message.role === "tool") {
           return {
             role: "tool" as const,
@@ -236,6 +256,9 @@ export function buildUpstreamBody(
           return {
             role: "assistant" as const,
             content: message.content ? openAIContent(message) : null,
+            ...(profile.deepseek && index > lastUser && message.deepseekReasoning !== undefined
+              ? { reasoning_content: message.deepseekReasoning }
+              : {}),
             tool_calls: message.toolCalls.map((call) => ({
               id: call.id,
               type: "function" as const,
@@ -262,12 +285,17 @@ export function buildUpstreamBody(
         }
       : {}),
     ...(effort ? { reasoning_effort: effort } : {}),
+    ...(deepseek === "none"
+      ? { thinking: { type: "disabled" } }
+      : deepseek
+        ? { thinking: { type: "enabled" }, reasoning_effort: deepseek }
+        : {}),
     stream: true,
-    ...(effort ? {} : { temperature }),
+    ...(profile.omitTemperature || (profile.deepseek && deepseek !== "none") ? {} : { temperature }),
     // Let OpenAI-compatible providers use their own default/limit. The chat
     // layer continues automatically whenever finish_reason is "length".
     ...(typeof maxOutputTokens === "number" && maxOutputTokens > 0
-      ? { max_tokens: maxOutputTokens }
+      ? (profile.omitTemperature ? { max_completion_tokens: maxOutputTokens } : { max_tokens: maxOutputTokens })
       : {}),
   };
 }
@@ -289,6 +317,48 @@ export interface UpstreamDelta {
   error: string;
   finishReason?: string;
   toolCalls?: UpstreamToolDelta[];
+  anthropicThinking?: {
+    index: number;
+    block?: AnthropicThinkingBlock;
+    thinking?: string;
+    signature?: string;
+  };
+  responsesReasoning?: ResponsesReasoningItem;
+}
+
+function responsesReasoningItem(value: unknown): ResponsesReasoningItem | undefined {
+  if (!value || typeof value !== "object") return;
+  const item = value as Record<string, unknown>;
+  if (item.type !== "reasoning" || typeof item.id !== "string") return;
+  return {
+    type: "reasoning",
+    id: item.id,
+    summary: Array.isArray(item.summary) ? item.summary : [],
+    ...(typeof item.encrypted_content === "string" ? { encrypted_content: item.encrypted_content } : {}),
+  };
+}
+
+export function extractResponsesReasoning(value: unknown): ResponsesReasoningItem[] {
+  if (!value || typeof value !== "object") return [];
+  const { output } = value as Record<string, unknown>;
+  return Array.isArray(output) ? output.flatMap(item => responsesReasoningItem(item) ?? []) : [];
+}
+
+function thinkingBlock(value: unknown): AnthropicThinkingBlock | undefined {
+  if (!value || typeof value !== "object") return;
+  const block = value as Record<string, unknown>;
+  if (block.type === "thinking" && typeof block.thinking === "string" && typeof block.signature === "string") {
+    return { type: "thinking", thinking: block.thinking, signature: block.signature };
+  }
+  if (block.type === "redacted_thinking" && typeof block.data === "string") {
+    return { type: "redacted_thinking", data: block.data };
+  }
+}
+
+export function extractAnthropicThinking(value: unknown): AnthropicThinkingBlock[] {
+  if (!value || typeof value !== "object") return [];
+  const { content } = value as Record<string, unknown>;
+  return Array.isArray(content) ? content.flatMap(item => thinkingBlock(item) ?? []) : [];
 }
 
 function emptyDelta(): UpstreamDelta {
@@ -363,6 +433,14 @@ export function parseUpstreamDelta(value: unknown, style: ApiStyle): UpstreamDel
   if (style === "messages") {
     if (obj.type === "content_block_start") {
       const block = obj.content_block as Record<string, unknown> | undefined;
+      const thinking = thinkingBlock(block);
+      if (thinking) {
+        return {
+          ...emptyDelta(),
+          reasoning: thinking.type === "thinking" ? thinking.thinking : "",
+          anthropicThinking: { index: Number(obj.index ?? 0), block: thinking },
+        };
+      }
       if (block && block.type === "tool_use") {
         const input = block.input;
         const hasInput =
@@ -411,7 +489,16 @@ export function parseUpstreamDelta(value: unknown, style: ApiStyle): UpstreamDel
           };
         }
         if (block.type === "thinking_delta" && typeof block.thinking === "string") {
-          return { text: "", reasoning: block.thinking, done: false, error: "" };
+          return {
+            ...emptyDelta(), reasoning: block.thinking,
+            anthropicThinking: { index: Number(obj.index ?? 0), thinking: block.thinking },
+          };
+        }
+        if (block.type === "signature_delta" && typeof block.signature === "string") {
+          return {
+            ...emptyDelta(),
+            anthropicThinking: { index: Number(obj.index ?? 0), signature: block.signature },
+          };
         }
         if (typeof block.thinking === "string" && block.thinking) {
           return { text: "", reasoning: block.thinking, done: false, error: "" };
@@ -445,6 +532,8 @@ export function parseUpstreamDelta(value: unknown, style: ApiStyle): UpstreamDel
       obj.type === "response.output_item.done"
     ) {
       const item = obj.item as Record<string, unknown> | undefined;
+      const reasoningItem = obj.type === "response.output_item.done" ? responsesReasoningItem(item) : undefined;
+      if (reasoningItem) return { ...emptyDelta(), responsesReasoning: reasoningItem };
       if (item && item.type === "function_call") {
         const key = String(item.id ?? item.call_id ?? obj.output_index ?? 0);
         const args = typeof item.arguments === "string" ? item.arguments : "";

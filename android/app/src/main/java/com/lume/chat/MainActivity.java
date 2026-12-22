@@ -1,15 +1,24 @@
 package com.lume.chat;
 
 import android.os.Bundle;
+import android.animation.ValueAnimator;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
+import android.webkit.WebView;
 import androidx.activity.EdgeToEdge;
 import androidx.activity.OnBackPressedCallback;
+import androidx.core.splashscreen.SplashScreen;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
+    // A new Activity in the existing process is a warm start.
+    private static boolean launchSeenInProcess;
+    private LumeLaunchView launchView;
+
     private volatile boolean jsBackAvailable = false;
     private OnBackPressedCallback backCallback;
 
@@ -45,6 +54,9 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        SplashScreen splash = SplashScreen.installSplashScreen(this);
+        boolean coldStart = !launchSeenInProcess;
+        launchSeenInProcess = true;
         registerPlugin(LumeHttpPlugin.class);
         registerPlugin(LumeShellPlugin.class);
         registerPlugin(LumeSecureStoragePlugin.class);
@@ -88,6 +100,50 @@ public class MainActivity extends BridgeActivity {
         };
         getOnBackPressedDispatcher().addCallback(this, backCallback);
         backCallback.setEnabled(jsBackAvailable);
+
+        if (coldStart && bridge != null && ValueAnimator.areAnimatorsEnabled()
+                && LumeLaunchPreferences.isEnabled(this)) {
+            FrameLayout content = findViewById(android.R.id.content);
+            WebView webView = bridge.getWebView();
+            if (content != null && webView != null) {
+                float webViewAlpha = webView.getAlpha();
+                LumeLaunchView intro = new LumeLaunchView(
+                        getWindow().getDecorView(), LumeLaunchPreferences.isDark(this),
+                        () -> webView.setAlpha(webViewAlpha), () -> {
+                            launchView = null;
+                            setShellBackground(LumeLaunchPreferences.isDark(this)
+                                    ? LumeLaunchPreferences.DARK_CANVAS : LumeLaunchPreferences.LIGHT_CANVAS);
+                        });
+                launchView = intro;
+                content.addView(intro, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                // The mounted WebView can load while its covered native layer stays transparent.
+                webView.setAlpha(0f);
+                intro.applyWindowBackground();
+                splash.setOnExitAnimationListener(provider -> {
+                    provider.remove();
+                    if (launchView == intro) intro.start();
+                });
+                // Some host launches have no starting window to report.
+                intro.scheduleFallback();
+            }
+        }
+    }
+
+    void setShellBackground(int color) {
+        if (launchView != null) {
+            launchView.applyWindowBackground();
+        } else {
+            getWindow().getDecorView().setBackgroundColor(color);
+        }
+    }
+
+    @Override
+    public void onPause() {
+        if (launchView != null) {
+            launchView.dismiss();
+        }
+        super.onPause();
     }
 
     @Override

@@ -46,7 +46,31 @@ public class LumeHttpPlugin extends Plugin {
             .build();
 
     private final Map<String, Call> calls = new ConcurrentHashMap<>();
+    private final java.util.Set<String> preparingMultipart = ConcurrentHashMap.newKeySet();
     private final ExecutorService ioExecutor = Executors.newCachedThreadPool();
+    private OkHttpClient.Builder requestBuilder(PluginCall call) {
+        OkHttpClient.Builder builder = client.newBuilder();
+        if (Boolean.TRUE.equals(call.getBoolean("direct", false))) {
+            builder.followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false);
+        }
+        return builder;
+    }
+
+    private static void applyHeaders(Request.Builder builder, JSObject headers, String accept, boolean multipart) {
+        boolean hasAccept = false;
+        if (headers != null) {
+            Iterator<String> it = headers.keys();
+            while (it.hasNext()) {
+                String key = it.next();
+                if (key == null || (multipart && "Content-Type".equalsIgnoreCase(key))) continue;
+                String value = headers.getString(key);
+                if (value == null) continue;
+                builder.header(key, value);
+                if ("Accept".equalsIgnoreCase(key)) hasAccept = true;
+            }
+        }
+        if (!hasAccept) builder.header("Accept", accept);
+    }
 
     @PluginMethod
     public void postStream(PluginCall call) {
@@ -67,24 +91,7 @@ public class LumeHttpPlugin extends Plugin {
         Request.Builder builder = new Request.Builder()
                 .url(url)
                 .post(RequestBody.create(bodyText, JSON));
-        boolean hasAccept = false;
-        if (headers != null) {
-            Iterator<String> it = headers.keys();
-            while (it.hasNext()) {
-                String key = it.next();
-                String value = headers.getString(key);
-                if (key == null || value == null) {
-                    continue;
-                }
-                builder.header(key, value);
-                if ("Accept".equalsIgnoreCase(key)) {
-                    hasAccept = true;
-                }
-            }
-        }
-        if (!hasAccept) {
-            builder.header("Accept", "text/event-stream");
-        }
+        applyHeaders(builder, headers, "text/event-stream", false);
 
         OkHttpClient requestClient = (timeoutMs != null && timeoutMs > 0)
                 ? client.newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
@@ -130,6 +137,7 @@ public class LumeHttpPlugin extends Plugin {
                             call.reject("Empty response body");
                             return;
                         }
+                        int chunkCount = 0;
                         BufferedSource source = responseBody.source();
                         while (true) {
                             if (c.isCanceled()) {
@@ -142,10 +150,12 @@ public class LumeHttpPlugin extends Plugin {
                             JSObject event = new JSObject();
                             event.put("requestId", requestId);
                             event.put("text", line + "\n");
+                            chunkCount++;
                             notifyListeners("streamChunk", event);
                         }
                         JSObject ret = new JSObject();
                         ret.put("ok", true);
+                        ret.put("chunkCount", chunkCount);
                         ret.put("cancelled", c.isCanceled());
                         call.resolve(ret);
                     }
@@ -194,26 +204,9 @@ public class LumeHttpPlugin extends Plugin {
         } else {
             builder.post(RequestBody.create(bodyText, JSON));
         }
-        boolean hasAccept = false;
-        if (headers != null) {
-            Iterator<String> it = headers.keys();
-            while (it.hasNext()) {
-                String key = it.next();
-                String value = headers.getString(key);
-                if (key == null || value == null) {
-                    continue;
-                }
-                builder.header(key, value);
-                if ("Accept".equalsIgnoreCase(key)) {
-                    hasAccept = true;
-                }
-            }
-        }
-        if (!hasAccept) {
-            builder.header("Accept", "application/json");
-        }
+        applyHeaders(builder, headers, "application/json", false);
 
-        OkHttpClient requestClient = client.newBuilder()
+        OkHttpClient requestClient = requestBuilder(call)
                 .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
                 .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
                 .build();
@@ -267,7 +260,11 @@ public class LumeHttpPlugin extends Plugin {
     public void cancel(PluginCall call) {
         String requestId = call.getString("requestId");
         if (requestId != null) {
-            Call httpCall = calls.remove(requestId);
+            Call httpCall;
+            synchronized (preparingMultipart) {
+                preparingMultipart.remove(requestId);
+                httpCall = calls.remove(requestId);
+            }
             if (httpCall != null) {
                 httpCall.cancel();
             }
@@ -285,12 +282,24 @@ public class LumeHttpPlugin extends Plugin {
         final String fileBase64 = call.getString("fileBase64", "");
         final String fileName = call.getString("fileName", "upload");
         final String fileMime = call.getString("fileMime", "application/octet-stream");
+        final String requestedField = call.getString("fileField");
+        final String fileField = ("input_reference".equals(requestedField) || "image".equals(requestedField))
+                ? requestedField : "file";
         final JSObject headers = call.getObject("headers");
         final JSObject fields = call.getObject("fields");
         final String cancelId = call.getString("requestId");
         final boolean trackCancel = cancelId != null && !cancelId.isEmpty();
         Long requestedTimeout = call.getLong("timeoutMs", 180000L);
         final long timeoutMs = (requestedTimeout != null && requestedTimeout > 0) ? requestedTimeout : 180000L;
+
+        if (trackCancel) {
+            synchronized (preparingMultipart) {
+                if (calls.containsKey(cancelId) || !preparingMultipart.add(cancelId)) {
+                    call.reject("Duplicate request ID");
+                    return;
+                }
+            }
+        }
 
         ioExecutor.execute(() -> {
             try {
@@ -312,29 +321,30 @@ public class LumeHttpPlugin extends Plugin {
                         }
                     }
                 }
-                form.addFormDataPart("file", fileName, RequestBody.create(bytes, fileType));
-                Request.Builder builder = new Request.Builder().url(url).post(form.build());
-                boolean hasAccept = false;
-                if (headers != null) {
-                    Iterator<String> it = headers.keys();
-                    while (it.hasNext()) {
-                        String key = it.next();
-                        String valueHeader = headers.getString(key);
-                        if (key == null || valueHeader == null) continue;
-                        if ("Content-Type".equalsIgnoreCase(key)) continue;
-                        builder.header(key, valueHeader);
-                        if ("Accept".equalsIgnoreCase(key)) hasAccept = true;
-                    }
+                if (!value.isEmpty()) {
+                    form.addFormDataPart(fileField, fileName, RequestBody.create(bytes, fileType));
                 }
-                if (!hasAccept) builder.header("Accept", "application/json");
+                Request.Builder builder = new Request.Builder().url(url).post(form.build());
+                applyHeaders(builder, headers, "application/json", true);
 
-                OkHttpClient requestClient = client.newBuilder()
+                OkHttpClient requestClient = requestBuilder(call)
                         .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
                         .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
                         .writeTimeout(Math.max(30000L, timeoutMs), TimeUnit.MILLISECONDS)
                         .build();
                 final Call httpCall = requestClient.newCall(builder.build());
-                if (trackCancel) calls.put(cancelId, httpCall);
+                if (trackCancel) {
+                    synchronized (preparingMultipart) {
+                        if (!preparingMultipart.remove(cancelId)) {
+                            JSObject cancelled = new JSObject();
+                            cancelled.put("ok", false);
+                            cancelled.put("cancelled", true);
+                            call.resolve(cancelled);
+                            return;
+                        }
+                        calls.put(cancelId, httpCall);
+                    }
+                }
                 httpCall.enqueue(new Callback() {
                     @Override
                     public void onFailure(Call c, IOException e) {
@@ -370,6 +380,7 @@ public class LumeHttpPlugin extends Plugin {
                     }
                 });
             } catch (Exception e) {
+                if (trackCancel) preparingMultipart.remove(cancelId);
                 call.reject("multipart_failed: " + e.getMessage());
             }
         });

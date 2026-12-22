@@ -61,6 +61,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
@@ -172,6 +173,7 @@ public class LumeFilesPlugin extends Plugin {
     }
 
     private final ExecutorService executor = Executors.newCachedThreadPool();
+    private final Map<String, Call> mediaDownloads = new ConcurrentHashMap<>();
     private final OkHttpClient httpClient = new OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(120, TimeUnit.SECONDS)
@@ -241,47 +243,21 @@ public class LumeFilesPlugin extends Plugin {
     }
 
     private File mediaDir() {
-        File dir = new File(getContext().getFilesDir(), "media");
-        if (!dir.exists()) {
-            //noinspection ResultOfMethodCallIgnored
-            dir.mkdirs();
-        }
-        return dir;
+        return LumeStoragePaths.directory(getContext().getFilesDir(), "media");
     }
 
     private File attachmentDir() {
-        File dir = new File(getContext().getFilesDir(), "attachments");
-        if (!dir.exists()) {
-            //noinspection ResultOfMethodCallIgnored
-            dir.mkdirs();
-        }
-        return dir;
+        return LumeStoragePaths.directory(getContext().getFilesDir(), "attachments");
     }
 
     private File resolveMedia(String id) {
         if (id == null || !MEDIA_ID.matcher(id).matches()) return null;
-        try {
-            File dir = mediaDir();
-            File file = new File(dir, id);
-            String dirPath = dir.getCanonicalPath() + File.separator;
-            if (!file.getCanonicalPath().startsWith(dirPath)) return null;
-            return file;
-        } catch (IOException e) {
-            return null;
-        }
+        return LumeStoragePaths.child(mediaDir(), id);
     }
 
     private File resolveAttachment(String id) {
         if (id == null || !ATTACHMENT_ID.matcher(id).matches()) return null;
-        try {
-            File dir = attachmentDir();
-            File file = new File(dir, id);
-            String dirPath = dir.getCanonicalPath() + File.separator;
-            if (!file.getCanonicalPath().startsWith(dirPath)) return null;
-            return file;
-        } catch (IOException e) {
-            return null;
-        }
+        return LumeStoragePaths.child(attachmentDir(), id);
     }
 
     private static String mimeForExtension(String extension) {
@@ -1327,6 +1303,7 @@ public class LumeFilesPlugin extends Plugin {
                 ? requestedTimeout
                 : (kind.equals("video") ? 360000L : 120000L);
         JSObject headers = call.getObject("headers");
+        String downloadId = call.getString("requestId");
 
         Request.Builder builder = new Request.Builder()
                 .url(url)
@@ -1341,13 +1318,28 @@ public class LumeFilesPlugin extends Plugin {
                 builder.header(key, value);
             }
         }
-        OkHttpClient client = httpClient.newBuilder()
+        Request request = builder.build();
+        boolean authenticatedVideo = kind.equals("video") && request.header("Authorization") != null;
+        OkHttpClient.Builder clientBuilder = httpClient.newBuilder()
                 .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-                .build();
-        client.newCall(builder.build()).enqueue(new Callback() {
+                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS);
+        if (authenticatedVideo) {
+            // Redirected downloads may use signed CDN URLs. The provider
+            // credential belongs only to the original scheme, host and port.
+            clientBuilder.addNetworkInterceptor(chain -> {
+                Request target = chain.request();
+                if (request.url().scheme().equals(target.url().scheme())
+                        && request.url().host().equals(target.url().host())
+                        && request.url().port() == target.url().port()) return chain.proceed(target);
+                return chain.proceed(target.newBuilder().removeHeader("Authorization").build());
+            });
+        }
+        Call download = clientBuilder.build().newCall(request);
+        if (downloadId != null && !downloadId.isEmpty()) mediaDownloads.put(downloadId, download);
+        download.enqueue(new Callback() {
             @Override
             public void onFailure(Call c, IOException e) {
+                if (downloadId != null) mediaDownloads.remove(downloadId, c);
                 call.reject(e.getClass().getSimpleName() + ": " + e.getMessage());
             }
 
@@ -1371,6 +1363,12 @@ public class LumeFilesPlugin extends Plugin {
                     }
                     String contentType = response.header("Content-Type");
                     String mime = contentType == null ? "" : contentType.toLowerCase().split(";")[0].trim();
+                    if (authenticatedVideo && !mime.isEmpty() && !mime.startsWith("video/")
+                            && !mime.equals("application/octet-stream") && !mime.equals("binary/octet-stream")
+                            && !mime.equals("application/mp4")) {
+                        call.reject("invalid_video_content");
+                        return;
+                    }
                     if (kind.equals("image")) {
                         ByteArrayOutputStream out = new ByteArrayOutputStream();
                         InputStream in = responseBody.byteStream();
@@ -1397,34 +1395,49 @@ public class LumeFilesPlugin extends Plugin {
                     File dir = mediaDir();
                     File target = new File(dir, "vid-" + UUID.randomUUID() + "." + extension);
                     File tmp = new File(dir, target.getName() + ".tmp");
-                    long total = 0;
-                    try (InputStream in = responseBody.byteStream();
-                         OutputStream out = new FileOutputStream(tmp)) {
-                        byte[] buffer = new byte[64 * 1024];
-                        int read;
-                        while ((read = in.read(buffer)) != -1) {
-                            total += read;
-                            if (total > maxBytes) {
-                                //noinspection ResultOfMethodCallIgnored
-                                tmp.delete();
-                                call.reject("video_too_large");
-                                return;
+                    try {
+                        long total = 0;
+                        try (InputStream in = responseBody.byteStream();
+                             OutputStream out = new FileOutputStream(tmp)) {
+                            byte[] buffer = new byte[64 * 1024];
+                            int read;
+                            while ((read = in.read(buffer)) != -1) {
+                                total += read;
+                                if (total > maxBytes) {
+                                    call.reject("video_too_large");
+                                    return;
+                                }
+                                out.write(buffer, 0, read);
                             }
-                            out.write(buffer, 0, read);
                         }
-                    }
-                    if (!tmp.renameTo(target)) {
+                        if (c.isCanceled()) {
+                            call.reject("download_cancelled");
+                            return;
+                        }
+                        if (total == 0 || !tmp.renameTo(target)) {
+                            call.reject("save_failed");
+                            return;
+                        }
+                        call.resolve(fileResult(target, mimeForExtension(extension)));
+                    } finally {
                         //noinspection ResultOfMethodCallIgnored
                         tmp.delete();
-                        call.reject("save_failed");
-                        return;
                     }
-                    call.resolve(fileResult(target, mimeForExtension(extension)));
                 } catch (IOException e) {
                     call.reject("download_failed: " + e.getMessage());
+                } finally {
+                    if (downloadId != null) mediaDownloads.remove(downloadId, c);
                 }
             }
         });
+    }
+
+    @PluginMethod
+    public void cancelMediaDownload(PluginCall call) {
+        String id = call.getString("requestId");
+        Call download = id == null ? null : mediaDownloads.remove(id);
+        if (download != null) download.cancel();
+        call.resolve();
     }
 
     @PluginMethod

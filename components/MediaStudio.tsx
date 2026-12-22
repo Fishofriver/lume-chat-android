@@ -8,17 +8,14 @@ import {
   useState,
   type KeyboardEvent,
 } from "react";
-import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   ChevronDown,
   ChevronUp,
   Clapperboard,
   Download,
-  History as HistoryIcon,
   ImageIcon,
   LoaderCircle,
-  Plus,
   RefreshCw,
   Sparkles,
   Square,
@@ -27,12 +24,19 @@ import {
 } from "lucide-react";
 import { clsx } from "clsx";
 
+import { VIDEO_SERVICES } from "@/lib/official-video-catalog";
+import { frameError } from "@/lib/client/model-routing";
+import { mediaGroups } from "@/lib/client/media-models";
 import { ModelSelect } from "@/components/ModelSelect";
 import { Select } from "@/components/Select";
-import { useBackHandler } from "@/lib/client/back";
+import { ImageViewer } from "@/components/ImageViewer";
 import { streamChat } from "@/lib/client/chat";
 import { CLIENT_CONFIG } from "@/lib/client/config";
-import { LumeFiles, readMediaDataUrl, toMediaFile } from "@/lib/client/files";
+import { sleep } from "@/lib/client/sleep";
+import {
+  createImageThumbnail, fileToDataUrl, generatedImageDataUrl,
+  uploadReferenceOriginal, type UploadedImage,
+} from "@/lib/client/media-images";
 import {
   loadMediaPromptAssist,
   saveMediaPromptAssist,
@@ -48,6 +52,7 @@ import {
   type VideoSubmitInput,
 } from "@/lib/client/media-service";
 import { newId } from "@/lib/client/storage";
+import { openAiVideoSize } from "@/lib/client/video-requests";
 import type { SelectedModel } from "@/lib/model-selection";
 import type {
   MediaFile,
@@ -73,9 +78,6 @@ interface MediaStudioProps {
   conversationId: string;
   turns: MediaTurn[];
   onTurnsChange: (updater: (previous: MediaTurn[]) => MediaTurn[]) => void;
-  onNewConversation: () => void;
-  onOpenHistory: () => void;
-  conversationCount?: number;
   onMediaCreated: (item: {
     kind: "image" | "video";
     file: MediaFile;
@@ -88,20 +90,43 @@ interface MediaStudioProps {
   }) => void;
 }
 
-interface UploadedImage {
-  id: string;
-  name: string;
-  dataUrl: string;
-  bytes: number;
-  thumbnail?: string;
-}
-
 interface MediaTurnReference {
   id?: string;
   url: string;
   fullUrl?: string;
   name?: string;
   label?: string;
+}
+
+function ReferenceThumbnail({ src, label, disabled, onPreview, onRemove }: {
+  src: string;
+  label: string;
+  disabled: boolean;
+  onPreview: () => void;
+  onRemove: () => void;
+}) {
+  return (
+    <span className="relative inline-flex h-12 w-12 rounded-lg border border-line bg-canvas">
+      <button
+        type="button"
+        onClick={onPreview}
+        aria-label={`预览${label}`}
+        className="h-full w-full cursor-zoom-in overflow-hidden rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={src} alt={label} className="h-full w-full object-cover" />
+      </button>
+      <button
+        type="button"
+        onClick={onRemove}
+        disabled={disabled}
+        aria-label={`移除${label}`}
+        className="absolute right-0 top-0 grid h-5 w-5 place-items-center rounded-bl rounded-tr-lg bg-black/60 text-white hover:bg-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+      >
+        <X className="h-3 w-3" aria-hidden="true" />
+      </button>
+    </span>
+  );
 }
 
 interface MediaParams {
@@ -126,13 +151,6 @@ interface MediaTurn {
   note?: string;
   refCount?: number;
   referenceImages?: MediaTurnReference[];
-}
-
-interface MediaConversation {
-  id: string;
-  createdAt: number;
-  updatedAt: number;
-  turns: MediaTurn[];
 }
 
 interface StoredStudioPrefs {
@@ -251,7 +269,8 @@ function normalizeParams(
       Math.max(1, spec.maxN),
     ),
     duration:
-      duration && rawDuration >= duration.min && rawDuration <= duration.max
+      duration && rawDuration >= duration.min && rawDuration <= duration.max &&
+        (!spec.durations || spec.durations.includes(rawDuration))
         ? Math.round(rawDuration)
         : defaults.duration,
   };
@@ -260,10 +279,14 @@ function normalizeParams(
 function findSpec(
   models: MediaModelsResponse | null,
   selection: MediaSelection | null,
+  mode: StudioMode,
 ): MediaModelOption | null {
   if (!models || !selection) return null;
-  const provider = models.providers.find((group) => group.id === selection.providerId);
-  return provider?.models.find((model) => model.id === selection.model) ?? null;
+  const provider = models.providers.find(group => group.id === selection.providerId);
+  const model = provider?.models.find(item => item.id === selection.model && item.kind === mode);
+  // Pending-channel entries intentionally lack executable request fields.
+  return model && !model.disabled && typeof model.protocol === "string" &&
+    Array.isArray(model.ratios) && Array.isArray(model.resolutions) ? model : null;
 }
 
 function fallbackSelection(
@@ -301,122 +324,6 @@ function makeTurnId(): string {
   return newId();
 }
 
-function createMediaConversation(turns: MediaTurn[] = []): MediaConversation {
-  const now = Date.now();
-  return {
-    id: newId(),
-    createdAt: now,
-    updatedAt: now,
-    turns,
-  };
-}
-
-function mediaConversationTitle(turns: MediaTurn[], fallback: string): string {
-  const first = turns.find((turn) => turn.role === "user" && turn.text?.trim());
-  if (!first?.text) return fallback;
-  const cleaned = first.text.trim().replace(/\s+/g, " ");
-  return cleaned.length > 34 ? `${cleaned.slice(0, 34)}…` : cleaned;
-}
-
-function mediaConversationTime(timestamp: number): string {
-  try {
-    return new Date(timestamp).toLocaleString("zh-CN", {
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    });
-  } catch {
-    return "";
-  }
-}
-
-function parseStoredConversation(value: unknown): MediaConversation | null {
-  if (!isRecord(value)) return null;
-  const turns = Array.isArray(value.turns)
-    ? (value.turns.map(parseStoredTurn).filter(Boolean) as MediaTurn[]).slice(-60)
-    : [];
-  const createdAt =
-    typeof value.createdAt === "number" && Number.isFinite(value.createdAt)
-      ? value.createdAt
-      : Date.now();
-  const updatedAt =
-    typeof value.updatedAt === "number" && Number.isFinite(value.updatedAt)
-      ? value.updatedAt
-      : createdAt;
-  return {
-    id: typeof value.id === "string" && value.id ? value.id : newId(),
-    createdAt,
-    updatedAt,
-    turns,
-  };
-}
-
-function parseStoredTurn(value: unknown): MediaTurn | null {
-  if (!isRecord(value)) return null;
-  const role = value.role === "user" || value.role === "assistant" ? value.role : null;
-  if (!role) return null;
-  const files = Array.isArray(value.files)
-    ? value.files
-        .filter((item): item is Record<string, unknown> => isRecord(item))
-        .filter(
-          (item) =>
-            typeof item.id === "string" &&
-            typeof item.url === "string" &&
-            typeof item.mime === "string",
-        )
-        .map((item) => ({
-          id: item.id as string,
-          url: item.url as string,
-          mime: item.mime as string,
-          bytes: typeof item.bytes === "number" ? item.bytes : 0,
-        }))
-    : undefined;
-  const referenceImages = Array.isArray(value.referenceImages)
-    ? value.referenceImages
-        .filter((item): item is Record<string, unknown> => isRecord(item))
-        .filter(
-          (item) =>
-            typeof item.url === "string" &&
-            item.url.length <= 1_000_000 &&
-            (item.id === undefined || typeof item.id === "string") &&
-            (item.name === undefined || typeof item.name === "string") &&
-            (item.label === undefined || typeof item.label === "string") &&
-            (item.fullUrl === undefined ||
-              (typeof item.fullUrl === "string" &&
-                item.fullUrl.length <= 4_000 &&
-                !item.fullUrl.startsWith("data:") &&
-                !item.fullUrl.startsWith("blob:"))),
-        )
-        .slice(0, 16)
-        .map((item) => ({
-          ...(typeof item.id === "string" ? { id: item.id } : {}),
-          url: item.url as string,
-          ...(typeof item.fullUrl === "string" ? { fullUrl: item.fullUrl } : {}),
-          ...(typeof item.name === "string" ? { name: item.name.slice(0, 200) } : {}),
-          ...(typeof item.label === "string" ? { label: item.label.slice(0, 20) } : {}),
-        }))
-    : undefined;
-  return {
-    id: typeof value.id === "string" && value.id ? value.id : makeTurnId(),
-    role,
-    createdAt:
-      typeof value.createdAt === "number" && Number.isFinite(value.createdAt)
-        ? value.createdAt
-        : Date.now(),
-    text: typeof value.text === "string" ? value.text : undefined,
-    prompt: typeof value.prompt === "string" ? value.prompt : undefined,
-    files: files && files.length > 0 ? files : undefined,
-    providerName: typeof value.providerName === "string" ? value.providerName : undefined,
-    modelId: typeof value.modelId === "string" ? value.modelId : undefined,
-    error: typeof value.error === "string" ? value.error : undefined,
-    note: typeof value.note === "string" ? value.note : undefined,
-    refCount: typeof value.refCount === "number" ? value.refCount : undefined,
-    ...(referenceImages && referenceImages.length > 0 ? { referenceImages } : {}),
-  };
-}
-
 function readStoredPrefs(key: string): StoredStudioPrefs | null {
   try {
     const raw = window.localStorage.getItem(key);
@@ -445,74 +352,6 @@ function readStoredPrefs(key: string): StoredStudioPrefs | null {
   } catch {
     return null;
   }
-}
-
-function fileToDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error("读取文件失败。"));
-    reader.readAsDataURL(file);
-  });
-}
-
-async function createImageThumbnail(dataUrl: string, maxEdge = 64): Promise<string | undefined> {
-  return new Promise((resolve) => {
-    const image = new Image();
-    image.onload = () => {
-      try {
-        const scale = Math.min(1, maxEdge / Math.max(image.naturalWidth, image.naturalHeight));
-        const width = Math.max(1, Math.round(image.naturalWidth * scale));
-        const height = Math.max(1, Math.round(image.naturalHeight * scale));
-        const canvas = document.createElement("canvas");
-        canvas.width = width;
-        canvas.height = height;
-        const context = canvas.getContext("2d");
-        if (!context) {
-          resolve(undefined);
-          return;
-        }
-        context.fillStyle = "#fff";
-        context.fillRect(0, 0, width, height);
-        context.drawImage(image, 0, 0, width, height);
-        const webp = canvas.toDataURL("image/webp", 0.55);
-        const jpeg = canvas.toDataURL("image/jpeg", 0.55);
-        resolve(webp.length <= jpeg.length ? webp : jpeg);
-      } catch {
-        resolve(undefined);
-      }
-    };
-    image.onerror = () => resolve(undefined);
-    image.src = dataUrl;
-  });
-}
-
-async function uploadReferenceOriginal(image: UploadedImage): Promise<string | undefined> {
-  try {
-    const saved = await LumeFiles.saveImageBase64({ data: image.dataUrl });
-    return toMediaFile(saved).url;
-  } catch {
-    return undefined;
-  }
-}
-
-async function blobToDataUrl(blob: Blob): Promise<string> {
-  return fileToDataUrl(new File([blob], "reference", { type: blob.type || "image/png" }));
-}
-
-async function urlToDataUrl(url: string, signal?: AbortSignal): Promise<string> {
-  const response = await fetch(url, { cache: "no-store", signal });
-  if (!response.ok) throw new Error("读取图片失败。");
-  return blobToDataUrl(await response.blob());
-}
-
-async function generatedImageDataUrl(file: MediaFile, signal?: AbortSignal): Promise<string> {
-  try {
-    return await readMediaDataUrl(file.id);
-  } catch {
-    /* Fall back to fetching the display URL (useful for non-native fallbacks). */
-  }
-  return urlToDataUrl(file.url, signal);
 }
 
 function cleanAssistPrompt(value: string): string {
@@ -555,15 +394,12 @@ export function MediaStudio({
   conversationId,
   turns,
   onTurnsChange,
-  onNewConversation,
-  onOpenHistory,
-  conversationCount = 0,
   onMediaCreated,
 }: MediaStudioProps) {
   const prefsKey = mode === "image" ? "lume.media.prefs.image" : "lume.media.prefs.video";
   const legacyKey = mode === "image" ? "lume.media.image.v1" : "lume.media.video.v1";
   const setTurns = onTurnsChange;
-  const [selection, setSelection] = useState<MediaSelection | null>(null);
+  const [selection, setSelection] = useState<MediaSelection | null>(() => (readStoredPrefs(prefsKey) ?? readStoredPrefs(legacyKey))?.selection ?? null);
   const [params, setParams] = useState<MediaParams>(emptyParams());
   const [assist, setAssist] = useState(() => loadMediaPromptAssist(mode));
   const [continuePrevious, setContinuePrevious] = useState(true);
@@ -573,7 +409,6 @@ export function MediaStudio({
   const [actionError, setActionError] = useState("");
   const [downloadNote, setDownloadNote] = useState("");
   const [referencePreview, setReferencePreview] = useState<{ url: string; name?: string } | null>(null);
-  useBackHandler(() => setReferencePreview(null), Boolean(referencePreview));
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [livePrompt, setLivePrompt] = useState("");
@@ -589,11 +424,11 @@ export function MediaStudio({
   const approvalPromptRef = useRef<HTMLTextAreaElement>(null);
   const [imageRefs, setImageRefs] = useState<UploadedImage[]>([]);
   const [videoRefs, setVideoRefs] = useState<UploadedImage[]>([]);
+  const [readingVideoFiles, setReadingVideoFiles] = useState(false);
+  const readingVideoFilesRef = useRef(false);
   const [firstFrame, setFirstFrame] = useState<UploadedImage | null>(null);
   const [lastFrame, setLastFrame] = useState<UploadedImage | null>(null);
-
   const scrollRef = useRef<HTMLDivElement>(null);
-  const activeConversationIdRef = useRef(conversationId);
   const promptInputRef = useRef<HTMLTextAreaElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
@@ -601,20 +436,24 @@ export function MediaStudio({
   const firstFrameInputRef = useRef<HTMLInputElement>(null);
   const lastFrameInputRef = useRef<HTMLInputElement>(null);
 
-  const validSelection = findSpec(models, selection) ? selection : null;
+  const groups = useMemo(() => models ? mediaGroups(models, mode) : [], [models, mode]);
+  const validSelection = findSpec(models, selection, mode) ? selection : null;
   const effectiveSelection = validSelection ?? (models ? fallbackSelection(models, mode) : null);
-  const selectedSpec = findSpec(models, effectiveSelection);
+  const selectedSpec = findSpec(models, effectiveSelection, mode);
   const effectiveParams = selectedSpec ? normalizeParams(selectedSpec, params) : emptyParams();
   const previousImage = useMemo(() => lastGeneratedImage(turns), [turns]);
   const previousVideo = useMemo(() => lastGeneratedVideo(turns), [turns]);
-  const canAssist = Boolean(chatModel);
   const approvalOpen = Boolean(promptApproval);
   const hasVideoFrames = Boolean(firstFrame || lastFrame);
+  const videoImageAccept = selectedSpec?.protocol === "kling-video" ? "image/png,image/jpeg" : "image/png,image/jpeg,image/webp";
+  const explicitFrameRatio = selectedSpec?.protocol === "openai-video";
+  const automaticFrameRatio = hasVideoFrames && !explicitFrameRatio;
   const hasVideoReferences = videoRefs.length > 0;
   const canUseVideoFrames =
     mode === "video" && Boolean(selectedSpec && selectedSpec.maxRefs > 0);
-  const canUseVideoReferences =
-    mode === "video" && Boolean(selectedSpec?.referenceVideo?.maxImages);
+  const videoReferenceLimit = mode === "video" ? selectedSpec?.referenceVideo?.maxImages ?? 0 : 0;
+  const remainingVideoReferences = Math.max(0, videoReferenceLimit - videoRefs.length);
+  const canUseVideoReferences = videoReferenceLimit > 0;
   const effectiveVideoSource: VideoSourceMode =
     mode !== "video"
       ? "text"
@@ -622,7 +461,7 @@ export function MediaStudio({
         ? "references"
         : videoSource === "frames" && canUseVideoFrames
           ? "frames"
-          : "text";
+          : selectedSpec?.textVideo === false ? (canUseVideoFrames ? "frames" : "references") : "text";
   const activeReferenceVideo =
     mode === "video" && effectiveVideoSource === "references"
       ? selectedSpec?.referenceVideo
@@ -644,10 +483,6 @@ export function MediaStudio({
     },
     [onBusyChange],
   );
-
-  useEffect(() => {
-    activeConversationIdRef.current = conversationId;
-  }, [conversationId]);
 
   useEffect(() => {
     const stored = readStoredPrefs(prefsKey) ?? readStoredPrefs(legacyKey);
@@ -703,9 +538,19 @@ export function MediaStudio({
 
   useEffect(() => {
     if (!models) return;
-    if (selectedSpec) {
+    if (selectedSpec && validSelection) {
+      if (!selectedSpec.firstFrame) setFirstFrame(null);
+      if (!selectedSpec.firstLastFrames) setLastFrame(null);
+      if (!selectedSpec.referenceVideo) setVideoRefs(previous => previous.length ? [] : previous);
+      if (selectedSpec.kind === "image" && !selectedSpec.maxRefs) setImageRefs(previous => previous.length ? [] : previous);
       setParams((previous) => normalizeParams(selectedSpec, previous));
       return;
+    }
+    if (selection) {
+      setImageRefs([]);
+      setVideoRefs([]);
+      setFirstFrame(null);
+      setLastFrame(null);
     }
     const fallback = fallbackSelection(models, mode);
     if (!fallback) {
@@ -713,12 +558,12 @@ export function MediaStudio({
       setParams(emptyParams());
       return;
     }
-    const fallbackSpec = findSpec(models, fallback);
+    const fallbackSpec = findSpec(models, fallback, mode);
     if (selection?.providerId !== fallback.providerId || selection?.model !== fallback.model) {
       setSelection(fallback);
       setParams(defaultParams(fallbackSpec));
     }
-  }, [models, mode, selectedSpec, selection]);
+  }, [models, mode, selectedSpec, selection, validSelection]);
 
   useEffect(() => {
     if (mode !== "video" || !selectedSpec) return;
@@ -763,13 +608,13 @@ export function MediaStudio({
   }
 
   function appendError(error: string, prompt?: string, note?: string): void {
-    appendTurn({ error, prompt, note });
+    appendTurn({ error: error, prompt, note });
   }
 
   function selectMediaModel(providerId: string, model: string): void {
-    if (busy || !models) return;
+    if (busy || readingVideoFilesRef.current || !models) return;
     const next = { providerId, model };
-    const spec = findSpec(models, next);
+    const spec = findSpec(models, next, mode);
     setSelection(next);
     setParams(defaultParams(spec));
     setImageRefs([]);
@@ -784,30 +629,12 @@ export function MediaStudio({
     setActionError("");
   }
 
-  function resetMediaInputs(): void {
-    setImageRefs([]);
-    setVideoRefs([]);
-    setFirstFrame(null);
-    setLastFrame(null);
-    setDraft("");
-    setActionError("");
-    setLivePrompt("");
-    setReferencePreview(null);
-  }
-
-  function startNewConversation(): void {
-    if (busy) return;
-    if (turns.length === 0) {
-      resetMediaInputs();
-      return;
-    }
-    resetMediaInputs();
-    onNewConversation();
-  }
-
   async function readUploaded(file: File): Promise<UploadedImage> {
     if (!file.type.startsWith("image/")) throw new Error("只能添加图片文件。");
-    if (file.size > MAX_UPLOAD_BYTES) throw new Error("单张图片不能超过 12 MB。");
+    const limit = mode === "video" ? selectedSpec?.maxVideoImageBytes ?? MAX_UPLOAD_BYTES : MAX_UPLOAD_BYTES;
+    if (mode === "video" && !/^image\/(?:jpe?g|png|webp)$/i.test(file.type)) throw new Error("请选择 PNG、JPEG 或 WebP 图片。");
+    if (mode === "video" && selectedSpec?.protocol === "kling-video" && file.type === "image/webp") throw new Error("可灵的本地图片需要 PNG 或 JPEG 格式。");
+    if (file.size > limit) throw new Error("单张图片大小超过当前模型的 " + Math.round(limit / 1_000_000) + " MB 限制。");
     const dataUrl = await fileToDataUrl(file);
     return {
       id: makeTurnId(),
@@ -843,22 +670,32 @@ export function MediaStudio({
     files: FileList | null,
     target: "first" | "last",
   ): Promise<void> {
-    if (!files || busy) return;
+    if (!files || busy || readingVideoFilesRef.current) return;
     const file = files[0];
     if (!file) return;
+    readingVideoFilesRef.current = true;
+    setReadingVideoFiles(true);
     try {
       const uploaded = await readUploaded(file);
+      if (!selectedSpec?.pairedFrames) {
+        if (target === "first") setLastFrame(null);
+        else setFirstFrame(null);
+      }
       if (target === "first") setFirstFrame(uploaded);
       else setLastFrame(uploaded);
       if (mode === "video") setContinuePrevious(false);
       setActionError("");
     } catch (error) {
       setActionError(error instanceof Error ? error.message : "读取参考图失败。");
+    } finally {
+      readingVideoFilesRef.current = false;
+      setReadingVideoFiles(false);
     }
   }
 
   function handleVideoSourceChange(next: VideoSourceMode): void {
-    if (busy || !selectedSpec) return;
+    if (busy || readingVideoFilesRef.current || !selectedSpec) return;
+    if (next === "text" && selectedSpec.textVideo === false) return;
     if (next === "frames" && !canUseVideoFrames) return;
     if (next === "references" && !canUseVideoReferences) return;
     if (next === "references" || next === "text") {
@@ -873,24 +710,27 @@ export function MediaStudio({
   }
 
   async function handleVideoReferenceFiles(files: FileList | null): Promise<void> {
-    if (!files || !selectedSpec?.referenceVideo || busy) return;
-    const maxImages = selectedSpec.referenceVideo.maxImages;
-    const available = Math.max(0, maxImages - videoRefs.length);
-    if (available === 0) {
-      setActionError(`这个模型最多支持 ${maxImages} 张参考图。`);
+    if (!files || !selectedSpec?.referenceVideo || busy || readingVideoFilesRef.current) return;
+    const available = remainingVideoReferences;
+    if (files.length > available) {
+      setActionError(available ? `还可添加 ${available} 张参考图，请减少本次选中的图片。` : "已达到参考图上限。");
       return;
     }
-    const list = Array.from(files).slice(0, available);
+    const list = Array.from(files);
+    if (!list.length) return;
+    readingVideoFilesRef.current = true;
+    setReadingVideoFiles(true);
     try {
       const uploaded: UploadedImage[] = [];
       for (const file of list) uploaded.push(await readUploaded(file));
       setVideoRefs((previous) => [...previous, ...uploaded]);
       setContinuePrevious(false);
-      setActionError(
-        files.length > available ? `只保留了前 ${available} 张参考图。` : "",
-      );
+      setActionError("");
     } catch (error) {
       setActionError(error instanceof Error ? error.message : "读取参考图失败。");
+    } finally {
+      readingVideoFilesRef.current = false;
+      setReadingVideoFiles(false);
     }
   }
 
@@ -932,7 +772,7 @@ export function MediaStudio({
       providerId: effectiveSelection.providerId,
       model: effectiveSelection.model,
       prompt: rawPrompt,
-      ...(selectedSpec.ratios.length > 0 && !hasVideoFrames && effectiveParams.aspect
+      ...(selectedSpec.ratios.length > 0 && !automaticFrameRatio && effectiveParams.aspect
         ? { aspect: effectiveParams.aspect }
         : {}),
       ...(videoDuration !== undefined ? { duration: videoDuration } : {}),
@@ -1036,9 +876,11 @@ export function MediaStudio({
     const deadline = Date.now() + 30 * 60 * 1000;
     while (true) {
       if (signal.aborted) throw new DOMException("Aborted", "AbortError");
-      const data = await getVideoStatus({ providerId, model, requestId, signal });
+      const data = await getVideoStatus({
+        providerId, model, requestId, signal,
+        onDownloading: () => setStatus("正在下载视频文件…"),
+      });
       if (data.status === "done" && data.file) {
-        setStatus("下载视频文件…");
         return data.file;
       }
       if (data.status === "failed") {
@@ -1158,7 +1000,7 @@ export function MediaStudio({
   }
 
   async function handleGenerate(): Promise<void> {
-    if (busy || !selectedSpec || !effectiveSelection) return;
+    if (busy || readingVideoFilesRef.current || !selectedSpec || !effectiveSelection) return;
     const rawPrompt = draft.trim();
     if (!rawPrompt) {
       setActionError("先写下你想生成或修改的内容。");
@@ -1192,6 +1034,8 @@ export function MediaStudio({
       return;
     }
     if (mode === "video" && !editingVideo) {
+      const issue = frameError(selectedSpec, !!firstFrame, !!lastFrame, videoRefs.length);
+      if (issue) { setActionError(issue); return; }
       if (effectiveVideoSource === "frames" && !hasVideoFrames) {
         setActionError("首尾帧方式需要至少添加首帧或尾帧；如果只是文字生成，请切换到“文字”。");
         return;
@@ -1208,10 +1052,6 @@ export function MediaStudio({
         setActionError(`这个模型最多支持 ${selectedSpec.referenceVideo.maxImages} 张参考图。`);
         return;
       }
-    }
-    if (mode === "video" && lastFrame && !selectedSpec.firstLastFrames) {
-      setActionError("当前视频模型不支持尾帧参考图。");
-      return;
     }
     if (mode === "image" && plannedRefs > selectedSpec.maxRefs) {
       setActionError(`这个模型最多支持 ${selectedSpec.maxRefs} 张参考图。`);
@@ -1263,7 +1103,7 @@ export function MediaStudio({
           referenceUploads.set(lastFrame.id, lastFrame);
         }
       } else if (effectiveVideoSource === "references") {
-        for (const reference of videoRefs.slice(0, selectedSpec.referenceVideo?.maxImages ?? 0)) {
+        for (const reference of videoRefs) {
           sentReferences.push({
             id: reference.id,
             url: reference.thumbnail ?? reference.dataUrl,
@@ -1301,7 +1141,8 @@ export function MediaStudio({
       ...(sentReferences.length > 0 ? { referenceImages: sentReferences } : {}),
     };
     setTurns((previous) => [...previous, userTurn]);
-    if (referenceUploads.size > 0) {
+    function persistReferenceOriginals() {
+      if (referenceUploads.size === 0) return;
       void Promise.all(
         Array.from(referenceUploads.entries()).map(async ([referenceId, image]) => {
           const fullUrl = await uploadReferenceOriginal(image);
@@ -1319,6 +1160,7 @@ export function MediaStudio({
         }),
       );
     }
+    if (mode === "image") persistReferenceOriginals();
 
     try {
       let mediaRefs: string[] = [];
@@ -1342,10 +1184,7 @@ export function MediaStudio({
       } else if (editingVideo) {
         referenceHint = "本轮要修改上一段视频；输出会继承原视频的时长、比例和清晰度，请突出需要改变的部分，并尽量保持其他内容不变。";
       } else if (effectiveVideoSource === "references" && videoRefs.length > 0) {
-        referenceHint =
-          selectedSpec.protocol === "minimax-video"
-            ? "本轮采用参考图方式生成视频（不是首帧锁定）。参考图按上传顺序可用“参考图1”“参考图2”…… 指代，请保留这些对应关系，不要把它们写成首帧。"
-            : "本轮采用参考图方式生成视频（不是首帧锁定）。参考图按上传顺序可用 <IMAGE_0>、<IMAGE_1>… 指代，请保留这些对应关系，不要把它们写成首帧。";
+        referenceHint = "请保留提示词中对参考图的顺序和指代。参考图用于引导主体或场景。";
       } else if (effectiveVideoSource === "frames" && plannedRefs > 0) {
         referenceHint = `本轮会使用 ${plannedRefs} 张首帧/尾帧参考图，请描述它们之间的动作衔接。`;
       }
@@ -1432,6 +1271,7 @@ export function MediaStudio({
         }
         setImageRefs([]);
       } else {
+        persistReferenceOriginals();
         setStatus(editingVideo ? "正在提交视频编辑任务…" : "正在提交视频任务…");
         const data = editingVideo
           ? await submitVideoEdit({
@@ -1530,7 +1370,7 @@ export function MediaStudio({
 
   if (modelsError) {
     return (
-      <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+      <div className="flex min-h-0 flex-1 items-start justify-center overflow-y-auto p-6 sm:items-center">
         <div className="w-full max-w-md rounded-2xl border border-danger/25 bg-danger/[0.05] p-4 text-sm text-danger">
           <p className="flex items-start gap-2">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
@@ -1566,15 +1406,32 @@ export function MediaStudio({
             还没有可用的{mode === "image" ? "生图" : "生视频"}模型
           </p>
           <p className="mt-2 text-xs leading-5 text-muted">
-            在「设置 → 服务商」里拉取并勾选对应的图片或视频模型即可。
-            {mode === "video" ? " MiniMax H3 等视频模型也在这里选择。" : ""}
+            {groups.length ? "已添加以下模型，请在服务商中查看或配置协议。" : "请在设置的服务商管理中添加相应用途的模型。"}
           </p>
+          {mode === "video" && (
+            <div className="mt-4 space-y-2 rounded-xl bg-surface p-3 text-left text-xs leading-5 text-muted">
+              <p><strong className="text-ink">首次配置推荐 MiniMax（海螺）</strong>。填入 API Key 即可上手，适合兼顾成本。</p>
+              <p>火山方舟（Seedance）和可灵 AI 也值得一试，适合对画质和镜头表现有更高要求的场景。</p>
+              <p className="font-medium text-ink">支持的官方平台</p>
+              <p>{VIDEO_SERVICES.map(service => service.name).join("、")}</p>
+            </div>
+          )}
+          {groups.length > 0 && (
+            <div className="mt-3 max-h-[38dvh] space-y-2 overflow-y-auto text-left text-xs">
+              {groups.flatMap(group => group.models.map(model => (
+                <div key={`${group.id}:${model.id}`} className="break-all rounded-xl bg-surface p-2.5">
+                  <div className="font-medium text-ink">{group.name} · {model.label}</div>
+                  <div className="mt-1 text-muted">{model.description}</div>
+                </div>
+              )))}
+            </div>
+          )}
           <button
             type="button"
             onClick={onOpenSettings}
             className="mt-4 rounded-xl bg-accent px-3.5 py-2 text-xs font-medium text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
           >
-            打开设置
+            {mode === "video" ? "前往配置视频模型" : "打开设置"}
           </button>
         </div>
       </div>
@@ -1582,7 +1439,7 @@ export function MediaStudio({
   }
 
   const title = mode === "image" ? "生图" : "生视频";
-  const submitDisabled = busy || !draft.trim();
+  const submitDisabled = busy || readingVideoFiles || !draft.trim();
   const showPreviousToggle =
     mode === "image" &&
     selectedSpec.maxRefs > 0 &&
@@ -1621,21 +1478,21 @@ export function MediaStudio({
   ]
     .filter(Boolean)
     .join(" · ");
+  const frameLabel = selectedSpec.firstFrame === false ? "尾帧" : !selectedSpec.firstLastFrames
+    ? "首帧" : selectedSpec.pairedFrames ? "首尾帧" : "首帧或尾帧";
   const videoParamsSummary = [
     isEditingVideo
       ? "编辑上一段"
       : effectiveVideoSource === "text"
         ? "文字"
         : effectiveVideoSource === "frames"
-          ? selectedSpec.firstLastFrames
-            ? "首尾帧"
-            : "首帧"
+          ? frameLabel
           : "参考图",
     effectiveVideoSource === "frames" && hasVideoFrames
       ? `${(firstFrame ? 1 : 0) + (lastFrame ? 1 : 0)} 张参考帧`
       : "",
-    effectiveVideoSource === "references" && videoRefs.length > 0
-      ? `${videoRefs.length} 张参考图`
+    effectiveVideoSource === "references"
+      ? `参考图 ${videoRefs.length}/${videoReferenceLimit}`
       : "",
     !isEditingVideo && effectiveVideoSource !== "frames" && effectiveParams.aspect
       ? effectiveParams.aspect
@@ -1666,109 +1523,14 @@ export function MediaStudio({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {referencePreview && typeof document !== "undefined"
-        ? createPortal(
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="查看参考图原图"
-          className="fixed inset-0 z-[100] flex flex-col bg-black/90 p-4 backdrop-blur-sm"
-          onClick={() => setReferencePreview(null)}
-        >
-          <div className="flex shrink-0 items-center justify-between gap-3 text-white/90">
-            <span className="min-w-0 truncate text-xs">
-              {referencePreview.name || "参考图原图"}
-            </span>
-            <button
-              type="button"
-              onClick={(event) => {
-                event.stopPropagation();
-                setReferencePreview(null);
-              }}
-              aria-label="关闭原图"
-              className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-white/10 text-white transition hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </button>
-          </div>
-          <div className="flex min-h-0 flex-1 items-center justify-center py-3">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={referencePreview.url}
-              alt={referencePreview.name || "参考图原图"}
-              className="max-h-full max-w-full object-contain"
-              onClick={(event) => event.stopPropagation()}
-            />
-          </div>
-        </div>,
-        document.body,
-      )
-        : null}
-      <div className="shrink-0 border-b border-line/70 bg-canvas/70 px-4 py-2 sm:px-6">
-        <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center gap-2">
-          <div className="min-w-[10rem] flex-1 sm:flex-none">
-            <ModelSelect
-              id={`lume-${mode}-model`}
-              providers={models.providers}
-              providerId={effectiveSelection.providerId}
-              model={effectiveSelection.model}
-              onChange={selectMediaModel}
-              disabled={busy}
-              placeholder={`选择${title}模型`}
-              ariaLabel={`选择${title}模型`}
-              className="h-9 max-w-[16rem] px-3 text-xs font-medium shadow-sm hover:border-accent/40"
-            />
-          </div>
-
-          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-muted">
-            <input
-              type="checkbox"
-              checked={assist}
-              disabled={busy || !canAssist}
-              onChange={(event) => {
-                const next = event.target.checked;
-                setAssist(next);
-                saveMediaPromptAssist(mode, next);
-              }}
-              className="h-3.5 w-3.5 accent-accent"
-            />
-            用对话模型优化提示词
-          </label>
-
-          <button
-            type="button"
-            onClick={onOpenHistory}
-            disabled={busy}
-            aria-label="历史对话"
-            title="历史对话"
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl px-2.5 text-[11px] font-medium text-muted transition hover:bg-black/5 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-white/[0.06]"
-          >
-            <HistoryIcon className="h-3.5 w-3.5" aria-hidden="true" />
-            历史
-            {conversationCount > 1 ? (
-              <span className="rounded-full bg-canvas px-1.5 py-0.5 text-[9px] leading-none text-muted">
-                {conversationCount}
-              </span>
-            ) : null}
-          </button>
-          <button
-            type="button"
-            onClick={startNewConversation}
-            disabled={busy}
-            title="新建对话（保留已有历史）"
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl px-2.5 text-[11px] font-medium text-muted transition hover:bg-black/5 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-white/[0.06]"
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            新对话
-          </button>
-        </div>
-        <p className="mx-auto mt-1 w-full max-w-4xl text-[11px] leading-5 text-faint">
-          {chatModel
-            ? `协助对话模型：${chatModel.providerName} / ${chatModel.modelLabel}`
-            : "没有可用的对话模型；本次会直接使用原始提示词。"}
-          {assist && !chatModel ? " 可在设置里配置默认对话模型。" : ""}
-        </p>
-      </div>
+      {referencePreview ? (
+        <ImageViewer
+          key={referencePreview.url}
+          src={referencePreview.url}
+          name={referencePreview.name || "参考图原图"}
+          onClose={() => setReferencePreview(null)}
+        />
+      ) : null}
 
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <div className="mx-auto w-full max-w-4xl px-4 py-5 sm:px-6">
@@ -1790,7 +1552,7 @@ export function MediaStudio({
                   : "描述镜头、动作和氛围；部分模型支持首帧、尾帧或首尾帧，生成后还可以继续修改上一段视频。"}
               </p>
               <p className="mt-3 text-[11px] leading-5 text-faint">
-                生图/生视频使用你在 Lume 中配置的媒体模型；如果开启了提示词优化，会先用输入栏下方选中的对话模型改写要求。
+                如果开启「优化提示词」，会先用当前对话模型改写要求，再由你确认。
               </p>
             </div>
           ) : null}
@@ -1981,7 +1743,7 @@ export function MediaStudio({
         </div>
       </div>
 
-      <div className="shrink-0 border-t border-line/70 bg-canvas/85 px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 backdrop-blur supports-[backdrop-filter]:bg-canvas/70 sm:px-6 sm:pb-5">
+      <div className="shrink-0 border-t border-line/70 bg-canvas/85 px-4 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur supports-[backdrop-filter]:bg-canvas/70 sm:px-6">
         <div className="mx-auto w-full max-w-4xl">
           {downloadNote ? (
             <div
@@ -2142,26 +1904,36 @@ export function MediaStudio({
           ) : null}
 
           <div className="rounded-3xl border border-line bg-surface shadow-lift transition focus-within:border-accent/50 focus-within:shadow-[0_0_0_3px_rgb(var(--accent)/0.08)]">
-            <div
-              id="lume-media-params"
-              className="border-b border-line/70 px-3.5 py-2.5 sm:px-4"
-            >
-              {paramsCollapsed ? (
-                <div className="flex min-w-0 items-center gap-2">
-                  <span
-                    className="min-w-0 flex-1 truncate text-[10px] leading-5 text-faint"
-                    title={paramsSummary}
-                  >
-                    {paramsSummary}
-                  </span>
-                  {paramsToggleButton}
-                </div>
-              ) : null}
+            <div className="border-b border-line/70 px-3.5 py-2 sm:px-4">
+              <div className="flex min-w-0 items-center gap-2">
+                {paramsToggleButton}
+                <span className="min-w-0 flex-1 truncate text-[10px] leading-5 text-faint" title={paramsSummary}>
+                  {paramsSummary}
+                </span>
+                <label
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] text-muted"
+                  title={chatModel ? "使用当前对话模型优化提示词" : "请先配置可用的对话模型"}
+                >
+                  <input
+                    type="checkbox"
+                    checked={Boolean(chatModel && assist)}
+                    disabled={busy || !chatModel}
+                    onChange={(event) => {
+                      const next = event.target.checked;
+                      setAssist(next);
+                      saveMediaPromptAssist(mode, next);
+                    }}
+                    className="h-3.5 w-3.5 accent-accent"
+                  />
+                  优化提示词
+                </label>
+              </div>
               <div
-                className="flex flex-wrap items-center gap-2"
+                id="lume-media-params"
+                className="mt-2 flex flex-wrap items-center gap-2"
+                hidden={paramsCollapsed}
                 style={paramsCollapsed ? { display: "none" } : undefined}
               >
-                {paramsToggleButton}
                 {showImageRefs ? (
                   <>
                     <span className="text-[11px] font-medium text-muted">参考图</span>
@@ -2191,27 +1963,14 @@ export function MediaStudio({
                       {selectedSpec.editOnly ? "必需" : "可选"} · 最多 {selectedSpec.maxRefs} 张
                     </span>
                     {imageRefs.map((ref) => (
-                      <span
+                      <ReferenceThumbnail
                         key={ref.id}
-                        className="relative inline-flex h-12 w-12 overflow-hidden rounded-lg border border-line bg-canvas"
-                        title={ref.name}
-                      >
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img src={ref.dataUrl} alt={ref.name} className="h-full w-full object-cover" />
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setImageRefs((previous) =>
-                              previous.filter((item) => item.id !== ref.id),
-                            )
-                          }
-                          disabled={busy}
-                          aria-label={`移除参考图 ${ref.name}`}
-                          className="absolute right-0 top-0 grid h-4 w-4 place-items-center rounded-bl bg-black/55 text-white transition hover:bg-danger disabled:opacity-50"
-                        >
-                          <X className="h-2.5 w-2.5" aria-hidden="true" />
-                        </button>
-                      </span>
+                        src={ref.thumbnail || ref.dataUrl}
+                        label={`参考图 ${ref.name}`}
+                        disabled={busy}
+                        onPreview={() => setReferencePreview({ url: ref.dataUrl, name: ref.name })}
+                        onRemove={() => setImageRefs(previous => previous.filter(item => item.id !== ref.id))}
+                      />
                     ))}
                     {showPreviousToggle ? (
                       <label className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-muted">
@@ -2240,7 +1999,7 @@ export function MediaStudio({
                         type="button"
                         aria-pressed={effectiveVideoSource === "text"}
                         onClick={() => handleVideoSourceChange("text")}
-                        disabled={busy}
+                        disabled={busy || readingVideoFiles || selectedSpec.textVideo === false}
                         className={clsx(
                           "rounded-md px-2.5 py-1 text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50",
                           effectiveVideoSource === "text"
@@ -2255,7 +2014,7 @@ export function MediaStudio({
                           type="button"
                           aria-pressed={effectiveVideoSource === "frames"}
                           onClick={() => handleVideoSourceChange("frames")}
-                          disabled={busy}
+                          disabled={busy || readingVideoFiles}
                           className={clsx(
                             "rounded-md px-2.5 py-1 text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50",
                             effectiveVideoSource === "frames"
@@ -2263,7 +2022,7 @@ export function MediaStudio({
                               : "text-muted hover:text-ink",
                           )}
                         >
-                          {selectedSpec.firstLastFrames ? "首尾帧" : "首帧"}
+                          {frameLabel}
                         </button>
                       ) : null}
                       {canUseVideoReferences ? (
@@ -2271,7 +2030,7 @@ export function MediaStudio({
                           type="button"
                           aria-pressed={effectiveVideoSource === "references"}
                           onClick={() => handleVideoSourceChange("references")}
-                          disabled={busy}
+                          disabled={busy || readingVideoFiles}
                           className={clsx(
                             "rounded-md px-2.5 py-1 text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50",
                             effectiveVideoSource === "references"
@@ -2288,19 +2047,19 @@ export function MediaStudio({
                         ? "不使用图片参考"
                         : effectiveVideoSource === "frames"
                           ? "首帧/尾帧锁定开场与结尾"
-                          : "参考图引导主体或场景，不锁定首帧"}
+                          : "参考图用于引导主体或场景"}
                     </span>
                   </div>
                 ) : null}
 
                 {showVideoFrames ? (
                   <>
-                    <span className="text-[11px] font-medium text-muted">参考帧</span>
+                    <span className="text-[11px] font-medium text-muted">{frameLabel}</span>
                     <input
                       ref={firstFrameInputRef}
                       id="lume-first-frame-input"
                       type="file"
-                      accept="image/png,image/jpeg,image/webp,image/gif"
+                      accept={videoImageAccept}
                       className="hidden"
                       onChange={(event) => {
                         const files = event.currentTarget.files;
@@ -2312,7 +2071,7 @@ export function MediaStudio({
                       ref={lastFrameInputRef}
                       id="lume-last-frame-input"
                       type="file"
-                      accept="image/png,image/jpeg,image/webp,image/gif"
+                      accept={videoImageAccept}
                       className="hidden"
                       onChange={(event) => {
                         const files = event.currentTarget.files;
@@ -2320,71 +2079,60 @@ export function MediaStudio({
                         event.currentTarget.value = "";
                       }}
                     />
-                    <button
+                    {selectedSpec.firstFrame !== false && <button
                       type="button"
                       onClick={() => firstFrameInputRef.current?.click()}
-                      disabled={busy}
+                      disabled={busy || readingVideoFiles}
                       className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-canvas px-2.5 text-[11px] font-medium text-ink transition hover:border-accent/40 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                      {firstFrame ? "更换首帧" : "首帧"}
-                    </button>
+                      {firstFrame ? "更换首帧图片" : "首帧"}
+                    </button>}
                     {selectedSpec.firstLastFrames ? (
                       <button
                         type="button"
                         onClick={() => lastFrameInputRef.current?.click()}
-                        disabled={busy}
+                        disabled={busy || readingVideoFiles}
                         className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-canvas px-2.5 text-[11px] font-medium text-ink transition hover:border-accent/40 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                        {lastFrame ? "更换尾帧" : "尾帧"}
+                        {lastFrame ? "更换尾帧图片" : "尾帧"}
                       </button>
                     ) : null}
                     {firstFrame ? (
-                      <span className="relative inline-flex h-12 w-12 overflow-hidden rounded-lg border border-line bg-canvas" title="首帧">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img src={firstFrame.dataUrl} alt="首帧" className="h-full w-full object-cover" />
-                        <button
-                          type="button"
-                          onClick={() => setFirstFrame(null)}
-                          disabled={busy}
-                          aria-label="移除首帧"
-                          className="absolute right-0 top-0 grid h-4 w-4 place-items-center rounded-bl bg-black/55 text-white transition hover:bg-danger disabled:opacity-50"
-                        >
-                          <X className="h-2.5 w-2.5" aria-hidden="true" />
-                        </button>
-                      </span>
+                      <ReferenceThumbnail
+                        src={firstFrame.thumbnail || firstFrame.dataUrl}
+                        label="首帧"
+                        disabled={busy}
+                        onPreview={() => setReferencePreview({ url: firstFrame.dataUrl, name: "首帧" })}
+                        onRemove={() => setFirstFrame(null)}
+                      />
                     ) : null}
                     {lastFrame ? (
-                      <span className="relative inline-flex h-12 w-12 overflow-hidden rounded-lg border border-line bg-canvas" title="尾帧">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img src={lastFrame.dataUrl} alt="尾帧" className="h-full w-full object-cover" />
-                        <button
-                          type="button"
-                          onClick={() => setLastFrame(null)}
-                          disabled={busy}
-                          aria-label="移除尾帧"
-                          className="absolute right-0 top-0 grid h-4 w-4 place-items-center rounded-bl bg-black/55 text-white transition hover:bg-danger disabled:opacity-50"
-                        >
-                          <X className="h-2.5 w-2.5" aria-hidden="true" />
-                        </button>
-                      </span>
+                      <ReferenceThumbnail
+                        src={lastFrame.thumbnail || lastFrame.dataUrl}
+                        label="尾帧"
+                        disabled={busy}
+                        onPreview={() => setReferencePreview({ url: lastFrame.dataUrl, name: "尾帧" })}
+                        onRemove={() => setLastFrame(null)}
+                      />
                     ) : null}
                     <span className="text-[10px] text-faint">
-                      {selectedSpec.firstLastFrames ? "支持首帧、尾帧或首尾帧" : "这个模型只支持首帧参考"}
-                      ；使用参考帧时自动保持原图比例
+                      {selectedSpec.pairedFrames ? (selectedSpec.requiresFirstForLast ? "支持首帧或首尾帧" : "支持首帧、尾帧或首尾帧") : `支持${frameLabel}，一次一张`}
+                      {selectedSpec.protocol === "openai-video"
+                        ? ` · 首帧尺寸需为 ${openAiVideoSize(effectiveParams.aspect, effectiveParams.resolution)}` : " · 自动保持原图比例"}
                     </span>
                   </>
                 ) : null}
                 {showVideoReferences ? (
                   <>
-                    <span className="text-[11px] font-medium text-muted">参考图</span>
+                    <span className="text-[11px] font-medium text-muted">参考图 {videoRefs.length}/{videoReferenceLimit}</span>
                     <input
                       ref={videoReferenceInputRef}
                       id="lume-video-reference-input"
                       type="file"
                       multiple
-                      accept="image/png,image/jpeg,image/webp,image/gif"
+                      accept={videoImageAccept}
                       className="hidden"
                       onChange={(event) => {
                         const files = event.currentTarget.files;
@@ -2395,46 +2143,30 @@ export function MediaStudio({
                     <button
                       type="button"
                       onClick={() => videoReferenceInputRef.current?.click()}
-                      disabled={
-                        busy ||
-                        videoRefs.length >= (selectedSpec.referenceVideo?.maxImages ?? 0)
-                      }
+                      disabled={busy || readingVideoFiles || remainingVideoReferences === 0}
                       className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-canvas px-2.5 text-[11px] font-medium text-ink transition hover:border-accent/40 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                      添加
+                      选取图片（可多选）
                     </button>
                     <span className="text-[10px] text-faint">
-                      人物 / 物体 / 场景参考，不锁定首帧 · 最多{" "}
-                      {selectedSpec.referenceVideo?.maxImages ?? 0} 张
+                      {readingVideoFiles ? "正在读取图片…" : remainingVideoReferences
+                        ? `还可添加 ${remainingVideoReferences} 张` : "已达到上限"}
                     </span>
-                    {videoRefs.map((reference, index) => (
-                      <span
-                        key={reference.id}
-                        className="relative inline-flex h-12 w-12 overflow-hidden rounded-lg border border-line bg-canvas"
-                        title={reference.name}
-                      >
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={reference.dataUrl}
-                          alt={`视频参考图 ${index + 1}`}
-                          className="h-full w-full object-cover"
-                        />
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setVideoRefs((previous) =>
-                              previous.filter((item) => item.id !== reference.id),
-                            )
-                          }
-                          disabled={busy}
-                          aria-label={`移除视频参考图 ${index + 1}`}
-                          className="absolute right-0 top-0 grid h-4 w-4 place-items-center rounded-bl bg-black/55 text-white transition hover:bg-danger disabled:opacity-50"
-                        >
-                          <X className="h-2.5 w-2.5" aria-hidden="true" />
-                        </button>
-                      </span>
-                    ))}
+                    {videoRefs.length > 0 ? (
+                      <div className="flex max-h-28 w-full flex-wrap gap-1.5 overflow-y-auto overscroll-contain" aria-label="已添加的参考图" role="group">
+                        {videoRefs.map((reference, index) => (
+                          <ReferenceThumbnail
+                            key={reference.id}
+                            src={reference.thumbnail || reference.dataUrl}
+                            label={`视频参考图 ${index + 1}`}
+                            disabled={busy}
+                            onPreview={() => setReferencePreview({ url: reference.dataUrl, name: reference.name })}
+                            onRemove={() => setVideoRefs(previous => previous.filter(item => item.id !== reference.id))}
+                          />
+                        ))}
+                      </div>
+                    ) : null}
                   </>
                 ) : null}
                 {showVideoEditToggle ? (
@@ -2502,13 +2234,13 @@ export function MediaStudio({
                   <div className="flex items-center gap-1.5 text-[11px] text-muted">
                     比例
                     <Select
-                      value={hasVideoFrames || isEditingVideo ? "" : effectiveParams.aspect}
+                      value={automaticFrameRatio || isEditingVideo ? "" : effectiveParams.aspect}
                       onChange={(value) =>
                         setParams((previous) => ({ ...previous, aspect: value }))
                       }
-                      disabled={busy || hasVideoFrames || isEditingVideo}
+                      disabled={busy || automaticFrameRatio || isEditingVideo}
                       options={[
-                        ...(hasVideoFrames
+                        ...(automaticFrameRatio
                           ? [{ value: "", label: "保持原图比例（自动）" }]
                           : isEditingVideo
                             ? [{ value: "", label: "继承原视频比例" }]
@@ -2577,10 +2309,10 @@ export function MediaStudio({
                         setParams((previous) => ({ ...previous, duration: Number(value) }))
                       }
                       disabled={busy || isEditingVideo}
-                      options={Array.from(
+                      options={(selectedSpec.durations ?? Array.from(
                         { length: activeVideoDurationRange.max - activeVideoDurationRange.min + 1 },
                         (_, index) => activeVideoDurationRange.min + index,
-                      ).map((value) => ({ value: String(value), label: `${value} 秒` }))}
+                      )).map((value) => ({ value: String(value), label: `${value} 秒` }))}
                       title="时长"
                       className="h-8 w-auto px-2 text-[11px]"
                     />
@@ -2611,11 +2343,21 @@ export function MediaStudio({
               aria-label={mode === "image" ? "生图要求" : "生视频要求"}
             />
 
-            <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-2.5 sm:px-4">
-              <span className="text-[11px] text-faint">
-                Enter 开始 · Shift + Enter 换行
-              </span>
-              <div className="ml-auto flex items-center gap-2">
+            <div className="flex min-w-0 items-center gap-2 px-3 pb-2.5 sm:px-4">
+              <div className="min-w-0 flex-1 sm:max-w-72">
+                <ModelSelect
+                  id={`lume-${mode}-model`}
+                  providers={groups}
+                  providerId={effectiveSelection.providerId}
+                  model={effectiveSelection.model}
+                  onChange={selectMediaModel}
+                  disabled={busy || readingVideoFiles}
+                  placeholder={`选择${title}模型`}
+                  ariaLabel={`选择${title}模型`}
+                  className="h-9 w-full px-2.5 text-xs font-medium hover:border-accent/40"
+                />
+              </div>
+              <div className="ml-auto flex shrink-0 items-center gap-2">
                 {busy ? (
                   <button
                     type="button"
@@ -2645,28 +2387,10 @@ export function MediaStudio({
             </div>
           </div>
 
-          <p className="mt-2 text-center text-[11px] leading-5 text-faint">
-            生成结果会自动保存为可下载文件；修改内容时请核对效果和用量。
-          </p>
             </>
           )}
         </div>
       </div>
     </div>
   );
-}
-
-async function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    const timer = window.setTimeout(resolve, ms);
-    const onAbort = () => {
-      window.clearTimeout(timer);
-      reject(new DOMException("Aborted", "AbortError"));
-    };
-    if (signal.aborted) {
-      onAbort();
-      return;
-    }
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
 }

@@ -463,3 +463,30 @@ export function isFileLibrarySource(
 export function isFileLibrarySort(value: string | null): value is FileLibrarySort {
   return SORTS.includes(value as FileLibrarySort);
 }
+
+// Message objects are immutable. Text-only deltas inherit their file identity.
+const fileIdentity = new WeakMap<Conversation, object>();
+export function inheritFileIdentity(before: Conversation, after: Conversation) {
+  let identity = fileIdentity.get(before);
+  if (!identity) { identity = {}; fileIdentity.set(before, identity); }
+  fileIdentity.set(after, identity);
+}
+
+export function fileInputsChanged(before: Conversation[], after: Conversation[]): boolean {
+  if (before.length !== after.length) return true;
+  return after.some((current, index) => {
+    const prior = before[index];
+    if (prior === current) return false;
+    if (current.id !== prior.id || current.title !== prior.title) return true;
+    const identity = fileIdentity.get(current);
+    if (identity && identity === fileIdentity.get(prior)) return false;
+    if (current.turns !== prior.turns) return true;
+    if (current.messages === prior.messages) return false;
+    const previous = prior.messages.filter(m => m.files?.length || m.attachments?.length);
+    const next = current.messages.filter(m => m.files?.length || m.attachments?.length);
+    return previous.length !== next.length || next.some((m, i) => {
+      const old = previous[i];
+      return old.id !== m.id || old.files !== m.files || old.attachments !== m.attachments || old.createdAt !== m.createdAt;
+    });
+  });
+}

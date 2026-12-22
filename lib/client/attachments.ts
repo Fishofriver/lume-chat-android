@@ -23,7 +23,7 @@ import {
   type UpstreamImage,
   type UpstreamMessage,
 } from "@/lib/client/upstream";
-import { isChatModel } from "@/lib/media-catalog";
+import { chatModel, chatProtocol, chatCapabilities, identifyModel } from "@/lib/client/model-routing";
 import { modelSupportsVision } from "@/lib/client/model-capabilities";
 import type { ApiChatMessage, ModelOption } from "@/lib/types";
 
@@ -216,8 +216,8 @@ async function loadAttachment(id: string): Promise<AttachmentBytes> {
   }
 }
 
-function modelVisionCapable(model: ModelOption): boolean {
-  return isChatModel(model.id) && modelSupportsVision(model.id, model.label, model.capabilities);
+function modelVisionCapable(model: ModelOption, provider: StoredProvider): boolean {
+  return chatModel(model, provider.baseUrl) && modelSupportsVision(model.id, model.label, chatCapabilities(model));
 }
 
 function currentVisionChoice(
@@ -229,7 +229,7 @@ function currentVisionChoice(
   const provider = providers.find((item) => item.id === providerId);
   if (!provider || !provider.apiKey.trim()) return null;
   const model = provider.models.find((item) => item.id === modelId);
-  if (!model || !modelVisionCapable(model)) return null;
+  if (!model || !modelVisionCapable(model, provider)) return null;
   return { provider, model: modelId };
 }
 
@@ -254,25 +254,27 @@ function findVisionChoices(
     const key = `${choice.provider.id}\u0000${choice.model}`;
     if (seen.has(key)) return;
     seen.add(key);
-    out.push(choice);
+    const model = choice.provider.models.find(entry => entry.id === choice.model)!;
+    const apiStyle = chatProtocol(model, choice.provider.apiStyle);
+    out.push({ ...choice, provider: { ...choice.provider, apiStyle } });
   };
   const current = currentVisionChoice(providers, providerId, modelId);
   if (!options.excludeCurrent) push(current);
+  const visionProviders = available.map(provider => ({
+    ...provider, models: provider.models.filter(model => modelVisionCapable(model, provider)),
+  }));
   for (const pattern of VISION_PRIORITY) {
-    for (const provider of available) {
+    for (const provider of visionProviders) {
       for (const model of provider.models) {
-        if (
-          modelVisionCapable(model) &&
-          pattern.test(`${model.id} ${model.label}`)
-        ) {
+        if (pattern.test(`${model.id} ${model.label}`)) {
           push({ provider, model: model.id });
         }
       }
     }
   }
-  for (const provider of available) {
+  for (const provider of visionProviders) {
     for (const model of provider.models) {
-      if (modelVisionCapable(model)) push({ provider, model: model.id });
+      push({ provider, model: model.id });
     }
   }
   return out;
@@ -281,7 +283,7 @@ function findVisionChoices(
 function findAsrModel(providers: StoredProvider[]): VisionChoice | null {
   for (const pattern of ASR_PATTERNS) {
     for (const provider of providers) {
-      const model = provider.models.find((item) => pattern.test(item.id));
+      const model = provider.models.find(item => pattern.test(item.id) && identifyModel(provider.baseUrl, item).uses.includes("audio"));
       if (model) return { provider, model: model.id };
     }
   }
@@ -577,6 +579,9 @@ export async function enrichChatMessages(
     role: message.role,
     content: message.content,
     ...(message.toolCalls?.length ? { toolCalls: message.toolCalls } : {}),
+    ...(message.anthropicThinking?.length ? { anthropicThinking: message.anthropicThinking } : {}),
+    ...(message.responsesReasoning?.length ? { responsesReasoning: message.responsesReasoning } : {}),
+    ...(message.deepseekReasoning !== undefined ? { deepseekReasoning: message.deepseekReasoning } : {}),
     ...(message.toolCallId ? { toolCallId: message.toolCallId } : {}),
     ...(message.name ? { name: message.name } : {}),
   }));
@@ -598,7 +603,7 @@ export async function enrichChatMessages(
         modelSupportsVision(
           options.model,
           currentModel?.label,
-          currentModel?.capabilities,
+          currentModel ? chatCapabilities(currentModel) : undefined,
         )),
   );
   const visionChoices = findVisionChoices(

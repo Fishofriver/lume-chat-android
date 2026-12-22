@@ -478,14 +478,14 @@ export function buildToolSystemPrompt(directories: AuthorizedDirectory[]): strin
 }
 
 /** Instruction used when a model rejects native tool calling (HTTP 400/404). */
-export function buildFallbackToolInstruction(directories: AuthorizedDirectory[]): string {
+export function buildFallbackToolInstruction(directories: AuthorizedDirectory[], available: readonly string[] = Object.values(TOOL_NAMES)): string {
   const base = buildToolSystemPrompt(directories);
   return [
     base,
     "",
     "当前模型不支持原生 tools 协议时，请用以下标记块调用工具（不要放进代码块）。每次需要工具时输出一个或多个标记块，然后停止；收到工具结果后继续完成回答：",
     "<lume-tool>{\"name\":\"工具名\",\"arguments\":{...}}</lume-tool>",
-    "可用工具名：" + Object.values(TOOL_NAMES).join("、") + "。arguments 必须是合法的 JSON 对象，字段与工具定义一致。",
+    "可用工具名：" + available.join("、") + "。arguments 必须是合法的 JSON 对象，字段与工具定义一致。",
     "例如：<lume-tool>{\"name\":\"list_directory\",\"arguments\":{\"directory\":\"我的文档\"}}</lume-tool>。",
     "不要向用户展示或解释这些标记块；只有确实需要时调用。",
   ].join("\n");

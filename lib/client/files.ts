@@ -161,7 +161,9 @@ interface LumeFilesPlugin {
     headers?: Record<string, string>;
     maxBytes?: number;
     timeoutMs?: number;
+    requestId?: string;
   }): Promise<NativeMediaFile>;
+  cancelMediaDownload(options: { requestId: string }): Promise<void>;
   mediaInfo(options: { id: string }): Promise<NativeMediaInfo>;
   readMediaBase64(options: { id: string }): Promise<ReadMediaResult>;
   saveToDownloads(options: {

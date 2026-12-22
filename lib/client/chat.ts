@@ -6,12 +6,14 @@ import { adaptChatHistory } from "@/lib/client/history-adapt";
 import { LumeHttp, newRequestId, type NativeStreamResult } from "@/lib/client/http";
 import { friendlyNetworkError } from "@/lib/client/errors";
 import { resolveModelCapabilities } from "@/lib/client/model-capabilities";
-import { resolveChatProvider } from "@/lib/client/providers";
+import { recordSuccess, resolveChatProvider } from "@/lib/client/providers";
 import {
   buildUpstreamBody,
+  extractAnthropicThinking,
   extractFullText,
   extractFullReasoning,
   extractFullToolCalls,
+  extractResponsesReasoning,
   extractUpstreamError,
   parseUpstreamDelta,
   publicUpstreamMessage,
@@ -21,7 +23,8 @@ import {
   type UpstreamTool,
   type UpstreamToolCall,
 } from "@/lib/client/upstream";
-import type { ApiChatMessage, ChatTiming, ReasoningEffort } from "@/lib/types";
+import { isDeepSeekReasoningModel } from "@/lib/reasoning";
+import type { AnthropicThinkingBlock, ApiChatMessage, ChatTiming, ReasoningEffort, ResponsesReasoningItem } from "@/lib/types";
 
 export interface ChatRequest {
   messages: ApiChatMessage[];
@@ -38,6 +41,9 @@ export type ChatStreamResult =
       ok: true;
       timing: ChatTiming;
       toolCalls?: UpstreamToolCall[];
+      anthropicThinking?: AnthropicThinkingBlock[];
+      responsesReasoning?: ResponsesReasoningItem[];
+      deepseekReasoning?: string;
       finishReason?: string;
     }
   | {
@@ -165,7 +171,7 @@ export async function streamChat(
     return { firstByteMs, firstDeltaMs, totalMs: Date.now() - startedAt };
   };
 
-  let answer = "";
+  let answerTail = "";
   let reasoningTail = "";
   let emptyRounds = 0;
   let messages = request.messages;
@@ -183,11 +189,11 @@ export async function streamChat(
     const roundOptions: ChatStreamOptions = {
       ...options,
       onDelta: (text) => {
-        roundAnswer += text;
+        roundAnswer = (roundAnswer + text).slice(-10000);
         options.onDelta(text);
       },
       onReasoning: (text) => {
-        roundReasoning += text;
+        roundReasoning = (roundReasoning + text).slice(-6000);
         options.onReasoning?.(text);
       },
     };
@@ -200,7 +206,7 @@ export async function streamChat(
     if (result.toolCalls?.length) return { ...result, timing };
     if (result.finishReason !== "length") return { ...result, timing };
 
-    if (roundAnswer) answer += roundAnswer;
+    if (roundAnswer) answerTail = (answerTail + roundAnswer).slice(-10000);
     if (roundReasoning) {
       reasoningTail = (reasoningTail + roundReasoning).slice(-6000);
     }
@@ -219,11 +225,9 @@ export async function streamChat(
     }
 
     if (roundAnswer) {
-      const assistantTail =
-        answer.length > 10000 ? answer.slice(-10000) : answer;
       messages = [
         ...request.messages,
-        { role: "assistant", content: assistantTail },
+        { role: "assistant", content: answerTail },
         {
           role: "user",
           content:
@@ -311,6 +315,9 @@ async function streamChatAttempt(
       content,
       attachments: message.attachments,
       toolCalls: message.toolCalls,
+      anthropicThinking: hasToolCalls ? message.anthropicThinking : undefined,
+      responsesReasoning: hasToolCalls ? message.responsesReasoning : undefined,
+      deepseekReasoning: hasToolCalls ? message.deepseekReasoning : undefined,
     });
   }
   if (totalChars > CLIENT_CONFIG.maxTotalChars) {
@@ -328,6 +335,7 @@ async function streamChatAttempt(
       error: resolved.message || "请先在设置里添加服务商和可用模型。",
     };
   }
+  if (options.signal?.aborted) return { ok: false, error: "请求已取消。", cancelled: true };
   const provider = resolved.provider;
   const modelMeta = provider.models.find((item) => item.id === model);
   const capabilities = resolveModelCapabilities(
@@ -335,11 +343,18 @@ async function streamChatAttempt(
     modelMeta?.label,
     modelMeta?.capabilities,
   );
+  const deepseekChat = provider.apiStyle === "chat" && isDeepSeekReasoningModel(model);
+  const lastUser = deepseekChat ? checked.findLastIndex(message => message.role === "user") : -1;
+  // Old stored tool replies lack the original DeepSeek reasoning for each
+  // step. Keep them as text and pass opaque reasoning only within this turn.
+  const history = deepseekChat && lastUser > 0
+    ? [...adaptChatHistory(checked.slice(0, lastUser), { tools: false }), ...checked.slice(lastUser)]
+    : checked;
 
   let messages: UpstreamMessage[];
   try {
     messages = await enrichChatMessages(
-      adaptChatHistory(checked, { tools: capabilities.tools }),
+      adaptChatHistory(history, { tools: capabilities.tools }),
       {
         providerId: provider.id,
         model,
@@ -358,6 +373,7 @@ async function streamChatAttempt(
     };
   }
 
+  if (options.signal?.aborted) return { ok: false, error: "请求已取消。", cancelled: true };
   const temperature =
     typeof request.temperature === "number" &&
     Number.isFinite(request.temperature) &&
@@ -377,11 +393,11 @@ async function streamChatAttempt(
     temperature,
     undefined,
     capabilities.tools ? request.tools : undefined,
-    capabilities.reasoning ? request.reasoningEffort : undefined,
+    request.reasoningEffort,
+    modelMeta?.capabilities,
   );
   const requestId = newRequestId("chat");
   let buffer = "";
-  let raw = "";
   let hadFrame = false;
   let receivedText = false;
   let finishReason = "";
@@ -390,6 +406,9 @@ async function streamChatAttempt(
     string,
     { id: string; name: string; arguments: string }
   >();
+  const thinkingBlocks = new Map<number, AnthropicThinkingBlock>();
+  const reasoningItems = new Map<string, ResponsesReasoningItem>();
+  let deepseekReasoning = "";
   const startedAt = Date.now();
   let firstByteMs: number | null = null;
   let firstDeltaMs: number | null = null;
@@ -409,7 +428,13 @@ async function streamChatAttempt(
       : CLIENT_CONFIG.chatIdleTimeoutMs;
   let idleTimer: number | null = null;
   let idleTimedOut = false;
+  let closed = false;
+  let interrupted!: (result: NativeStreamResult) => void;
+  const interruption = new Promise<NativeStreamResult>(resolve => { interrupted = resolve; });
   const cancel = () => {
+    if (closed) return;
+    closed = true;
+    interrupted({ ok: false, cancelled: true });
     void LumeHttp.cancel({ requestId }).catch(() => {
       /* The call may have already settled. */
     });
@@ -456,7 +481,18 @@ async function streamChatAttempt(
       return;
     }
     if (delta.finishReason) finishReason = delta.finishReason;
+    if (delta.responsesReasoning) reasoningItems.set(delta.responsesReasoning.id, delta.responsesReasoning);
+    if (delta.anthropicThinking) {
+      const { index, block, thinking, signature } = delta.anthropicThinking;
+      const current = thinkingBlocks.get(index);
+      if (block) thinkingBlocks.set(index, block);
+      else if (current?.type === "thinking") {
+        if (thinking) current.thinking += thinking;
+        if (signature) current.signature += signature;
+      }
+    }
     if (delta.reasoning) {
+      if (deepseekChat) deepseekReasoning += delta.reasoning;
       receivedText = true;
       markDelta();
       options.onReasoning?.(delta.reasoning);
@@ -491,7 +527,6 @@ async function streamChatAttempt(
   }
 
   function consume(text: string): void {
-    raw += text;
     buffer += text;
     let boundary: FrameBoundary | null;
     while ((boundary = findFrameBoundary(buffer))) {
@@ -503,13 +538,18 @@ async function streamChatAttempt(
     }
   }
 
+  let chunks = 0;
+  let expected: number | undefined;
+  let drained: (() => void) | undefined;
   let listener: PluginListenerHandle | undefined;
   try {
     listener = await LumeHttp.addListener("streamChunk", (event) => {
-      if (event.requestId !== requestId) return;
+      if (closed || event.requestId !== requestId) return;
+      chunks++;
       if (firstByteMs === null) firstByteMs = Date.now() - startedAt;
       armIdle();
       consume(event.text);
+      if (chunks === expected) drained?.();
     });
   } catch {
     return { ok: false, error: "无法开始流式连接，请重试。" };
@@ -519,40 +559,35 @@ async function streamChatAttempt(
     clearIdle();
     cancel();
   };
-  options.signal?.addEventListener("abort", onAbort, { once: true });
-  if (options.signal?.aborted) onAbort();
-  armIdle();
-
   let nativeResult: NativeStreamResult | null = null;
   let networkError = "";
   try {
-    nativeResult = await LumeHttp.postStream({
+    if (options.signal?.aborted) return { ok: false, error: "请求已取消。", cancelled: true };
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+    armIdle();
+    nativeResult = await Promise.race([LumeHttp.postStream({
       url: upstreamEndpoint(provider.baseUrl, provider.apiStyle),
       headers: upstreamFetchHeaders(provider.apiKey, provider.apiStyle),
       body: JSON.stringify(body),
       requestId,
-      // No total-duration cap: a healthy long answer may stream for minutes.
-      // The idle watchdog above cancels only when the provider stalls.
       timeoutMs: 0,
-    });
-  } catch (error) {
-    networkError = mapNetworkError(error);
-  }
-  clearIdle();
-
-  // Let any trailing bridge events arrive before detaching the listener.
-  await new Promise((resolve) => setTimeout(resolve, 30));
-  if (buffer.trim() && !streamError) {
-    if (buffer.includes("data:")) {
+    }), interruption]);
+    // The native promise and event callbacks cross the bridge independently.
+    expected = nativeResult.chunkCount;
+    if (nativeResult.ok && !nativeResult.cancelled && expected !== undefined && chunks < expected) {
+      await Promise.race([new Promise<void>(resolve => { drained = resolve; }), interruption]);
+    }
+    if (!closed && buffer.trim() && !streamError && /(^|\n)data:/.test(buffer)) {
       hadFrame = true;
       processFrame(buffer);
     }
-  }
-  options.signal?.removeEventListener("abort", onAbort);
-  try {
-    await listener.remove();
-  } catch {
-    /* Ignore removal failures. */
+  } catch (error) {
+    networkError = mapNetworkError(error);
+  } finally {
+    closed = true;
+    clearIdle();
+    options.signal?.removeEventListener("abort", onAbort);
+    try { await listener.remove(); } catch { /* No active native call remains. */ }
   }
 
   if (idleTimedOut) {
@@ -602,7 +637,7 @@ async function streamChatAttempt(
 
   // Some relays ignore stream:true and return one JSON document.
   if (!hadFrame && !receivedText && toolCallMap.size === 0) {
-    const trimmed = raw.trim();
+    const trimmed = buffer.trim();
     if (trimmed) {
       try {
         const parsed: unknown = JSON.parse(trimmed);
@@ -622,6 +657,7 @@ async function streamChatAttempt(
         }
         const reasoning = extractFullReasoning(parsed, provider.apiStyle);
         if (reasoning) {
+          if (deepseekChat) deepseekReasoning = reasoning;
           receivedText = true;
           markDelta();
           options.onReasoning?.(reasoning);
@@ -633,6 +669,12 @@ async function streamChatAttempt(
           options.onDelta(text);
         }
         const fullCalls = extractFullToolCalls(parsed, provider.apiStyle);
+        if (provider.apiStyle === "messages" && fullCalls.length) {
+          extractAnthropicThinking(parsed).forEach((block, index) => thinkingBlocks.set(index, block));
+        }
+        if (provider.apiStyle === "responses" && fullCalls.length) {
+          extractResponsesReasoning(parsed).forEach(item => reasoningItems.set(item.id, item));
+        }
         for (const call of fullCalls) {
           toolCallMap.set(call.id, {
             id: call.id,
@@ -655,10 +697,18 @@ async function streamChatAttempt(
       arguments: call.arguments || "{}",
     });
   }
+  if (receivedText || toolCalls.length) recordSuccess(provider, model, "chat", provider.apiStyle);
+  const anthropicThinking = toolCalls.length
+    ? Array.from(thinkingBlocks.entries()).sort(([a], [b]) => a - b).map(([, block]) => block)
+        .filter(block => block.type === "redacted_thinking" || block.signature)
+    : [];
   return {
     ok: true,
     timing: currentTiming(),
     toolCalls,
+    ...(anthropicThinking.length ? { anthropicThinking } : {}),
+    ...(toolCalls.length && reasoningItems.size ? { responsesReasoning: [...reasoningItems.values()] } : {}),
+    ...(toolCalls.length && deepseekChat ? { deepseekReasoning } : {}),
     ...(finishReason ? { finishReason } : {}),
   };
 }

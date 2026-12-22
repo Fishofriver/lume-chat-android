@@ -10,7 +10,6 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
-import android.graphics.Color;
 import android.graphics.Insets;
 import android.provider.Settings;
 import android.speech.tts.TextToSpeech;
@@ -91,8 +90,33 @@ public class LumeShellPlugin extends Plugin {
     @PluginMethod
     public void setBackground(PluginCall call) {
         boolean dark = Boolean.TRUE.equals(call.getBoolean("dark", false));
-        String color = dark ? "#0A0A0E" : "#F7F7F8";
-        getActivity().runOnUiThread(() -> getActivity().getWindow().getDecorView().setBackgroundColor(Color.parseColor(color)));
+        int color = dark ? LumeLaunchPreferences.DARK_CANVAS : LumeLaunchPreferences.LIGHT_CANVAS;
+        LumeLaunchPreferences.setTheme(getContext(), call.getString("theme"));
+        getActivity().runOnUiThread(() -> {
+            if (getActivity() instanceof MainActivity) {
+                ((MainActivity) getActivity()).setShellBackground(color);
+            } else {
+                getActivity().getWindow().getDecorView().setBackgroundColor(color);
+            }
+        });
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void getLaunchAnimation(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("enabled", LumeLaunchPreferences.isEnabled(getContext()));
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void setLaunchAnimation(PluginCall call) {
+        Boolean enabled = call.getBoolean("enabled");
+        if (enabled == null) {
+            call.reject("Missing launch animation preference.");
+            return;
+        }
+        LumeLaunchPreferences.setEnabled(getContext(), enabled);
         call.resolve();
     }
 

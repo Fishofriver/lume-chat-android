@@ -74,7 +74,7 @@ import okhttp3.ResponseBody;
 @CapacitorPlugin(name = "LumeExtensions")
 public class LumeExtensionsPlugin extends Plugin {
     private static final String TAG = "LumeExtensions";
-    private static final String APP_VERSION = "1.1.1";
+    private static final String APP_VERSION = "1.2.0";
     private static final String PUBLIC_KEY_B64 = "Kq5liwoM/Z050Tyt7hVmzWpXkO/oQ5k2ynjThV+Bp/4=";
     private static final String RUNTIME_PLUGIN_ID = "lume.runtime.linux";
     private static final String OFFICE_PLUGIN_ID = "lume.office.libreoffice";
@@ -130,15 +130,11 @@ public class LumeExtensionsPlugin extends Plugin {
     // ---------------------------------------------------------------- state
 
     private File pluginsRoot() {
-        File dir = new File(getContext().getFilesDir(), "plugins");
-        if (!dir.exists()) dir.mkdirs();
-        return dir;
+        return LumeStoragePaths.directory(getContext().getFilesDir(), "plugins");
     }
 
     private File downloadsDir() {
-        File dir = new File(pluginsRoot(), ".downloads");
-        if (!dir.exists()) dir.mkdirs();
-        return dir;
+        return LumeStoragePaths.directory(pluginsRoot(), ".downloads");
     }
 
     private File stateFile() {

@@ -3,16 +3,23 @@ import { Capacitor } from "@capacitor/core";
 import { CLIENT_CONFIG } from "@/lib/client/config";
 import { LumeFiles, toMediaFile, type NativeMediaInfo } from "@/lib/client/files";
 import { LumeHttp, newRequestId, type NativeJsonResult } from "@/lib/client/http";
-import { friendlyHttpError, friendlyNetworkError } from "@/lib/client/errors";
-import { getStoredProvider, type StoredProvider } from "@/lib/client/providers";
+import { friendlyHttpError, friendlyNetworkError, MediaError } from "@/lib/client/errors";
+import { frameError, resolveMediaRoute } from "@/lib/client/model-routing";
+import { openAiVideoSize, parseCompatibleVideoStatus, validVideoTaskId } from "@/lib/client/video-requests";
+import { getStoredProvider, recordSuccess, type StoredProvider } from "@/lib/client/providers";
 import {
-  getMediaModelSpec,
-  SUPPORTED_MEDIA_PROTOCOLS,
   type MediaKind,
   type MediaModelSpec,
   type MediaProtocol,
 } from "@/lib/media-catalog";
 import type { MediaFile } from "@/lib/types";
+import { hostOf } from "@/lib/media-catalog";
+import { officialVideoProtocol } from "@/lib/official-video-catalog";
+import {
+  buildOfficialVideoRequest, officialVideoHeaders, officialVideoStatusPath, officialVideoTaskId,
+  parseOfficialVideoStatus, parsePixVerseJson, pixUploadedImageId, stringifyPixVerseVideo,
+} from "@/lib/client/official-video";
+import { localVideoImage } from "@/lib/client/video-requests";
 
 const MAX_PROMPT_BYTES = 4096;
 const MAX_REF_BYTES = 15 * 1024 * 1024;
@@ -23,16 +30,7 @@ const MAX_IMAGE_BYTES = 30 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 250 * 1024 * 1024;
 const MAX_EDIT_SOURCE_BYTES = 150 * 1024 * 1024;
 
-export class MediaError extends Error {
-  constructor(
-    public readonly status: number,
-    public readonly code: string,
-    message: string,
-  ) {
-    super(message);
-    this.name = "MediaError";
-  }
-}
+export { MediaError } from "@/lib/client/errors";
 
 export interface ImageGenerationInput {
   providerId: string;
@@ -87,6 +85,7 @@ export interface VideoStatusInput {
   model: string;
   requestId: string;
   signal?: AbortSignal;
+  onDownloading?: () => void;
 }
 
 export interface VideoStatusResult {
@@ -111,16 +110,10 @@ async function resolveMedia(
   if (!model) throw new MediaError(400, "invalid_request", "请选择模型。");
   const provider = await getStoredProvider(providerId);
   if (!provider) throw new MediaError(400, "provider_not_found", "服务商不存在。");
-  if (!provider.models.some((item) => item.id === model)) {
-    throw new MediaError(400, "model_not_found", "模型不属于这个服务商。");
-  }
-  const spec = getMediaModelSpec(provider.baseUrl, model);
-  if (!spec || spec.kind !== kind) {
-    throw new MediaError(400, "not_media_model", "这个模型不是所选媒体类型。");
-  }
-  if (!spec.protocol || !SUPPORTED_MEDIA_PROTOCOLS.includes(spec.protocol)) {
-    throw new MediaError(400, "unsupported_protocol", "该模型暂时没有可用的媒体接入协议。");
-  }
+  const item = provider.models.find(entry => entry.id === model);
+  if (!item) throw new MediaError(400, "model_not_found", "模型不属于这个服务商。");
+  const { spec, reason } = resolveMediaRoute(provider.baseUrl, item, kind);
+  if (!spec) throw new MediaError(400, "unsupported_protocol", reason ?? "模型用途不匹配。");
   return { provider, spec, protocol: spec.protocol };
 }
 
@@ -142,6 +135,12 @@ function isImageRef(value: string): boolean {
   } catch {
     return false;
   }
+}
+
+function encodeReference(spec: MediaModelSpec, value: string) {
+  if (spec.transport !== "base64") return value;
+  if (!value.startsWith("data:")) throw new MediaError(400, "invalid_request", "此渠道需要本地图片数据。");
+  return value.slice(value.indexOf(",") + 1);
 }
 
 function validateImageRefs(refs: string[] | undefined, spec: MediaModelSpec): string[] {
@@ -213,10 +212,15 @@ function validateImageParams(
   };
 }
 
-function validateFrame(value: string | undefined, name: string): string | undefined {
+function validateFrame(value: string | undefined, name: string, spec: MediaModelSpec): string | undefined {
   if (value === undefined || value === "") return undefined;
-  if (value.length > MAX_REF_CHARS || !isImageRef(value)) {
-    throw new MediaError(400, "invalid_request", `${name}格式不支持或过大。`);
+  const image = localVideoImage(value);
+  if (spec.protocol === "kling-video" && image?.mime === "image/webp") {
+    throw new MediaError(400, "invalid_request", "可灵的本地图片需要 PNG 或 JPEG 格式。");
+  }
+  if (!image || image.bytes > (spec.maxVideoImageBytes ?? MAX_REF_BYTES)) {
+    throw new MediaError(400, "invalid_request", name + "需为 PNG、JPEG 或 WebP 本地图片，且不得超过 "
+      + Math.round((spec.maxVideoImageBytes ?? MAX_REF_BYTES) / 1_000_000) + " MB。");
   }
   return value;
 }
@@ -238,7 +242,7 @@ function validateVideoReferenceImages(
     );
   }
   return values.map((item, index) => {
-    const validated = validateFrame(item, `参考图 ${index + 1}`);
+    const validated = validateFrame(item, "参考图 " + (index + 1), spec);
     if (!validated) {
       throw new MediaError(400, "invalid_request", "参考图不能为空。");
     }
@@ -279,6 +283,9 @@ function validateVideoParams(
       );
     }
   }
+  if (spec.durations && input.duration !== undefined && !spec.durations.includes(input.duration)) {
+    throw new MediaError(400, "invalid_request", `该接口的可用时长为 ${spec.durations.join("、")} 秒。`);
+  }
   if (
     input.resolution &&
     resolutionOptions.length > 0 &&
@@ -287,7 +294,7 @@ function validateVideoParams(
     throw new MediaError(
       400,
       "invalid_request",
-      referenceMode ? "参考图模式最高支持 720p 清晰度。" : "所选模型不支持这个清晰度。",
+      referenceMode ? "参考图模式不支持这个清晰度。" : "所选模型不支持这个清晰度。",
     );
   }
   if (input.resolution && resolutionOptions.length === 0) {
@@ -380,6 +387,8 @@ async function requestJson(
   body: string | undefined,
   signal: AbortSignal | undefined,
   timeoutMs: number,
+  multipart?: { fields: Record<string, string>; fileBase64?: string; fileMime?: string; fileName?: string; fileField?: "input_reference" | "image" },
+  options?: { direct?: boolean; decode?: (text: string) => unknown },
 ): Promise<unknown> {
   if (signal?.aborted) throw new MediaError(499, "client_aborted", "请求已取消。");
   const requestId = newRequestId("media");
@@ -393,11 +402,16 @@ async function requestJson(
   try {
     response =
       method === "GET"
-        ? await LumeHttp.getJson({ url, headers, requestId, timeoutMs })
+        ? await LumeHttp.getJson({ url, headers, requestId, timeoutMs, direct: options?.direct })
+        : multipart ? await LumeHttp.postMultipart({
+            ...multipart, url, headers, requestId, timeoutMs, direct: options?.direct,
+            fileField: multipart.fileField ?? "input_reference",
+          })
         : await LumeHttp.postJson({
             url,
             headers,
             body: body ?? "",
+            direct: options?.direct,
             requestId,
             timeoutMs,
           });
@@ -415,8 +429,13 @@ async function requestJson(
     throw new MediaError(499, "client_aborted", "请求已取消。");
   }
   if (!response.ok) {
-    const errorBody = parseJsonText(response.error) ?? response.error ?? null;
+    const errorBody = options?.direct ? null : parseJsonText(response.error) ?? response.error ?? null;
     throwUpstreamError(response.status ?? 0, errorBody);
+  }
+  if (options?.decode) {
+    try { return options.decode(response.body ?? ""); } catch {
+      throw new MediaError(502, "invalid_response", "服务商返回了无法解析的结果。");
+    }
   }
   return parseJsonText(response.body);
 }
@@ -547,7 +566,7 @@ export async function generateImages(
     resolved.protocol,
     prompt,
     input,
-    refs,
+    refs.map(ref => encodeReference(resolved.spec, ref)),
     n,
   );
   const body = await requestJson(
@@ -595,6 +614,7 @@ export async function generateImages(
   if (files.length === 0) {
     throw new MediaError(502, "invalid_response", "服务商没有返回可用的图片。");
   }
+  recordSuccess(resolved.provider, resolved.spec.id, "image", resolved.protocol);
   return {
     files,
     model: resolved.spec.id,
@@ -607,7 +627,6 @@ function videoRequest(
   spec: MediaModelSpec,
   protocol: MediaProtocol,
   prompt: string,
-  input: VideoSubmitInput,
   firstFrame: string | undefined,
   lastFrame: string | undefined,
   referenceImages: string[],
@@ -679,15 +698,17 @@ function videoRequest(
 export async function submitVideo(input: VideoSubmitInput): Promise<VideoSubmitResult> {
   const prompt = validatePrompt(input.prompt);
   const resolved = await resolveMedia(input.providerId, input.model, "video");
-  const firstFrame = validateFrame(input.firstFrame, "首帧");
-  const lastFrame = validateFrame(input.lastFrame, "尾帧");
+  const firstFrame = validateFrame(input.firstFrame, "首帧", resolved.spec);
+  const lastFrame = validateFrame(input.lastFrame, "尾帧", resolved.spec);
   const referenceImages = validateVideoReferenceImages(input.referenceImages, resolved.spec);
-  if (referenceImages.length > 0 && (firstFrame || lastFrame)) {
-    throw new MediaError(
-      400,
-      "invalid_request",
-      "参考图和首帧/尾帧是两种不同的生成方式，不能同时使用。",
-    );
+  const issue = frameError(resolved.spec, !!firstFrame, !!lastFrame, referenceImages.length);
+  if (issue) throw new MediaError(400, "invalid_request", issue);
+  const maxRequestBytes = resolved.spec.maxVideoRequestBytes;
+  if (maxRequestBytes) {
+    const total = [...referenceImages, firstFrame, lastFrame].reduce((sum, image) => sum + (image?.length ?? 0), 0);
+    if (total + new TextEncoder().encode(prompt).byteLength > maxRequestBytes) {
+      throw new MediaError(400, "invalid_request", "本次图片总大小超过服务商请求限制，请缩小图片后重试。");
+    }
   }
   const params = validateVideoParams(
     resolved.spec,
@@ -696,17 +717,66 @@ export async function submitVideo(input: VideoSubmitInput): Promise<VideoSubmitR
     lastFrame,
     referenceImages,
   );
-  const request = videoRequest(
+  const official = officialVideoProtocol(hostOf(resolved.provider.baseUrl));
+  if (official === resolved.protocol) {
+    const options = { direct: true, decode: official === "pixverse-video" ? parsePixVerseJson : undefined };
+    const send = (value: string | undefined) => value && encodeReference(resolved.spec, value);
+    let images = { first: send(firstFrame), last: send(lastFrame), references: referenceImages.map(image => send(image)!) };
+    if (official === "pixverse-video") {
+      const upload = async (value: string | undefined) => {
+        if (!value) return undefined;
+        const file = localVideoImage(value)!;
+        const raw = await requestJson(originEndpoint(resolved.provider.baseUrl, "/openapi/v2/image/upload"),
+          "POST", await officialVideoHeaders(official, resolved.provider.apiKey), undefined,
+          input.signal, VIDEO_SUBMIT_TIMEOUT_MS, { fields: {}, fileBase64: file.data,
+            fileMime: file.mime, fileName: "reference." + file.mime.split("/")[1], fileField: "image" }, options);
+        return pixUploadedImageId(raw);
+      };
+      const first = await upload(firstFrame);
+      const last = await upload(lastFrame);
+      const references: string[] = [];
+      for (const value of referenceImages) references.push((await upload(value))!);
+      images = { first, last, references };
+    }
+    const request = buildOfficialVideoRequest(official, resolved.spec.id, prompt, images, params);
+    const serialized = official === "pixverse-video" ? stringifyPixVerseVideo(request.body) : JSON.stringify(request.body);
+    if (maxRequestBytes && serialized.length * 3 > maxRequestBytes &&
+        new TextEncoder().encode(serialized).byteLength > maxRequestBytes) {
+      throw new MediaError(400, "invalid_request", "本次图片总大小超过服务商请求限制，请缩小图片后重试。");
+    }
+    const result = await requestJson(originEndpoint(resolved.provider.baseUrl, request.path), "POST",
+      await officialVideoHeaders(official, resolved.provider.apiKey, true, request.taskType !== "tasks"), serialized,
+      input.signal, VIDEO_SUBMIT_TIMEOUT_MS, undefined, options);
+    const requestId = officialVideoTaskId(official, result, request.taskType);
+    if (!validVideoTaskId(requestId)) throw new MediaError(502, "invalid_response", "服务商没有返回视频任务 ID。");
+    return { requestId, providerName: resolved.provider.name, model: resolved.spec.id };
+  }
+  const request = resolved.protocol === "openai-video"
+    ? { url: endpoint(resolved.provider.baseUrl, "/videos"), body: null }
+    : videoRequest(
     resolved.provider,
     resolved.spec,
     resolved.protocol,
     prompt,
-    input,
-    firstFrame,
-    lastFrame,
-    referenceImages,
+    firstFrame && encodeReference(resolved.spec, firstFrame),
+    lastFrame && encodeReference(resolved.spec, lastFrame),
+    referenceImages.map(ref => encodeReference(resolved.spec, ref)),
     params,
   );
+  let multipart: Parameters<typeof requestJson>[6];
+  if (resolved.protocol === "openai-video") {
+    const fields = { model: resolved.spec.id, prompt } as Record<string, string>;
+    if (params.duration !== undefined) fields.seconds = String(params.duration);
+    const size = openAiVideoSize(params.aspect, params.resolution);
+    if (size) fields.size = size;
+    multipart = { fields };
+    if (firstFrame) {
+      const file = /^data:image\/(jpeg|jpg|png|webp);base64,([a-z0-9+/]+={0,2})$/i.exec(firstFrame);
+      if (!file) throw new MediaError(400, "invalid_request", "首帧需要 PNG、JPEG 或 WebP 本地图片。");
+      const extension = file[1].toLowerCase().replace("jpg", "jpeg");
+      multipart = { fields, fileBase64: file[2], fileMime: `image/${extension}`, fileName: `reference.${extension}` };
+    }
+  }
   const body = await requestJson(
     request.url,
     "POST",
@@ -714,6 +784,8 @@ export async function submitVideo(input: VideoSubmitInput): Promise<VideoSubmitR
     JSON.stringify(request.body),
     input.signal,
     VIDEO_SUBMIT_TIMEOUT_MS,
+    multipart,
+    resolved.protocol === "minimax-video" ? { direct: true } : undefined,
   );
   const record = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
   const requestId =
@@ -723,8 +795,8 @@ export async function submitVideo(input: VideoSubmitInput): Promise<VideoSubmitR
         ? record.request_id
         : typeof record.task_id === "string"
           ? record.task_id
-          : "";
-  if (!requestId) {
+          : typeof record.id === "string" ? record.id : "";
+  if (!validVideoTaskId(requestId)) {
     throw new MediaError(502, "invalid_response", "服务商没有返回视频任务 ID。");
   }
   return {
@@ -877,21 +949,29 @@ function parseVideoStatus(
   return { status: "running" };
 }
 
+const videoContentEndpoint = (protocol: MediaProtocol) =>
+  protocol === "openai-video";
+
 export async function getVideoStatus(input: VideoStatusInput): Promise<VideoStatusResult> {
   const resolved = await resolveMedia(input.providerId, input.model, "video");
   const requestId = input.requestId.trim();
-  if (!requestId || requestId.length > 300) {
+  if (!validVideoTaskId(requestId)) {
     throw new MediaError(400, "invalid_request", "视频任务 ID 不正确。");
   }
   const base = resolved.provider.baseUrl.replace(/\/+$/, "");
   let url: string;
   let method: "GET" | "POST";
   let body: string | undefined;
-  if (resolved.protocol === "silicon-video") {
+  const candidate = officialVideoProtocol(hostOf(base));
+  const official = candidate === resolved.protocol ? candidate : undefined;
+  if (official) {
+    url = originEndpoint(base, officialVideoStatusPath(official, requestId));
+    method = "GET";
+  } else if (resolved.protocol === "silicon-video") {
     url = endpoint(base, "/video/status");
     method = "POST";
     body = JSON.stringify({ requestId });
-  } else if (resolved.protocol === "xai-video") {
+  } else if (resolved.protocol === "xai-video" || videoContentEndpoint(resolved.protocol)) {
     url = endpoint(base, `/videos/${encodeURIComponent(requestId)}`);
     method = "GET";
   } else if (resolved.protocol === "minimax-video") {
@@ -903,31 +983,47 @@ export async function getVideoStatus(input: VideoStatusInput): Promise<VideoStat
   const bodyData = await requestJson(
     url,
     method,
-    authHeaders(resolved.provider),
+    official ? await officialVideoHeaders(official, resolved.provider.apiKey, false, !requestId.startsWith("tasks:")) : authHeaders(resolved.provider),
     body,
     input.signal,
     VIDEO_STATUS_TIMEOUT_MS,
+    undefined,
+    official || resolved.protocol === "minimax-video" ? { direct: true, decode: official === "pixverse-video" ? parsePixVerseJson : undefined } : undefined,
   );
-  const parsed = parseVideoStatus(resolved.protocol, bodyData);
+  const usesContent = videoContentEndpoint(resolved.protocol);
+  const parsed = official ? parseOfficialVideoStatus(official, bodyData) : usesContent ? parseCompatibleVideoStatus(bodyData) : parseVideoStatus(resolved.protocol, bodyData);
   if (parsed.status === "failed") {
     return { status: "failed", error: parsed.error ?? "视频生成失败。" };
   }
   if (parsed.status !== "done") {
     return { status: parsed.status, progress: parsed.progress };
   }
-  if (!parsed.url) {
-    return { status: "failed", error: "服务商没有返回视频下载地址。" };
+  const resultUrl = usesContent ? `${url}/content` : "url" in parsed && typeof parsed.url === "string" ? parsed.url : undefined;
+  if (!resultUrl || (official && !resultUrl.toLowerCase().startsWith("https://"))) {
+    return { status: "failed", error: "服务商没有返回有效的视频下载地址。" };
   }
+  if (input.signal?.aborted) throw new MediaError(499, "client_aborted", "请求已取消。");
+  const downloadId = newRequestId("video-download");
+  const cancelDownload = () => { void LumeFiles.cancelMediaDownload({ requestId: downloadId }).catch(() => {}); };
+  input.signal?.addEventListener("abort", cancelDownload, { once: true });
   try {
+    input.onDownloading?.();
     const saved = await LumeFiles.downloadMedia({
-      url: parsed.url,
+      url: resultUrl,
       kind: "video",
+      ...(usesContent && resolved.provider.apiKey ? { headers: { Authorization: `Bearer ${resolved.provider.apiKey}` } } : {}),
       maxBytes: MAX_VIDEO_BYTES,
       timeoutMs: 360_000,
+      requestId: downloadId,
     });
+    if (input.signal?.aborted) throw new MediaError(499, "client_aborted", "请求已取消。");
+    recordSuccess(resolved.provider, resolved.spec.id, "video", resolved.protocol);
     return { status: "done", progress: 100, file: toMediaFile(saved) };
   } catch {
+    if (input.signal?.aborted) throw new MediaError(499, "client_aborted", "请求已取消。");
     return { status: "failed", error: "下载生成的视频失败，请稍后重试。" };
+  } finally {
+    input.signal?.removeEventListener("abort", cancelDownload);
   }
 }
 

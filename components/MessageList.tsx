@@ -1,5 +1,6 @@
 "use client";
 
+import { isPlanRecord } from "@/lib/client/task-plan";
 import {
   useCallback,
   useEffect,
@@ -250,7 +251,9 @@ export function MessageList({
       {visible.map((message, offset) => {
         const index = range.start + offset;
         const isLast = index === messages.length - 1;
+        const planRecord = isPlanRecord(message);
         const canRegenerate =
+          !planRecord &&
           message.role === "assistant" &&
           isLast &&
           !busy &&
@@ -266,7 +269,7 @@ export function MessageList({
               onRegenerate={onRegenerate}
               onEditSubmit={onEditSubmit}
               onContinue={
-                onContinue && !busy && message.role === "assistant" && isLast
+                onContinue && !planRecord && !busy && message.role === "assistant" && isLast
                   ? onContinue
                   : undefined
               }

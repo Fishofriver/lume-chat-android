@@ -7,17 +7,20 @@ import {
   FileSpreadsheet,
   FileText,
   ImageIcon,
+  ListChecks,
   LoaderCircle,
   Music,
-  Paperclip,
+  Plus,
   Presentation,
   Send,
+  Sparkles,
   Square,
   Video,
   X,
 } from "lucide-react";
 import { clsx } from "clsx";
 
+import { useBackHandler } from "@/lib/client/back";
 import type { ChatFile } from "@/lib/types";
 
 interface ComposerProps {
@@ -37,12 +40,17 @@ interface ComposerProps {
   onPickAttachments?: (kind?: "files" | "images" | "camera") => void;
   onRemoveAttachment: (fileId: string) => void;
   modelSelector?: ReactNode;
-  reasoningSelector?: ReactNode;
-  skillSelector?: ReactNode;
+  onPickSkills?: () => void;
+  selectedSkillCount?: number;
+  skillsDisabled?: boolean;
+  planArmed?: boolean;
+  planBusy?: boolean;
+  onTogglePlan?: () => void;
 }
 
 const ATTACHMENT_ACCEPT =
   "image/*,audio/*,video/*,.pdf,.docx,.xlsx,.pptx,.txt,.md,.markdown,.csv,.json";
+const ROUND_ACTION = "grid h-9 w-9 shrink-0 place-items-center rounded-full";
 
 function attachmentIcon(file: ChatFile) {
   const mime = file.mime;
@@ -76,8 +84,12 @@ export function Composer({
   onPickAttachments,
   onRemoveAttachment,
   modelSelector,
-  reasoningSelector,
-  skillSelector,
+  onPickSkills,
+  selectedSkillCount = 0,
+  skillsDisabled,
+  planArmed,
+  planBusy,
+  onTogglePlan,
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const attachmentInputRef = useRef<HTMLInputElement>(null);
@@ -88,13 +100,18 @@ export function Composer({
   const canSend =
     (Boolean(value.trim()) || attachments.length > 0) &&
     !disabled &&
+    !planBusy &&
     !blockedByOther &&
     uploadingAttachments === 0;
-  const canAttach = !disabled && !activeGenerating && !blockedByOther;
+  const canAttach = !disabled && !activeGenerating && !blockedByOther && !planBusy;
+  const canPickSkills = Boolean(onPickSkills && !skillsDisabled && !planBusy);
+  const canTogglePlan = Boolean(onTogglePlan && !activeGenerating && !blockedByOther && !planBusy);
+  const canOpenMenu = canAttach || canPickSkills || canTogglePlan;
+  useBackHandler(() => setAttachmentMenuOpen(false), attachmentMenuOpen);
 
   useEffect(() => {
     if (!attachmentMenuOpen) return;
-    if (!canAttach) {
+    if (!canOpenMenu) {
       setAttachmentMenuOpen(false);
       return;
     }
@@ -114,7 +131,7 @@ export function Composer({
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [attachmentMenuOpen, canAttach]);
+  }, [attachmentMenuOpen, canOpenMenu]);
 
   useEffect(() => {
     const element = textareaRef.current;
@@ -144,7 +161,7 @@ export function Composer({
   }
 
   return (
-    <div className="border-t border-line/70 bg-canvas/85 px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 backdrop-blur supports-[backdrop-filter]:bg-canvas/70 sm:px-6 sm:pb-5">
+    <div className="shrink-0 border-t border-line/70 bg-canvas/85 px-4 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur supports-[backdrop-filter]:bg-canvas/70 sm:px-6">
       <div className="mx-auto w-full max-w-3xl">
         {attachmentError ? (
           <div
@@ -253,6 +270,10 @@ export function Composer({
               ) : null}
             </div>
           ) : null}
+          {planArmed && !planBusy && <div className="px-4 pt-2">
+            <button type="button" className="rounded-full bg-accent-soft px-2.5 py-1 text-xs text-accent focus-visible:ring-2 focus-visible:ring-accent"
+              onClick={onTogglePlan} aria-label="关闭本次计划模式">计划模式 · 仅本次任务 ×</button>
+          </div>}
           <label htmlFor="lume-composer" className="sr-only">
             输入消息
           </label>
@@ -261,8 +282,11 @@ export function Composer({
             ref={textareaRef}
             value={value}
             rows={1}
+            readOnly={planBusy}
             placeholder={
-              activeGenerating
+              planBusy ? "正在处理本次计划任务…"
+                : planArmed ? "描述本次要完成的任务…"
+                : activeGenerating
                 ? "正在生成回复，输入可插话…"
                 : blockedByOther
                   ? "当前有另一个对话正在生成…"
@@ -276,63 +300,81 @@ export function Composer({
             aria-label="输入消息"
           />
           <div className="flex items-center justify-between gap-2 px-3 pb-2.5 sm:px-4">
-            <div className="flex shrink-0 items-center gap-1.5">
               <div ref={attachmentMenuRef} className="relative">
                 <button
                   type="button"
                   onClick={() => setAttachmentMenuOpen((open) => !open)}
-                  disabled={!canAttach}
-                  aria-label="添加附件"
-                  aria-haspopup="menu"
+                  disabled={!canOpenMenu}
+                  aria-label="添加附件或选择技能"
+                  aria-controls={attachmentMenuOpen ? "lume-composer-actions" : undefined}
                   aria-expanded={attachmentMenuOpen}
-                  title="添加图片、文件或拍照"
+                  title="添加附件或选择技能"
                   className={clsx(
-                    "inline-flex h-8 items-center gap-1.5 rounded-full px-2 text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50",
+                    ROUND_ACTION,
+                    "relative border border-line transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50",
                     attachmentMenuOpen
                       ? "bg-accent-soft text-accent"
                       : "text-muted hover:bg-black/5 hover:text-ink dark:hover:bg-white/[0.08]",
                   )}
                 >
-                  <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span className="hidden sm:inline">附件</span>
+                  <Plus className="h-4.5 w-4.5" aria-hidden="true" />
+                  {selectedSkillCount > 0 ? (
+                    <span aria-hidden="true" className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-accent" />
+                  ) : null}
                 </button>
                 {attachmentMenuOpen ? (
                   <div
-                    role="menu"
-                    aria-label="添加附件"
-                    className="absolute bottom-full left-0 z-50 mb-2 w-56 rounded-2xl border border-line bg-surface p-1.5 shadow-lift"
+                    id="lume-composer-actions"
+                    role="group"
+                    aria-label="输入栏操作"
+                    className="absolute bottom-full left-0 z-50 mb-2 max-h-[55dvh] w-56 overflow-y-auto rounded-2xl border border-line bg-surface p-1.5 shadow-lift"
                   >
                     <AttachmentMenuItem
                       icon={<ImageIcon className="h-4 w-4 text-accent" aria-hidden="true" />}
                       title="图片"
                       subtitle="从相册选择图片"
+                      disabled={!canAttach}
                       onClick={() => chooseAttachment("images")}
                     />
                     <AttachmentMenuItem
                       icon={<FolderOpen className="h-4 w-4 text-emerald-600" aria-hidden="true" />}
                       title="文件"
                       subtitle="文档、表格、音频或视频"
+                      disabled={!canAttach}
                       onClick={() => chooseAttachment("files")}
                     />
                     <AttachmentMenuItem
                       icon={<Camera className="h-4 w-4 text-rose-500" aria-hidden="true" />}
                       title="拍照"
                       subtitle="使用相机拍摄一张图片"
+                      disabled={!canAttach}
                       onClick={() => chooseAttachment("camera")}
                     />
+                    {onTogglePlan && <AttachmentMenuItem
+                      icon={<ListChecks className="h-4 w-4 text-accent" aria-hidden="true" />}
+                      title={planArmed ? "关闭计划模式" : "计划模式"}
+                      subtitle="先确认整份计划，再按步骤执行"
+                      disabled={!canTogglePlan}
+                      onClick={() => { setAttachmentMenuOpen(false); onTogglePlan(); }}
+                    />}
+                    {onPickSkills ? (
+                      <AttachmentMenuItem
+                        icon={<Sparkles className="h-4 w-4 text-accent" aria-hidden="true" />}
+                        title={selectedSkillCount ? `技能（已选 ${selectedSkillCount} 个）` : "技能"}
+                        subtitle="选择当前对话使用的技能"
+                        disabled={!canPickSkills}
+                        onClick={() => {
+                          setAttachmentMenuOpen(false);
+                          onPickSkills();
+                        }}
+                      />
+                    ) : null}
                   </div>
                 ) : null}
               </div>
-            </div>
-            {skillSelector ? <div className="shrink-0">{skillSelector}</div> : null}
-            {modelSelector || reasoningSelector ? (
+            {modelSelector ? (
               <div className="flex min-w-0 flex-1 items-center justify-center gap-1">
-                {modelSelector ? (
-                  <div className="min-w-0 flex-1 sm:max-w-[12rem]">{modelSelector}</div>
-                ) : null}
-                {reasoningSelector ? (
-                  <div className="w-[5.4rem] shrink-0 sm:w-[7rem]">{reasoningSelector}</div>
-                ) : null}
+                {modelSelector}
               </div>
             ) : (
               <span className="hidden truncate text-[11px] text-faint sm:inline">
@@ -340,7 +382,7 @@ export function Composer({
               </span>
             )}
             <div className="flex shrink-0 items-center gap-2">
-              {activeGenerating ? (
+              {activeGenerating && !planBusy ? (
                 <>
                   <button
                     type="button"
@@ -358,14 +400,14 @@ export function Composer({
                     aria-label="插话"
                     title="打断当前回复并发送这条消息"
                     className={clsx(
-                      "inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface",
+                      ROUND_ACTION,
+                      "transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface",
                       canSend
                         ? "bg-accent text-white shadow-sm hover:brightness-110"
                         : "cursor-not-allowed bg-accent/15 text-accent/50",
                     )}
                   >
                     <Send className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span className="hidden sm:inline">插话</span>
                   </button>
                 </>
               ) : (
@@ -373,24 +415,22 @@ export function Composer({
                   type="button"
                   onClick={onSend}
                   disabled={!canSend}
-                  aria-label="发送消息"
+                  aria-label={planArmed ? "拟定任务计划" : "发送消息"}
+                  title={planArmed ? "拟定任务计划" : "发送消息"}
                   className={clsx(
-                    "inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface",
+                    ROUND_ACTION,
+                    "transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface",
                     canSend
                       ? "bg-accent text-white shadow-sm hover:brightness-110"
                       : "cursor-not-allowed bg-accent/15 text-accent/50",
                   )}
                 >
                   <Send className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span className="hidden sm:inline">发送</span>
                 </button>
               )}
             </div>
           </div>
         </div>
-        <p className="mt-2 text-center text-[11px] leading-5 text-faint">
-          Lume 可能会出错，请核对重要信息。
-        </p>
       </div>
     </div>
   );
@@ -401,18 +441,20 @@ function AttachmentMenuItem({
   title,
   subtitle,
   onClick,
+  disabled,
 }: {
   icon: ReactNode;
   title: string;
   subtitle: string;
   onClick: () => void;
+  disabled?: boolean;
 }) {
   return (
     <button
       type="button"
-      role="menuitem"
       onClick={onClick}
-      className="flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      disabled={disabled}
+      className="flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left transition hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
     >
       <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-canvas">{icon}</span>
       <span className="min-w-0">

@@ -62,6 +62,14 @@ const skills: Skill[] = [
 ];
 
 describe("Lume backup", () => {
+  it("migrates legacy medium in an imported backup without changing the file format", () => {
+    const backup = buildBackup({ settings, conversations: [conversation], skills, activeByKind: { chat: "conv-1", image: "", video: "" } });
+    const parsed = parseBackup(JSON.stringify({ ...backup, settings: { ...backup.settings, reasoningEffort: "medium" } }));
+    expect(parsed.settings.reasoningEffort).toBe("low");
+    expect(parsed.migratedReasoningEffort).toBe(true);
+    expect(parsed.backup.version).toBe(BACKUP_VERSION);
+    expect(parsed.backup).not.toHaveProperty("migratedReasoningEffort");
+  });
   it("round-trips conversations, settings and skills", () => {
     const backup = buildBackup({
       conversations: [conversation],

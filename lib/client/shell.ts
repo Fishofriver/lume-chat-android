@@ -1,4 +1,5 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from "@capacitor/core";
+import type { Theme } from "@/lib/types";
 
 export type SystemSettingsSection = "app" | "battery" | "autostart" | "notifications" | "install";
 
@@ -30,7 +31,9 @@ export interface LaunchAction {
 }
 
 interface LumeShellPlugin {
-  setBackground(options: { dark: boolean }): Promise<void>;
+  setBackground(options: { dark: boolean; theme: Theme }): Promise<void>;
+  getLaunchAnimation(): Promise<{ enabled: boolean }>;
+  setLaunchAnimation(options: { enabled: boolean }): Promise<void>;
   setDesktopMode(options: { desktop: boolean }): Promise<void>;
   getSystemGestureInsets(): Promise<{ left: number; right: number; top: number; bottom: number }>;
   openSystemSettings(options: { section: SystemSettingsSection }): Promise<{ opened: boolean }>;
@@ -59,9 +62,23 @@ interface LumeShellPlugin {
 
 const LumeShell = registerPlugin<LumeShellPlugin>("LumeShell");
 
-export async function setShellBackground(dark: boolean): Promise<void> {
+export async function setShellBackground(dark: boolean, theme: Theme): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
-  await LumeShell.setBackground({ dark });
+  await LumeShell.setBackground({ dark, theme });
+}
+
+export async function getLaunchAnimation(): Promise<boolean | null> {
+  if (Capacitor.getPlatform() !== "android") return null;
+  try {
+    return (await LumeShell.getLaunchAnimation()).enabled;
+  } catch {
+    // Older native builds do not expose the launch preference.
+    return null;
+  }
+}
+
+export async function setLaunchAnimation(enabled: boolean): Promise<void> {
+  await LumeShell.setLaunchAnimation({ enabled });
 }
 
 export async function setShellDesktopMode(desktop: boolean): Promise<void> {

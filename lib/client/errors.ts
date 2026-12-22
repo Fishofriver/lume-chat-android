@@ -62,3 +62,14 @@ export function describeFriendlyError(error: unknown, fallback = "请求失败�
   if (typeof error === "string" && error.trim()) return error.trim();
   return fallback;
 }
+
+export class MediaError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "MediaError";
+  }
+}

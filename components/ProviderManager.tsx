@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Check,
   KeyRound,
@@ -18,10 +18,10 @@ import {
   saveProvider,
 } from "@/lib/client/providers";
 import { Select } from "@/components/Select";
-import { CAPABILITY_SETTING_OPTIONS } from "@/lib/client/model-capabilities";
+import { VIDEO_SERVICES, officialVideoProtocol } from "@/lib/official-video-catalog";
+import { hostOf } from "@/lib/media-catalog";
+import { ModelManager } from "@/components/ModelManager";
 import type {
-  CapabilitySetting,
-  ModelCapabilities,
   ModelOption,
   ProviderApiStyle,
   ProviderRecord,
@@ -94,10 +94,9 @@ export function ProviderManager({ onProvidersChanged }: ProviderManagerProps) {
   const [form, setForm] = useState<ProviderFormState | null>(null);
   const [saving, setSaving] = useState(false);
   const [fetchingModels, setFetchingModels] = useState(false);
-  const [fetchedModels, setFetchedModels] = useState<string[]>([]);
-  const [selectedFetched, setSelectedFetched] = useState<string[]>([]);
-  const [modelSearch, setModelSearch] = useState("");
-  const [capabilityMap, setCapabilityMap] = useState<Record<string, ModelCapabilities>>({});
+  const [entries, setEntries] = useState(() => new Map<string, ModelOption>());
+  const fetchRevision = useRef(0);
+  const refreshed = useRef(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
 
@@ -121,10 +120,8 @@ export function ProviderManager({ onProvidersChanged }: ProviderManagerProps) {
     setError("");
     setNotice("");
     setDeletingId(null);
-    setFetchedModels([]);
-    setSelectedFetched([]);
-    setModelSearch("");
-    setCapabilityMap({});
+    refreshed.current = false;
+    setEntries(new Map());
     setForm(emptyForm());
   }
 
@@ -132,16 +129,8 @@ export function ProviderManager({ onProvidersChanged }: ProviderManagerProps) {
     setError("");
     setNotice("");
     setDeletingId(null);
-    setFetchedModels([]);
-    setSelectedFetched([]);
-    setModelSearch("");
-    const caps: Record<string, ModelCapabilities> = {};
-    for (const model of provider.models) {
-      if (model.capabilities && Object.keys(model.capabilities).length > 0) {
-        caps[model.id] = { ...model.capabilities };
-      }
-    }
-    setCapabilityMap(caps);
+    refreshed.current = false;
+    setEntries(new Map(provider.models.map(model => [model.id, model])));
     setForm({
       id: provider.id,
       name: provider.name,
@@ -157,10 +146,10 @@ export function ProviderManager({ onProvidersChanged }: ProviderManagerProps) {
     setForm(null);
     setError("");
     setNotice("");
-    setFetchedModels([]);
-    setSelectedFetched([]);
-    setModelSearch("");
-    setCapabilityMap({});
+    fetchRevision.current++;
+    setFetchingModels(false);
+    refreshed.current = false;
+    setEntries(new Map());
   }
 
   function updateForm(patch: Partial<ProviderFormState>) {
@@ -173,6 +162,7 @@ export function ProviderManager({ onProvidersChanged }: ProviderManagerProps) {
       setError("请先填写接口地址。");
       return;
     }
+    const revision = ++fetchRevision.current;
     setFetchingModels(true);
     setError("");
     setNotice("");
@@ -183,22 +173,25 @@ export function ProviderManager({ onProvidersChanged }: ProviderManagerProps) {
           apiStyle: form.apiStyle,
           ...(form.apiKey.trim() ? { apiKey: form.apiKey.trim() } : {}),
       });
+      if (revision !== fetchRevision.current) return;
       if (!data.ok) {
         throw new Error(data.message || "读取模型列表失败。");
       }
-      const incoming = Array.isArray(data.models) ? data.models : [];
-      setFetchedModels(Array.from(new Set(incoming)));
-      setSelectedFetched([]);
-      setModelSearch("");
-      setNotice(
-        data.notice
-          ? `${data.notice} 本次共 ${incoming.length} 个模型，请勾选要使用的模型，再点“加入已选”。`
-          : `接口返回了 ${incoming.length} 个模型，请勾选要使用的模型，再点“加入已选”。`,
-      );
+      refreshed.current = true;
+      const incoming = data.entries ?? [];
+      setEntries(current => {
+        const next = new Map(current);
+        for (const item of incoming) {
+          const old = current.get(item.id);
+          next.set(item.id, { ...item, ...old, declared: item.declared ?? old?.declared });
+        }
+        return next;
+      });
+      setNotice(`${data.notice ?? ""} 已读取 ${incoming.length} 个模型，勾选后直接保存。`);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "读取模型列表失败。");
+      if (revision === fetchRevision.current) setError(caught instanceof Error ? caught.message : "读取模型列表失败。");
     } finally {
-      setFetchingModels(false);
+      if (revision === fetchRevision.current) setFetchingModels(false);
     }
   }
 
@@ -221,28 +214,11 @@ export function ProviderManager({ onProvidersChanged }: ProviderManagerProps) {
     setError("");
     setNotice("");
     try {
-      const existingModels = new Map<string, ModelOption>();
-      if (form.id) {
-        const existingProvider = providers.find((item) => item.id === form.id);
-        for (const model of existingProvider?.models ?? []) {
-          existingModels.set(model.id, model);
-        }
-      }
-      const models: Array<string | ModelOption> = modelIds.map((id) => {
-        const old = existingModels.get(id);
-        const capabilities = capabilityMap[id];
-        return {
-          id,
-          label: old?.label ?? id,
-          ...(old?.description ? { description: old.description } : {}),
-          ...(capabilities && Object.keys(capabilities).length > 0
-            ? { capabilities }
-            : {}),
-        };
-      });
+      const models = modelIds.map(id => entries.get(id) ?? { id, label: id });
       await saveProvider({
           ...(form.id ? { id: form.id } : {}),
           name: form.name.trim(),
+          refreshed: refreshed.current,
           baseUrl: form.baseUrl.trim(),
           apiStyle: form.apiStyle,
           ...(form.apiKey.trim() ? { apiKey: form.apiKey.trim() } : {}),
@@ -280,46 +256,10 @@ export function ProviderManager({ onProvidersChanged }: ProviderManagerProps) {
   const styleLabel = (style: ProviderApiStyle) =>
     STYLE_OPTIONS.find((item) => item.value === style)?.label ?? style;
 
-  const existingModelSet = new Set(
-    form ? parseModelsText(form.modelsText) : [],
-  );
-  const filteredFetched = fetchedModels.filter((id) =>
-    id.toLowerCase().includes(modelSearch.trim().toLowerCase()),
-  );
-  const selectedAddCount = selectedFetched.filter(
-    (id) => !existingModelSet.has(id),
-  ).length;
-
-  function toggleFetchedModel(id: string) {
-    setSelectedFetched((previous) =>
-      previous.includes(id)
-        ? previous.filter((item) => item !== id)
-        : [...previous, id],
-    );
-  }
-
-  function selectAllFiltered() {
-    const selectable = filteredFetched.filter((id) => !existingModelSet.has(id));
-    setSelectedFetched((previous) =>
-      Array.from(new Set([...previous, ...selectable])),
-    );
-  }
-
-  function addSelectedModels() {
-    if (!form) return;
-    const chosen = selectedFetched.filter((id) => !existingModelSet.has(id));
-    if (chosen.length === 0) return;
-    const merged = Array.from(
-      new Set([...parseModelsText(form.modelsText), ...chosen]),
-    );
-    updateForm({ modelsText: merged.join("\n") });
-    setSelectedFetched([]);
-    setNotice(`已加入 ${chosen.length} 个模型，保存服务商后生效。`);
-  }
-
-  const parsedModelIds = form ? parseModelsText(form.modelsText) : [];
-
   if (form) {
+    const selected = new Set(parseModelsText(form.modelsText));
+    const all = new Map(entries);
+    for (const id of selected) if (!all.has(id)) all.set(id, { id, label: id });
     return (
       <div className="space-y-4">
         <div className="flex items-center justify-between gap-3">
@@ -360,6 +300,28 @@ export function ProviderManager({ onProvidersChanged }: ProviderManagerProps) {
         )}
 
         <div className="space-y-3">
+          {!form.id && (
+            <div className="space-y-2 rounded-xl border border-line p-3">
+              <p className="text-xs font-medium text-muted">官方视频平台快捷配置</p>
+              <div className="flex flex-wrap gap-2">
+                {VIDEO_SERVICES.map(service => (
+                  <button type="button" key={service.protocol} disabled={fetchingModels || saving}
+                    className="rounded-lg border border-line px-2.5 py-1 text-xs text-ink hover:border-accent disabled:opacity-50"
+                    onClick={() => {
+                      setForm({ ...emptyForm(), name: service.name, baseUrl: service.baseUrl, modelsText: service.models[0] });
+                      setEntries(new Map(service.models.map(id => [id, { id, label: id }])));
+                      setNotice("已填入一个默认模型。可在模型列表勾选其他型号，请填写该开放平台的 API 凭证。");
+                      setError("");
+                    }}>
+                    {service.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {officialVideoProtocol(hostOf(form.baseUrl)) === "kling-video" && (
+            <p className="text-xs text-muted">请填写可灵开放平台的 API Key。旧版凭证可按 AccessKey:SecretKey 填写。</p>
+          )}
           <div>
             <label htmlFor="provider-name" className="mb-1 block text-xs font-medium text-muted">
               名称
@@ -386,7 +348,13 @@ export function ProviderManager({ onProvidersChanged }: ProviderManagerProps) {
             <input
               id="provider-base-url"
               value={form.baseUrl}
-              onChange={(event) => updateForm({ baseUrl: event.target.value })}
+              disabled={fetchingModels}
+              onChange={(event) => {
+                refreshed.current = false;
+                updateForm({ baseUrl: event.target.value });
+                setEntries(previous => new Map(Array.from(previous, ([id, model]) =>
+                  [id, { ...model, declared: undefined, verified: undefined }])));
+              }}
               placeholder="https://api.example.com/v1"
               inputMode="url"
               autoCapitalize="off"
@@ -485,163 +453,25 @@ export function ProviderManager({ onProvidersChanged }: ProviderManagerProps) {
             </p>
           </div>
 
-          {parsedModelIds.length > 0 && (
-            <div className="rounded-xl border border-line bg-canvas/60 p-3">
-              <p className="text-xs font-medium text-ink">模型能力覆盖（可选）</p>
-              <p className="mt-1 text-[11px] leading-5 text-faint">
-                「自动」按模型名称判断；也可手动标记是否支持视觉、工具调用与推理参数。DeepSeek V4 / V4.1 Flash 会自动识别为视觉模型。
-              </p>
-              <div className="mt-2 space-y-2">
-                {parsedModelIds.map((id) => {
-                  const caps = capabilityMap[id] ?? {};
-                  const select = (key: keyof ModelCapabilities, label: string) => (
-                    <Select
-                      value={caps[key] ?? "auto"}
-                      onChange={(value) =>
-                        setCapabilityMap((previous) => {
-                          const next = { ...(previous[id] ?? {}) };
-                          if (value === "auto") delete next[key];
-                          else next[key] = value as CapabilitySetting;
-                          const updated = { ...previous };
-                          if (Object.keys(next).length === 0) delete updated[id];
-                          else updated[id] = next;
-                          return updated;
-                        })
-                      }
-                      options={CAPABILITY_SETTING_OPTIONS}
-                      title={`${id} ${label}`}
-                      className="h-8 px-2 text-[11px]"
-                    />
-                  );
-                  return (
-                    <div
-                      key={id}
-                      className="grid grid-cols-[minmax(0,1fr)_repeat(3,5.5rem)] items-center gap-2"
-                    >
-                      <span className="min-w-0 truncate font-mono text-[11px] text-ink" title={id}>
-                        {id}
-                      </span>
-                      {select("vision", "视觉")}
-                      {select("tools", "工具")}
-                      {select("reasoning", "推理")}
-                    </div>
-                  );
-                })}
-              </div>
-              <div className="mt-1 grid grid-cols-[minmax(0,1fr)_repeat(3,5.5rem)] gap-2 text-[10px] text-faint">
-                <span />
-                <span>视觉</span>
-                <span>工具</span>
-                <span>推理</span>
-              </div>
-            </div>
-          )}
-
-          {fetchedModels.length > 0 && (
-            <div className="rounded-xl border border-line bg-canvas/60 p-3">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <p className="text-xs font-medium text-ink">
-                    接口返回的模型（{fetchedModels.length}）
-                  </p>
-                  <p className="mt-0.5 text-[11px] leading-5 text-faint">
-                    只勾选需要的模型，再点“加入已选”。
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFetchedModels([]);
-                    setSelectedFetched([]);
-                    setModelSearch("");
-                  }}
-                  aria-label="关闭模型选择"
-                  className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-muted transition hover:bg-black/5 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/[0.07]"
-                >
-                  <X className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-              </div>
-
-              <div className="mt-3 flex gap-2">
-                <input
-                  value={modelSearch}
-                  onChange={(event) => setModelSearch(event.target.value)}
-                  aria-label="搜索模型 ID"
-                  placeholder="搜索模型 ID"
-                  autoComplete="off"
-                  spellCheck={false}
-                  className="h-8 min-w-0 flex-1 rounded-lg border border-line bg-surface px-2.5 text-xs text-ink outline-none transition placeholder:text-faint focus:border-accent focus-visible:ring-2 focus-visible:ring-accent"
-                />
-                <button
-                  type="button"
-                  onClick={selectAllFiltered}
-                  className="rounded-lg px-2 py-1 text-[11px] font-medium text-muted transition hover:bg-black/5 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/10"
-                >
-                  全选筛选
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSelectedFetched([])}
-                  className="rounded-lg px-2 py-1 text-[11px] font-medium text-muted transition hover:bg-black/5 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:hover:bg-white/10"
-                >
-                  清空
-                </button>
-              </div>
-
-              <div className="mt-2 max-h-60 overflow-y-auto rounded-lg border border-line bg-surface">
-                {filteredFetched.length === 0 ? (
-                  <p className="px-3 py-4 text-center text-xs text-muted">
-                    没有匹配的模型。
-                  </p>
-                ) : (
-                  filteredFetched.map((id) => {
-                    const added = existingModelSet.has(id);
-                    const checked = added || selectedFetched.includes(id);
-                    return (
-                      <label
-                        key={id}
-                        className={`flex items-center gap-2.5 border-b border-line/60 px-3 py-2 last:border-b-0 ${
-                          added
-                            ? "cursor-default opacity-70"
-                            : "cursor-pointer hover:bg-black/[0.03] dark:hover:bg-white/[0.04]"
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          disabled={added}
-                          onChange={() => toggleFetchedModel(id)}
-                          className="h-4 w-4 shrink-0 accent-accent"
-                        />
-                        <span className="min-w-0 flex-1 break-all font-mono text-[11px] text-ink">
-                          {id}
-                        </span>
-                        {added ? (
-                          <span className="shrink-0 rounded-full bg-accent-soft px-1.5 py-0.5 text-[10px] text-accent">
-                            已加入
-                          </span>
-                        ) : null}
-                      </label>
-                    );
-                  })
-                )}
-              </div>
-
-              <div className="mt-3 flex items-center justify-between gap-2">
-                <span className="text-[11px] text-faint">
-                  已选 {selectedAddCount} 个待加入
-                </span>
-                <button
-                  type="button"
-                  onClick={addSelectedModels}
-                  disabled={selectedAddCount === 0}
-                  className="rounded-lg bg-accent px-3 py-1.5 text-[11px] font-medium text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  加入已选（{selectedAddCount}）
-                </button>
-              </div>
-            </div>
-          )}
+          {all.size > 0 && <ModelManager
+            baseUrl={form.baseUrl}
+            entries={Array.from(all.values())}
+            selected={selected}
+            onSelect={ids => {
+              setEntries(previous => {
+                const next = new Map(all);
+                for (const [id, model] of previous) next.set(id, model);
+                return next;
+              });
+              updateForm({ modelsText: Array.from(ids).join("\n") });
+            }}
+            onUpdate={items => setEntries(previous => {
+              const next = new Map(previous);
+              for (const item of items) next.set(item.id, item);
+              return next;
+            })}
+          />}
+          {error && <p role="alert" className="text-xs text-danger">{error}</p>}
         </div>
 
         <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line/70 pt-3">
@@ -655,7 +485,7 @@ export function ProviderManager({ onProvidersChanged }: ProviderManagerProps) {
           <button
             type="button"
             onClick={() => void handleSave()}
-            disabled={saving}
+            disabled={saving || fetchingModels}
             className="rounded-xl bg-accent px-4 py-2 text-sm font-medium text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:cursor-not-allowed disabled:opacity-50"
           >
             {saving ? "保存中…" : "保存服务商"}

@@ -1,10 +1,11 @@
-import type { ModelCapabilities, ProviderModelGroup } from "@/lib/types";
+import type { ModelCapabilities, ProviderApiStyle, ProviderModelGroup } from "@/lib/types";
 
 export interface SelectedModel {
   providerId: string;
   providerName: string;
   model: string;
   modelLabel: string;
+  chatApiStyle?: ProviderApiStyle;
   capabilities?: ModelCapabilities;
 }
 
@@ -41,6 +42,7 @@ export function findSelectedModel(
     providerName: provider.name,
     model: selectedModel.id,
     modelLabel: selectedModel.label,
+    ...(selectedModel.chatApiStyle ? { chatApiStyle: selectedModel.chatApiStyle } : {}),
     ...(selectedModel.capabilities ? { capabilities: selectedModel.capabilities } : {}),
   };
 }

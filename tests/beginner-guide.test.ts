@@ -2,13 +2,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
   BEGINNER_GUIDE_STORAGE_KEY,
-  hasPendingBeginnerGuide,
-  hasSeenBeginnerGuide,
-  markBeginnerGuidePending,
   saveBeginnerGuideSeen,
+  shouldShowBeginnerGuide,
 } from "../lib/client/beginner-guide";
 
-describe("first-install beginner guide state", () => {
+describe("beginner guide on fresh and upgraded installs", () => {
   beforeEach(() => {
     window.localStorage.clear();
   });
@@ -16,30 +14,24 @@ describe("first-install beginner guide state", () => {
     window.localStorage.clear();
   });
 
-  it("starts unseen and not pending on a fresh install", () => {
-    expect(hasPendingBeginnerGuide()).toBe(false);
-    expect(hasSeenBeginnerGuide()).toBe(false);
+  it("waits for onboarding on a fresh install", () => {
+    expect(shouldShowBeginnerGuide(false)).toBe(false);
+    expect(shouldShowBeginnerGuide(true)).toBe(true);
   });
 
-  it("becomes pending after first onboarding and clears when skipped or closed", () => {
-    markBeginnerGuidePending();
-    expect(hasPendingBeginnerGuide()).toBe(true);
-    expect(hasSeenBeginnerGuide()).toBe(false);
+  it("shows once on upgrade even without a pending marker", () => {
+    expect(shouldShowBeginnerGuide(true)).toBe(true);
     saveBeginnerGuideSeen();
-    expect(hasPendingBeginnerGuide()).toBe(false);
-    expect(hasSeenBeginnerGuide()).toBe(true);
+    expect(shouldShowBeginnerGuide(true)).toBe(false);
   });
 
-  it("never becomes pending again once seen (including replaying onboarding)", () => {
-    saveBeginnerGuideSeen();
-    markBeginnerGuidePending();
-    expect(hasPendingBeginnerGuide()).toBe(false);
-    expect(hasSeenBeginnerGuide()).toBe(true);
+  it.each([false, true])("keeps legacy seen state with pending=%s", pending => {
+    window.localStorage.setItem(BEGINNER_GUIDE_STORAGE_KEY, JSON.stringify({ pending, seen: true }));
+    expect(shouldShowBeginnerGuide(true)).toBe(false);
   });
 
   it("recovers from malformed stored state", () => {
     window.localStorage.setItem(BEGINNER_GUIDE_STORAGE_KEY, "{bad json");
-    expect(hasPendingBeginnerGuide()).toBe(false);
-    expect(hasSeenBeginnerGuide()).toBe(false);
+    expect(shouldShowBeginnerGuide(true)).toBe(true);
   });
 });

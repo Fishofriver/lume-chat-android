@@ -55,6 +55,8 @@ export interface ChatMessage {
   error?: string;
   /** A partial assistant reply that the user interrupted with a new message. */
   interrupted?: boolean;
+  /** An approved task plan summary or execution step. */
+  planRecord?: boolean;
   /** A user message sent while the previous reply was still streaming. */
   interjected?: boolean;
   /** Skill used for this user message, if any. */
@@ -161,7 +163,7 @@ export type AppMode = "chat" | "image" | "video";
 
 export type ProviderApiStyle = "chat" | "responses" | "messages";
 
-export type ReasoningEffort = "auto" | "low" | "medium" | "high";
+export type ReasoningEffort = "auto" | "none" | "low" | "high" | "max";
 
 export interface Settings {
   providerId: string;
@@ -204,7 +206,41 @@ export interface Settings {
   desktopMode: boolean;
 }
 
+export type ModelUse = ConversationKind | "audio" | "other";
+export type MediaTransport = "data-url" | "base64" | "url" | "file" | "asset";
+export interface MediaOverrides {
+  protocol?: string;
+  transport?: MediaTransport;
+  text?: CapabilitySetting;
+  references?: CapabilitySetting;
+  first?: CapabilitySetting;
+  last?: CapabilitySetting;
+  pair?: CapabilitySetting;
+  edit?: CapabilitySetting;
+  maxImages?: number;
+  maxN?: number;
+  minSeconds?: number;
+  maxSeconds?: number;
+  ratios?: string[];
+  resolutions?: string[];
+  qualities?: string[];
+  sizes?: string[];
+}
+
+export interface ModelRouting {
+  uses?: ModelUse[];
+  chat?: ProviderApiStyle;
+  image?: MediaOverrides;
+  video?: MediaOverrides;
+}
+
 export interface ModelOption {
+  /** Resolved chat protocol in the selectable model list. */
+  chatApiStyle?: ProviderApiStyle;
+  routing?: ModelRouting;
+  declared?: ModelRouting & { capabilities?: ModelCapabilities; endpoints?: string[] };
+  verified?: ModelRouting;
+  disabled?: boolean;
   id: string;
   label: string;
   description?: string;
@@ -266,10 +302,18 @@ export interface MediaModelOption extends ModelOption {
   qualities: string[];
   resolutions: string[];
   duration?: { min: number; max: number; default: number };
+  durations?: number[];
   maxN: number;
   maxRefs: number;
   editOnly: boolean;
   firstLastFrames: boolean;
+  firstFrame?: boolean;
+  pairedFrames?: boolean;
+  requiresFirstForLast?: boolean;
+  maxVideoImageBytes?: number;
+  maxVideoRequestBytes?: number;
+  textVideo?: boolean;
+  transport?: MediaTransport;
   supportsEdit: boolean;
   autoAspect: boolean;
   referenceVideo?: {
@@ -298,6 +342,7 @@ export interface MediaFile {
 }
 
 export interface MediaModelsResponse {
+  pending?: Array<{ providerId: string; name: string; model: ModelOption; kind: "image" | "video"; reason: string }>;
   providers: MediaProviderGroup[];
   defaultImage: MediaSelection | null;
   defaultVideo: MediaSelection | null;
@@ -326,12 +371,27 @@ export interface ChatStreamEvent {
   file?: ChatFile;
 }
 
+export type AnthropicThinkingBlock =
+  | { type: "thinking"; thinking: string; signature: string }
+  | { type: "redacted_thinking"; data: string };
+
+export interface ResponsesReasoningItem {
+  type: "reasoning";
+  id: string;
+  summary: unknown[];
+  encrypted_content?: string;
+}
+
 export interface ApiChatMessage {
   role: Role | "tool";
   content: string;
   attachments?: Array<{ id: string; name: string }>;
   /** Tool calls requested by an assistant message. */
   toolCalls?: Array<{ id: string; name: string; arguments: string }>;
+  /** Opaque provider blocks for the current tool loop. Never persisted. */
+  anthropicThinking?: AnthropicThinkingBlock[];
+  responsesReasoning?: ResponsesReasoningItem[];
+  deepseekReasoning?: string;
   /** Tool result linkage for role "tool". */
   toolCallId?: string;
   name?: string;

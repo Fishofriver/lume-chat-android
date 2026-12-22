@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 
 import { FullScreenPage } from "@/components/FullScreenPage";
+import { useConfirmation } from "@/components/ConfirmDialog";
 import { logAudit, textToBase64 } from "@/lib/client/audit";
 import { buildDiagnosticReport } from "@/lib/client/diagnostics";
 import { LumeFiles } from "@/lib/client/files";
@@ -65,6 +66,7 @@ function phaseLabel(progress: PluginDownloadProgress): string {
 }
 
 export function PluginsPage({ onClose, zIndex }: PluginsPageProps) {
+  const { ask, dialog } = useConfirmation();
   const [sourceUrl, setSourceUrl] = useState("");
   const [token, setToken] = useState("");
   const [indexPlugins, setIndexPlugins] = useState<PluginIndexEntry[]>([]);
@@ -330,8 +332,15 @@ export function PluginsPage({ onClose, zIndex }: PluginsPageProps) {
     }
   }
 
+  function requestUninstall(plugin: InstalledPlugin) {
+    ask({
+      title: "卸载插件",
+      description: `确定卸载「${plugin.name}」吗？插件文件和数据会被删除。`,
+      onConfirm: () => { void handleUninstall(plugin); },
+    });
+  }
+
   async function handleUninstall(plugin: InstalledPlugin) {
-    if (!window.confirm(`确定卸载「${plugin.name}」吗？插件文件与数据会被删除。`)) return;
     setActionError("");
     setNotice("");
     setProbeResult(null);
@@ -842,7 +851,7 @@ export function PluginsPage({ onClose, zIndex }: PluginsPageProps) {
                       ) : null}
                       <button
                         type="button"
-                        onClick={() => void handleUninstall(runtimeInstalled)}
+                        onClick={() => requestUninstall(runtimeInstalled)}
                         disabled={Boolean(busyId) || officeInstalled}
                         title={officeInstalled ? "请先卸载依赖它的办公文件插件" : undefined}
                         className="inline-flex items-center gap-1.5 rounded-xl border border-red-500/30 px-3 py-1.5 text-xs font-medium text-red-600 transition hover:bg-red-500/10 disabled:opacity-50 dark:text-red-300"
@@ -1090,7 +1099,7 @@ export function PluginsPage({ onClose, zIndex }: PluginsPageProps) {
                           ) : null}
                           <button
                             type="button"
-                            onClick={() => void handleUninstall(officeInstalledPlugin)}
+                            onClick={() => requestUninstall(officeInstalledPlugin)}
                             disabled={Boolean(busyId)}
                             className="inline-flex items-center gap-1.5 rounded-xl border border-red-500/30 px-3 py-1.5 text-xs font-medium text-red-600 transition hover:bg-red-500/10 disabled:opacity-50 dark:text-red-300"
                           >
@@ -1147,6 +1156,7 @@ export function PluginsPage({ onClose, zIndex }: PluginsPageProps) {
           </div>
         </div>
       </div>
+      {dialog}
     </FullScreenPage>
   );
 }

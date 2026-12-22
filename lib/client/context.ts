@@ -64,10 +64,21 @@ export function estimateMessagesTokens(messages: ApiChatMessage[]): number {
   return total;
 }
 
+const messageTokens = new WeakMap<Conversation["messages"][number], number>();
+
 export function estimateConversationTokens(conversation: Conversation): number {
   const start = Math.min(conversation.messages.length, conversation.compactedCount ?? 0);
-  const messages = toApiMessages(conversation.messages.slice(start));
-  return estimateTextTokens(conversation.summary ?? "") + estimateMessagesTokens(messages);
+  let total = estimateTextTokens(conversation.summary ?? "");
+  for (let index = start; index < conversation.messages.length; index++) {
+    const message = conversation.messages[index];
+    let tokens = messageTokens.get(message);
+    if (tokens === undefined) {
+      tokens = estimateMessagesTokens(toApiMessages([message]));
+      messageTokens.set(message, tokens);
+    }
+    total += tokens;
+  }
+  return total;
 }
 
 export interface ContextUsage {

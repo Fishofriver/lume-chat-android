@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 
+import { ImageViewer } from "@/components/ImageViewer";
 import { useBackHandler } from "@/lib/client/back";
 import { mediaFileDisplayName } from "@/lib/client/media-library";
 import type { MediaLibraryItem } from "@/lib/types";
@@ -20,19 +21,23 @@ export function MediaPreviewOverlay({
   item: MediaLibraryItem | null;
   onClose: () => void;
 }) {
-  useBackHandler(onClose, Boolean(item));
+  const videoOpen = item?.kind === "video";
+  useBackHandler(onClose, videoOpen);
 
   useEffect(() => {
-    if (!item) return;
+    if (!videoOpen) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [item, onClose]);
+  }, [videoOpen, onClose]);
 
   if (!item || typeof document === "undefined") return null;
   const name = item.prompt || mediaFileDisplayName(item.file);
+  if (item.kind === "image") {
+    return <ImageViewer key={item.file.url} src={item.file.url} name={name} onClose={onClose} />;
+  }
 
   return createPortal(
     <div
@@ -57,7 +62,6 @@ export function MediaPreviewOverlay({
         </button>
       </div>
       <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
-        {item.kind === "video" ? (
           <video
             src={item.file.url}
             controls
@@ -69,15 +73,6 @@ export function MediaPreviewOverlay({
           >
             无法播放这个视频。
           </video>
-        ) : (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={item.file.url}
-            alt={name}
-            className="max-h-full max-w-full object-contain"
-            onClick={(event) => event.stopPropagation()}
-          />
-        )}
       </div>
     </div>,
     document.body,

@@ -20,6 +20,7 @@ import {
   type FileLibraryItem,
 } from "@/lib/client/file-library";
 import { Modal } from "@/components/Modal";
+import { ImageViewer } from "@/components/ImageViewer";
 
 interface FilePreviewModalProps {
   open: boolean;
@@ -110,6 +111,7 @@ export function FilePreviewModal({
   const [textPreview, setTextPreview] = useState("");
   const [dataUrl, setDataUrl] = useState("");
   const [officeLoading, setOfficeLoading] = useState(false);
+  const [fullScreen, setFullScreen] = useState(false);
 
   const extension = file ? fileExtension(file.name) : "";
   const isImage = file?.kind === "image";
@@ -121,6 +123,7 @@ export function FilePreviewModal({
 
   useEffect(() => {
     let cancelled = false;
+    setFullScreen(false);
     setError("");
     setPages([]);
     setPageInfo("");
@@ -259,6 +262,7 @@ export function FilePreviewModal({
   const showUnsupported = !loading && !showPdf && !textPreview && !isImage && !isVideo && !isAudio;
 
   return (
+    <>
     <Modal
       open={open}
       title={file?.name ?? "文件预览"}
@@ -269,12 +273,15 @@ export function FilePreviewModal({
         {(isImage || isVideo || isAudio) && dataUrl ? (
           <div className="flex flex-col items-center gap-3">
             {isImage ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={dataUrl}
-                alt={file?.name ?? "图片预览"}
-                className="max-h-[65dvh] max-w-full object-contain"
-              />
+              <button
+                type="button"
+                onClick={() => setFullScreen(true)}
+                aria-label="全屏预览图片"
+                className="max-w-full cursor-zoom-in rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={dataUrl} alt={file?.name ?? "图片预览"} className="max-h-[65dvh] max-w-full object-contain" />
+              </button>
             ) : isVideo ? (
               <video
                 controls
@@ -382,5 +389,9 @@ export function FilePreviewModal({
         </footer>
       ) : null}
     </Modal>
+    {open && isImage && fullScreen && dataUrl ? (
+      <ImageViewer key={file?.id} src={dataUrl} name={file?.name ?? "图片预览"} onClose={() => setFullScreen(false)} />
+    ) : null}
+    </>
   );
 }

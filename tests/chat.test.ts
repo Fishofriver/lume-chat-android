@@ -17,6 +17,7 @@ vi.mock("@/lib/client/attachments", () => ({
 }));
 
 vi.mock("@/lib/client/providers", () => ({
+  recordSuccess: vi.fn(),
   resolveChatProvider: vi.fn(async () => ({
     provider: {
       id: "mock",
@@ -31,6 +32,7 @@ vi.mock("@/lib/client/providers", () => ({
   })),
 }));
 
+import { streamGeneration } from "@/lib/client/generation";
 import { enrichChatMessages } from "@/lib/client/attachments";
 import { streamChat, type ChatRequest } from "@/lib/client/chat";
 import { resolveChatProvider } from "@/lib/client/providers";
@@ -205,6 +207,57 @@ describe("streamChat streaming", () => {
     expect(body.messages[0]).toEqual({ role: "system", content: "system prompt" });
     expect(body.messages[1]).toEqual({ role: "user", content: "hello" });
     expect(body.stream).toBe(true);
+  });
+
+  it("revalidates the preference against the actual fallback model and configured override", async () => {
+    const original = await vi.mocked(resolveChatProvider)("mock", "mock-chat");
+    if (!original.provider) throw new Error("Missing fixture provider");
+    const provider = original.provider;
+    vi.mocked(resolveChatProvider).mockImplementation(async (id) => ({
+      provider: {
+        ...provider,
+        apiStyle: id === "backup" ? "responses" : "chat",
+        models: id === "off" ? [{ id: "gpt-5.2", label: "Same ID", capabilities: { reasoning: "off" } }] : [],
+      },
+    }));
+    const readBody = () => JSON.parse(mockHttp.postStream.mock.lastCall?.[0].body ?? "{}");
+    await streamChat(request({ providerId: "main", model: "gpt-5.2", reasoningEffort: "max" }), { onDelta: vi.fn() });
+    expect(readBody().reasoning_effort).toBe("xhigh");
+    await streamChat(request({ providerId: "backup", model: "gpt-5.1", reasoningEffort: "max" }), { onDelta: vi.fn() });
+    expect(readBody().reasoning).toBeUndefined();
+    await streamChat(request({ providerId: "off", model: "gpt-5.2", reasoningEffort: "max" }), { onDelta: vi.fn() });
+    expect(readBody().reasoning_effort).toBeUndefined();
+  });
+
+  it("keeps signed Anthropic thinking blocks for the current tool continuation", async () => {
+    const original = await vi.mocked(resolveChatProvider)("mock", "mock-chat");
+    if (!original.provider) throw new Error("Missing fixture provider");
+    vi.mocked(resolveChatProvider).mockResolvedValue({ provider: { ...original.provider, apiStyle: "messages" } });
+    const events = [
+      { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "", signature: "" } },
+      { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "check" } },
+      { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "fixture" } },
+      { type: "content_block_start", index: 1, content_block: { type: "tool_use", id: "call_1", name: "test", input: {} } },
+      { type: "message_stop" },
+    ];
+    mockHttp.postStream.mockImplementationOnce(async () => {
+      emit?.({ requestId: "chat-test", text: events.map(event => `data: ${JSON.stringify(event)}\n\n`).join("") });
+      return { ok: true };
+    });
+    const next = request({ model: "claude-sonnet-4-6", reasoningEffort: "high" });
+    const result = await streamChat(next, { onDelta: vi.fn() });
+    if (!result.ok || !result.toolCalls) throw new Error("Missing fixture tool call");
+    expect(result.anthropicThinking).toEqual([{ type: "thinking", thinking: "check", signature: "fixture" }]);
+    await streamChat({
+      ...next,
+      messages: [
+        ...next.messages,
+        { role: "assistant", content: "", toolCalls: result.toolCalls, anthropicThinking: result.anthropicThinking },
+        { role: "tool", content: "done", toolCallId: "call_1" },
+      ],
+    }, { onDelta: vi.fn() });
+    const body = JSON.parse(mockHttp.postStream.mock.lastCall?.[0].body ?? "{}");
+    expect(body.messages[1].content[0]).toEqual({ type: "thinking", thinking: "check", signature: "fixture" });
   });
 
   it("parses a non-streamed JSON response when the relay ignores stream", async () => {
@@ -406,5 +459,69 @@ describe("streamChat streaming", () => {
     });
     expect(JSON.stringify(sent[1].messages)).toContain("继续输出");
     expect(onDelta.mock.calls.map((call) => call[0])).toEqual(["前半段", "后半段"]);
+  });
+});
+
+describe("native bridge lifecycle", () => {
+  it("drains a delayed final chunk before removing the listener", async () => {
+    vi.useFakeTimers();
+    const onDelta = vi.fn();
+    mockHttp.postStream.mockImplementationOnce(async () => {
+      setTimeout(() => emit?.({ requestId: "chat-test", text: 'data: {"choices":[{"delta":{"content":"tail"}}]}\n' }), 120);
+      return { ok: true, chunkCount: 1 };
+    });
+    const result = streamChat(request(), { onDelta });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(removeListener).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(await result).toMatchObject({ ok: true });
+    expect(onDelta).toHaveBeenCalledWith("tail");
+    expect(removeListener).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not submit a request cancelled during listener registration", async () => {
+    const controller = new AbortController();
+    mockHttp.addListener.mockImplementationOnce(async () => {
+      controller.abort();
+      return { remove: removeListener };
+    });
+    const result = await streamChat(request(), { signal: controller.signal, onDelta: vi.fn() });
+    expect(result).toMatchObject({ cancelled: true });
+    expect(mockHttp.postStream).not.toHaveBeenCalled();
+    expect(removeListener).toHaveBeenCalledOnce();
+  });
+
+  it("finishes cancellation even if native completion stalls and rejects stale model events", async () => {
+    const controller = new AbortController();
+    const onDelta = vi.fn();
+    mockHttp.postStream.mockImplementationOnce(() => {
+      controller.abort();
+      return new Promise(() => {});
+    });
+    expect(await streamChat(request(), { signal: controller.signal, onDelta })).toMatchObject({ cancelled: true });
+    emit?.({ requestId: "chat-test", text: 'data: {"choices":[{"delta":{"content":"stale"}}]}\n\n' });
+    expect(onDelta).not.toHaveBeenCalled();
+    expect(removeListener).toHaveBeenCalledOnce();
+  });
+
+  it("retries before output and flushes both channels in one batch", async () => {
+    vi.useFakeTimers();
+    mockHttp.postStream.mockRejectedValueOnce(new Error("network"));
+    mockHttp.postStream.mockImplementationOnce(async () => {
+      emit?.({ requestId: "chat-test", text: 'data: {"choices":[{"delta":{"reasoning_content":"a"}}]}\n\n' });
+      emit?.({ requestId: "chat-test", text: 'data: {"choices":[{"delta":{"content":"b"}}]}\n\n' });
+      return { ok: true, chunkCount: 2 };
+    });
+    const onBatch = vi.fn();
+    const onRetry = vi.fn();
+    const result = streamGeneration(request(), {
+      signal: new AbortController().signal, retries: 1, onBatch, onRetry, useToolFallback: () => false,
+    });
+    await vi.advanceTimersByTimeAsync(401);
+    expect(await result).toMatchObject({ ok: true });
+    expect(onRetry).toHaveBeenCalledOnce();
+    expect(onBatch).toHaveBeenCalledExactlyOnceWith("b", "a");
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

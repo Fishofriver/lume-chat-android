@@ -35,3 +35,7 @@ pnpm-debug.log*
 
 # typescript
 *.tsbuildinfo
+
+# Python office helper
+__pycache__/
+*.pyc

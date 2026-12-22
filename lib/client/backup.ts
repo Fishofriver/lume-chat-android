@@ -33,6 +33,7 @@ export interface ParsedBackup {
   activeByKind: ActiveByKind;
   settings: Settings;
   skills: Skill[];
+  migratedReasoningEffort: boolean;
 }
 
 export interface BackupExportInput {
@@ -99,7 +100,8 @@ export function parseBackup(text: string): ParsedBackup {
         .map((item) => sanitizeSkill(item))
         .filter((item): item is Skill => Boolean(item))
     : [];
-  const settings = sanitizeSettings(parsed.settings);
+  let migratedReasoningEffort = false;
+  const settings = sanitizeSettings(parsed.settings, () => { migratedReasoningEffort = true; });
   const backup: LumeBackup = {
     format: BACKUP_FORMAT,
     version: BACKUP_VERSION,
@@ -116,6 +118,7 @@ export function parseBackup(text: string): ParsedBackup {
     activeByKind: normalized.activeByKind,
     settings,
     skills,
+    migratedReasoningEffort,
   };
 }
 

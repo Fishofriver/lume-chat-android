@@ -1,15 +1,15 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   FileText,
   Image,
-  MessageSquare,
   Settings,
   ShieldCheck,
 } from "lucide-react";
 
 import { FullScreenPage } from "@/components/FullScreenPage";
+import { saveBeginnerGuideSeen } from "@/lib/client/beginner-guide";
 
 interface BeginnerGuidePageProps {
   onClose: () => void;
@@ -21,20 +21,28 @@ const PAGES = [
     icon: Settings,
     title: "配置模型，开始对话",
     items: [
-      "设置 → 模型与服务商：添加服务商名称、接口地址（通常以 /v1 结尾）、API Key 和模型 ID。",
+      "设置 → 模型与服务商：添加服务商名称、接口地址、API Key 和模型 ID。视频平台可用快捷配置自动填入地址。",
+      "左上角打开侧边栏。点「新对话」后选择对话、生图或生视频，历史会话也按这三类列在侧边栏。",
       "API Key 只加密保存在本机（Android Keystore），不会写入页面存储或导出文件。",
-      "输入消息开始对话；回形针可添加图片、文件或拍照；模型/推理强度可在输入栏下方随时切换。",
-      "消息开头输入 /技能名 可调用技能；回复支持重新生成、继续、分支，也可「总结为技能」。",
+      "输入栏的加号可添加图片、文件或拍照，也可为当前对话选择技能。",
+      "点模型名搜索对话模型，在列表底部调整推理深度。消息开头输入 /技能名 可临时调用技能。",
+      "用加号开启「计划模式」，先确认本次任务的全部步骤。权限审批仍然有效，执行时可以暂停、继续或取消。",
+      "普通回复支持重新生成、继续、分支和「总结为技能」。",
+      "Lume可能会出错，请核对重要信息。",
     ],
   },
   {
     icon: Image,
     title: "生图与生视频",
     items: [
-      "先选择生图/生视频模型并填写需求；生图和生视频的「用对话模型优化提示词」开关各自独立。",
+      "在媒体输入栏底部选择模型。点左侧「展开参数」可设置参考图、比例和其他参数。两种媒体的「优化提示词」各自独立。",
       "开启后先由对话模型改写提示词并停留在页面内确认区，不会立即调用生图/生视频模型。",
       "可直接编辑当前提示词，或在下方继续输入修改意见让对话模型多轮调整；手动修改会作为后续基础。",
       "点「确认并生成」才提交最终提示词；点「取消」放弃本次生成并恢复原始输入。",
+      "点开图片可全屏查看。双指捏合或用加减按钮缩放，放大后可拖动。",
+      "生成结果会自动保存为可下载文件；修改内容时请核对效果和用量。",
+      "首次配置生视频可选 MiniMax（海螺）。也可接入火山方舟、可灵、阿里云百炼、PixVerse 或 Vidu。",
+      "从本机选图。按模型选择首帧、首尾帧或参考图，素材和提示词会发送给所选服务商。",
     ],
   },
   {
@@ -60,6 +68,7 @@ const PAGES = [
 
 export function BeginnerGuidePage({ onClose, zIndex = 130 }: BeginnerGuidePageProps) {
   const [page, setPage] = useState(0);
+  useEffect(saveBeginnerGuideSeen, []);
   const total = PAGES.length;
   const current = PAGES[page];
   const Icon = current.icon;

@@ -1,3 +1,4 @@
+import { sleep } from "@/lib/client/sleep";
 import type {
   AuthorizedDirectory,
   ChatFile,
@@ -106,7 +107,6 @@ function optionalNumber(
 function needsDirectory(
   directories: AuthorizedDirectory[],
   reference: string,
-  toolName: string,
 ): AuthorizedDirectory {
   const directory = findAuthorizedDirectory(directories, reference);
   if (!directory) {
@@ -149,7 +149,7 @@ interface ResolvedMediaSelection {
   model: string;
 }
 
-function resolveMediaSelection(
+export function resolveMediaSelection(
   models: MediaModelsResponse | null,
   kind: "image" | "video",
 ): ResolvedMediaSelection {
@@ -159,7 +159,7 @@ function resolveMediaSelection(
     providers.some(
       (provider) =>
         provider.id === providerId &&
-        provider.models.some((option) => option.id === model),
+        provider.models.some((option) => option.id === model && option.kind === kind),
     );
   try {
     const raw = window.localStorage.getItem(key);
@@ -187,29 +187,14 @@ function resolveMediaSelection(
   if (fallback && exists(fallback.providerId, fallback.model)) {
     return fallback;
   }
+  const pending = models?.pending?.find(item => item.kind === kind);
   throw new Error(
     kind === "image"
       ? "还没有可用的图片模型。请先在「设置 → 模型与服务商」配置服务商并在生图页面选择模型。"
-      : "还没有可用的视频模型。请先在「设置 → 模型与服务商」配置服务商并在生视频页面选择模型。",
+      : pending
+        ? `视频模型「${pending.model.id}」暂不可调用：${pending.reason}。请在「设置 → 服务商」中检查模型协议。`
+        : "还没有可用的视频模型。请先在「设置 → 模型与服务商」配置服务商并在生视频页面选择模型。",
   );
-}
-
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(new DOMException("Aborted", "AbortError"));
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      window.clearTimeout(timer);
-      reject(new DOMException("Aborted", "AbortError"));
-    };
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
 }
 
 function dedupePath(targetPath: string, fallbackName: string): string {
@@ -226,7 +211,7 @@ async function saveMediaToAuthorizedDirectory(
 ): Promise<string | undefined> {
   const saveDirectory = optionalString(args, "save_directory");
   if (!saveDirectory) return undefined;
-  const directory = needsDirectory(directories, saveDirectory, "save");
+  const directory = needsDirectory(directories, saveDirectory);
   const fallbackName = nativeId.split("/").pop() || "lume-file";
   const path = dedupePath(optionalString(args, "save_path") ?? "", fallbackName);
   const result = await LumeFiles.saveMediaToDirectory({
@@ -292,7 +277,6 @@ export async function executeToolCall(
       const directory = needsDirectory(
         directories,
         requireString(args, "directory"),
-        toolName,
       );
       const result = await LumeFiles.listDirectory({
         uri: directory.uri,
@@ -316,7 +300,6 @@ export async function executeToolCall(
       const directory = needsDirectory(
         directories,
         requireString(args, "directory"),
-        toolName,
       );
       const maxBytes = optionalNumber(args, "maxBytes");
       const result = await LumeFiles.readTextFile({
@@ -338,7 +321,6 @@ export async function executeToolCall(
       const directory = needsDirectory(
         directories,
         requireString(args, "directory"),
-        toolName,
       );
       const result = await LumeFiles.searchFiles({
         uri: directory.uri,
@@ -363,7 +345,6 @@ export async function executeToolCall(
       const directory = needsDirectory(
         directories,
         requireString(args, "directory"),
-        toolName,
       );
       const path = requireString(args, "path");
       const content = typeof args.content === "string" ? args.content : "";
@@ -383,7 +364,6 @@ export async function executeToolCall(
       const directory = needsDirectory(
         directories,
         requireString(args, "directory"),
-        toolName,
       );
       const result = await LumeFiles.createDirectory({
         uri: directory.uri,
@@ -402,7 +382,6 @@ export async function executeToolCall(
       const directory = needsDirectory(
         directories,
         requireString(args, "directory"),
-        toolName,
       );
       const result = await LumeFiles.deletePath({
         uri: directory.uri,
@@ -419,7 +398,6 @@ export async function executeToolCall(
       const directory = needsDirectory(
         directories,
         requireString(args, "directory"),
-        toolName,
       );
       const result = await LumeFiles.renamePath({
         uri: directory.uri,
@@ -437,7 +415,6 @@ export async function executeToolCall(
       const directory = needsDirectory(
         directories,
         requireString(args, "directory"),
-        toolName,
       );
       const result = await LumeFiles.movePath({
         uri: directory.uri,
@@ -455,7 +432,6 @@ export async function executeToolCall(
       const directory = needsDirectory(
         directories,
         requireString(args, "directory"),
-        toolName,
       );
       const result = await LumeFiles.copyPath({
         uri: directory.uri,

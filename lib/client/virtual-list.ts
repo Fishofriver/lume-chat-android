@@ -22,6 +22,8 @@ export interface VirtualRange {
   totalHeight: number;
 }
 
+const estimates = new WeakMap<ChatMessage, number>();
+
 function weightedLength(text: string): number {
   let units = 0;
   for (let i = 0; i < text.length; i += 1) {
@@ -36,6 +38,8 @@ function weightedLength(text: string): number {
  * height replaces this estimate.
  */
 export function estimateMessageHeight(message: ChatMessage): number {
+  const cached = estimates.get(message);
+  if (cached !== undefined) return cached;
   const isUser = message.role === "user";
   let height = isUser ? 78 : 104;
   if (message.reasoning) height += 34;
@@ -45,7 +49,9 @@ export function estimateMessageHeight(message: ChatMessage): number {
   if (message.error) height += 34;
   const files = (message.attachments?.length ?? 0) + (message.files?.length ?? 0);
   if (files > 0) height += Math.min(files, 3) * 120;
-  return Math.round(Math.max(isUser ? 64 : 84, Math.min(height, 12000)));
+  const result = Math.round(Math.max(isUser ? 64 : 84, Math.min(height, 12000)));
+  estimates.set(message, result);
+  return result;
 }
 
 /**
